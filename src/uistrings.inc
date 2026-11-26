@@ -1504,7 +1504,7 @@ STR(TuningNotAnaMark, "Not an AnaMark tuning.")
 STR(TuningNotMapping, "Not a Scala keyboard mapping.")
 STR(TuningMapTooLong, "The keyboard mapping has more than 128 keys.")
 
-// --- The editor on Linux, where the dialogs are the desktop's (zenity, else kdialog)
+// --- The editor on Linux, where the dialogs are the desktop's (kdialog on KDE, zenity elsewhere)
 
 STR(LinuxDialogOpen, "A dialog is open")
 STR(LinuxDialogHint, "Alt+Tab to show it, Esc to close it")
