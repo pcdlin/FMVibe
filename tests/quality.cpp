@@ -148,7 +148,7 @@ std::vector<float> joined(std::vector<float> a, const std::vector<float> &b) {
 
 class Engine {
 public:
-    explicit Engine(int oversampling, int voices = 16) {
+    explicit Engine(int oversampling, int voices = 16) : params_(std::make_unique<ParamValues>()), p(*params_) {
         synth_->prepare(kSampleRate, voices, oversampling);
         for (int i = 0; i < kParamCount; ++i)
             p[i] = paramTable()[i].def;
@@ -169,10 +169,16 @@ public:
     }
 
     Synth &synth() { return *synth_; }
-    ParamValues p{};
 
 private:
+    // Declared before `p`, which binds to it: members are initialised in this order.
+    std::unique_ptr<ParamValues> params_;
     std::unique_ptr<Synth> synth_ = std::make_unique<Synth>(); // over a megabyte: not on the stack
+
+public:
+    // Also half a megabyte, and on the heap too: a compiler that inlines a function holding several Engines at once
+    // (GCC 16 at -O3) overflows the stack with them.
+    ParamValues &p;
 };
 
 // Plays `key` for a moment, then records kFftSize samples of it.
@@ -6724,6 +6730,26 @@ void dx7Checks() {
         check(std::abs(got - want) < 1.5, "DX7 feedback moves an operator's phase as far as the DX7's does");
     }
 
+    // And how far it moves it: 2^(feedback - 8) of the average of the last two outputs, 2 at full level, so a quarter
+    // of a cycle at 5 and one at 7 (the averaged route is an amount squared times pi / 2 pi, at FM Amount).
+    {
+        for (int feedback : {5, 7}) {
+            const dx7::Voice v = patch(32, [&](dx7::Voice &voice) {
+                set(voice, 6, dx7::OutputLevel, 99);
+                voice.data[dx7::kVoiceFields + dx7::Feedback] = static_cast<uint8_t>(feedback);
+            });
+            const auto values = std::make_unique<ParamValues>();
+            gui::UiLayout layout;
+            dx7::toPatch(v, *values, layout);
+            const double amount = (*values)[matrixIndex(5, 5)];
+            const double cycles = amount * amount * 0.5 * (*values)[paramIndex(GlobalParam::FmAmount)];
+            std::printf("      feedback %d's depth: %.3f cycles at full level, %.3f wanted\n", feedback, cycles,
+                        std::exp2(feedback - 7.0));
+            check(std::abs(cycles - std::exp2(feedback - 7.0)) < 1e-3,
+                  "a DX7 voice's feedback moves its operator's phase as far as the chip's does");
+        }
+    }
+
     // DX7 feedback runs at the DX7's rate whatever the voices' is: feedback 6 (pi at its peak, past where a saw's
     // harmonics are) giving its harmonics within 0.5 dB at 2x and 4x oversampling.
     {
@@ -7014,6 +7040,236 @@ void dx7Checks() {
         const double up = tremolo(2), down = tremolo(1);
         std::printf("      tremolo across a cycle: saw up %+.1f dB, saw down %+.1f dB\n", up, down);
         check(up > 10.0 && down < -10.0, "a DX7 voice's amp modulation turns its level down where its LFO is lowest");
+
+    // Its depth in dB: 2.3 at sensitivity 1 at full depth, 6 at 2, and 9 half way up at 3, from the chip's measured
+    // trough (the import sets it as the operator's amp modulation and the LFO's slot moves it).
+    {
+        auto depthDb = [&](int amd, int ams) {
+            dx7::Voice v = dx7::initVoice();
+            set(v, 1, dx7::AmpModSens, ams);
+            v.data[dx7::kVoiceFields + dx7::LfoAmpDepth] = static_cast<uint8_t>(amd);
+            const auto values = std::make_unique<ParamValues>();
+            gui::UiLayout layout;
+            dx7::toPatch(v, *values, layout);
+            const int at = paramIndex(0, OpParam::EnvAtten);
+            for (int s = 0; s < kMaxSources; ++s) {
+                const auto type = static_cast<SourceType>(std::lround((*values)[paramIndex(s, SourceParam::Type)]));
+                if (type != SourceType::Lfo && type != SourceType::Curve)
+                    continue;
+                for (int k = 0; k < kSlots; ++k)
+                    if (slotTarget((*values)[slotTargetIndex(s, k)]) == at)
+                        return (*values)[slotAmountIndex(s, k)] * 96.0; // EnvAtten's whole range
+            }
+            return 0.0;
+        };
+        const double one = depthDb(99, 1), two = depthDb(99, 2), three = depthDb(50, 3);
+        std::printf("      tremolo depth: %.1f dB at sensitivity 1, %.1f at 2 (2.3, 6), %.1f at 3 half way (9)\n", one,
+                    two, three);
+        check(std::abs(one - 2.3) < 0.2 && std::abs(two - 6.0) < 0.3 && std::abs(three - 9.0) < 0.5,
+              "a DX7 voice's amp modulation has the chip's depth, in dB");
+    }
+
+    // An envelope's segments take as long as the levels they move, and a DX7 operator's levels sit on its output level,
+    // so a decay to silence ends sooner on a quiet operator: L99 stands 2576 units above the floor at OL 60, 3824 at 99.
+    {
+        auto floorTime = [&](int ol) { // when the decay stops falling, at the floor
+            const dx7::Voice v = patch(32, [&](dx7::Voice &voice) {
+                set(voice, 1, dx7::OutputLevel, ol);
+                set(voice, 1, dx7::Rate1 + 1, 50); // R2
+                set(voice, 1, dx7::Level1 + 1, 0); // L2 = 0
+                set(voice, 1, dx7::Level1 + 2, 0); // L3 = 0
+            });
+            const std::vector<float> out = run(v, 69, 1.5);
+            auto window = [&](size_t from) {
+                double sum = 0.0;
+                for (size_t i = from; i < from + 480 && i < out.size(); ++i)
+                    sum += static_cast<double>(out[i]) * out[i];
+                return 10.0 * std::log10(sum / 480.0 + 1e-30);
+            };
+            for (size_t at = 0; at + 960 < out.size(); at += 48)
+                if (window(at) - window(at + 96) < 0.05 && window(at) - window(at + 480) < 0.1)
+                    return at / kSampleRate;
+            return -1.0;
+        };
+        const double atFull = floorTime(99), quiet = floorTime(60);
+        const double want = (2592.0 - 16.0) / (3840.0 - 16.0); // its L99's units above the floor, against OL 99's
+        std::printf("      a decay to silence ends at %.3f s at OL 99, %.3f at OL 60 (%.3f of it, %.3f wanted)\n", atFull,
+                    quiet, quiet / atFull, want);
+        check(atFull > 0.0 && std::abs(quiet / atFull - want) < 0.04,
+              "a DX7 envelope's decay to silence takes its operator's own levels' time");
+    }
+
+    // The detune law widens toward the bottom of the keyboard, about 2.6 cents a step at A0, 1.2 at C4 and 0.37 at C8:
+    // the note source's curve holds it, and the operator's Detune takes it.
+    {
+        dx7::Voice v = dx7::initVoice();
+        set(v, 1, dx7::Detune, 0); // 7 is in tune
+        const auto values = std::make_unique<ParamValues>();
+        gui::UiLayout layout;
+        dx7::toPatch(v, *values, layout);
+        const ParamValues &made = *values;
+        auto get = [&](int index) { return made[index]; };
+        int slot = -1;
+        for (int k = 0; k < kSlots; ++k)
+            if (slotTarget(made[slotTargetIndex(kNoteSource, k)]) == paramIndex(0, OpParam::Detune))
+                slot = k;
+        auto stepCents = [&](double key) { // a step's size there, from the law's share the note source puts out
+            return slot < 0 ? 0.0 : -noteSourceValue(get, key) * made[slotAmountIndex(kNoteSource, slot)] * 100.0 / 7.0;
+        };
+        const double a0 = stepCents(21), c4 = stepCents(60), c8 = stepCents(108);
+        std::printf("      detune: %.2f cents a step at A0, %.2f at C4, %.2f at C8 (2.58, 1.20, 0.37)\n", a0, c4, c8);
+        check(slot >= 0 && std::abs(a0 - 2.58) < 0.05 && std::abs(c4 - 1.20) < 0.05 && std::abs(c8 - 0.37) < 0.05,
+              "a DX7 voice's detune widens toward the bottom of the keyboard, as the chip's does");
+    }
+
+    // A fixed operator answers to the pitch bend alone: the LFO's vibrato, which the ratio operators take, leaves it.
+    {
+        dx7::Voice v = dx7::initVoice();
+        set(v, 1, dx7::OscMode, 1);
+        v.data[dx7::kVoiceFields + dx7::LfoPitchDepth] = 50;
+        const auto values = std::make_unique<ParamValues>();
+        gui::UiLayout layout;
+        dx7::toPatch(v, *values, layout);
+        const ParamValues &made = *values;
+        const int transpose = paramIndex(0, OpParam::Transpose);
+        bool vibrato = false, bends = false;
+        for (int s = 0; s < kMaxSources; ++s) {
+            if (static_cast<SourceType>(std::lround(made[paramIndex(s, SourceParam::Type)])) != SourceType::Lfo)
+                continue;
+            for (int k = 0; k < kSlots; ++k)
+                vibrato = vibrato || slotTarget(made[slotTargetIndex(s, k)]) == transpose;
+        }
+        for (int k = 0; k < kSlots; ++k)
+            bends = bends || slotTarget(made[slotTargetIndex(kBendSource, k)]) == transpose;
+        std::printf("      a fixed operator: vibrato %s, the bend's own slot %s\n", vibrato ? "on it" : "off it",
+                    bends ? "there" : "missing");
+        check(!vibrato && bends, "a DX7 voice's fixed operator takes the pitch bend and not the LFO's vibrato");
+    }
+    }
+
+    // Velocity sensitivity 7 on a carrier at the DX7's full output level, where its Out alone would leave no room: a
+    // note at 127 still about 6 dB over one at 100, as the DX7's velocity curve has it.
+    {
+        const dx7::Voice v = patch(32, [&](dx7::Voice &voice) { set(voice, 1, dx7::VelocitySens, 7); });
+        const double loud = at(play(v, 1.0), 440.0), firm = at(play(v, 100.0 / 127.0), 440.0);
+        const double want =
+            7.0 * 261.0 * (std::pow(127.0 / 126.0, 0.3) - std::pow(100.0 / 126.0, 0.3)) / 128.0 * 6.0206;
+        std::printf("      velocity 127 against 100 at sensitivity 7, full output level: %+.1f dB, %+.1f wanted\n",
+                    loud - firm, want);
+        check(std::abs(loud - firm - want) < 1.5, "velocity lifts a DX7 carrier at full output level as the DX7 does");
+    }
+
+    // Waits at the level an envelope then holds (L1, L2 and L3 alike, rates 2 and 3 at 0: 40 s each on the DX7) leave
+    // the rest of it as it is: let go after half a second, rate 60 takes it 40 dB down in the DX7's 0.21 s.
+    {
+        const dx7::Voice v = patch(1, [&](dx7::Voice &voice) {
+            set(voice, 1, dx7::Rate1 + 1, 0);
+            set(voice, 1, dx7::Rate1 + 2, 0);
+            set(voice, 1, dx7::Rate1 + 3, 60);
+        });
+        Engine e(2);
+        gui::UiLayout layout;
+        dx7::toPatch(v, e.p, layout);
+        e.noteOn(69);
+        const std::vector<float> held = e.render(24000);
+        e.noteOff(69);
+        const std::vector<float> after = e.render(48000);
+        auto windowDb = [](const std::vector<float> &x, size_t from) {
+            double sum = 0.0;
+            for (size_t i = from; i < from + 480; ++i)
+                sum += static_cast<double>(x[i]) * x[i];
+            return 10.0 * std::log10(sum / 480.0 + 1e-30);
+        };
+        const double before = windowDb(held, held.size() - 480);
+        size_t down = 0;
+        while (down + 960 < after.size() && windowDb(after, down) > before - 40.0)
+            down += 48;
+        const double seconds = down / kSampleRate, want = 40.0 / (12.0 / (64.0 / 44100.0) * 6.0206 / 256.0);
+        std::printf("      waits at the held level left out: let go, 40 dB down in %.3f s, %.3f wanted\n", seconds,
+                    want);
+        check(std::abs(seconds / want - 1.0) < 0.1,
+              "a DX7 envelope's waits at the level it holds don't shorten the rest of it");
+    }
+
+    // Feedback round a loop of operators (algorithm 4, D into F): a quarter of a lone operator's at the same setting
+    // (kLoopFeedback in dx7.cpp), so at 7 and D at full level 2^(7 - 8) / 4 of its two cycles, as phase into F.
+    {
+        const dx7::Voice v = patch(4, [&](dx7::Voice &voice) {
+            set(voice, 4, dx7::OutputLevel, 99);
+            voice.data[dx7::kVoiceFields + dx7::Feedback] = 7;
+        });
+        const auto values = std::make_unique<ParamValues>();
+        gui::UiLayout layout;
+        dx7::toPatch(v, *values, layout);
+        const double amount = (*values)[matrixIndex(3, 5)];
+        const double cycles =
+            amount * amount * 8.0 / (2.0 * std::numbers::pi) * (*values)[paramIndex(GlobalParam::FmAmount)];
+        std::printf("      feedback 7 round algorithm 4's loop: %.3f cycles of phase at full level, 0.250 wanted\n",
+                    cycles);
+        check(std::abs(cycles - 0.25) < 1e-3,
+              "feedback round a DX7 algorithm's loop of operators runs at a quarter of a lone operator's");
+    }
+
+    // The LFO with its key sync on starting each wave where the DX7 starts it, a while after a note (in cycles of it):
+    // on the pitch (-1..1, the DX7's LFO about its middle), and on the levels (0..1, how far it turns them down: the
+    // DX7's LFO turned over). And an operator with velocity sensitivity whose route is at nothing (its output level 0)
+    // taking no slot of velocity's.
+    {
+        // The DX7's LFO, 0..1, `t` cycles after a key with sync on started it half way round its cycle.
+        auto dx7Lfo = [](int wave, double t) {
+            const double c = 0.5 + t - std::floor(0.5 + t);
+            switch (wave) {
+            case 0: // triangle
+                return c < 0.5 ? 2.0 * c : 2.0 - 2.0 * c;
+            case 1: // saw down
+                return 1.5 - c - std::floor(1.5 - c);
+            case 2: // saw up
+                return c + 0.5 - std::floor(c + 0.5);
+            case 3: // square
+                return c < 0.5 ? 1.0 : 0.0;
+            default: // sine
+                return 0.5 + 0.5 * std::sin(2.0 * std::numbers::pi * c);
+            }
+        };
+        double worst = 0.0;
+        int sources = 0, velocitySlots = 0;
+        for (int wave = 0; wave < 5; ++wave) {
+            dx7::Voice v = dx7::initVoice();
+            v.data[dx7::kVoiceFields + dx7::LfoWave] = static_cast<uint8_t>(wave);
+            v.data[dx7::kVoiceFields + dx7::LfoPitchDepth] = 50;
+            v.data[dx7::kVoiceFields + dx7::LfoAmpDepth] = 50;
+            set(v, 1, dx7::AmpModSens, 3);
+            set(v, 2, dx7::VelocitySens, 7);
+            const auto values = std::make_unique<ParamValues>();
+            gui::UiLayout layout;
+            dx7::toPatch(v, *values, layout);
+            const ParamValues &made = *values;
+            auto get = [&](int index) { return made[index]; };
+            for (int s = 0; s < kMaxSources; ++s) {
+                const auto type = static_cast<SourceType>(std::lround(made[paramIndex(s, SourceParam::Type)]));
+                if (type != SourceType::Lfo && type != SourceType::Curve)
+                    continue;
+                ++sources;
+                const bool onLevels = made[paramIndex(s, SourceParam::Unipolar)] >= 0.5;
+                const double phase = made[paramIndex(s, SourceParam::Phase)];
+                const double sign = made[slotAmountIndex(s, 0)] < 0.0 ? -1.0 : 1.0;
+                const auto shape = static_cast<LfoShape>(std::lround(made[paramIndex(s, SourceParam::Shape)]));
+                for (double t : {0.02, 0.1, 0.3, 0.45, 0.6, 0.85}) {
+                    const double where = t + phase - std::floor(t + phase);
+                    const double x = type == SourceType::Curve ? shapeValue(get, s, where) : lfoValue(shape, where, 0.0);
+                    const double got = onLevels ? 0.5 * (x + 1.0) : sign * x;
+                    const double want = onLevels ? 1.0 - dx7Lfo(wave, t) : 2.0 * dx7Lfo(wave, t) - 1.0;
+                    worst = std::max(worst, std::abs(got - want));
+                }
+            }
+            for (int slot = 0; slot < kSlots; ++slot)
+                velocitySlots += made[slotTargetIndex(kVelocitySource, slot)] > 0.0 ? 1 : 0;
+        }
+        std::printf("      LFO waves started as the DX7 starts them: %d sources, %.3f off at most; velocity slots on a "
+                    "route at nothing: %d\n",
+                    sources, worst, velocitySlots);
+        check(sources == 10 && worst < 0.02 && velocitySlots == 0,
+              "a DX7 voice's LFO starts each wave where the DX7 starts it, and a route at nothing takes no velocity slot");
     }
 
     // The LFO at speed 35 runs at about 5.6 Hz (5.62 on the DX7), its pitch depth on Pitch; and the presets made of a

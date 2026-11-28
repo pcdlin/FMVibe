@@ -3093,7 +3093,8 @@ FMVIBE_NOINLINE double Synth::curveSlew(double &out, double in, double slew, boo
 
 // Out of renderBlock(), as only some patches play a Rate/Level envelope. Switched to another, its AHDSR (or its drawn
 // envelope, which follows it as it is then) goes on from where it is.
-FMVIBE_NOINLINE void Synth::followRates(Voice &v, int op, const double *p, const ParamValues &params) {
+FMVIBE_NOINLINE void Synth::followRates(Voice &v, int op, const double *p, const ParamValues &params,
+                                        double klsDb) {
     Envelope &env = v.ops[op].env;
     RateEnvelope &rates = v.rateEnvs[op];
     if (opEnvMode(p[paramIndex(op, OpParam::EnvMode)]) != OpEnvMode::Rates) {
@@ -3111,6 +3112,14 @@ FMVIBE_NOINLINE void Synth::followRates(Voice &v, int op, const double *p, const
     // Rate Scaling by the key played, transposed by the global Pitch as set (not as its modulation bends it).
     s.scaling = RateEnvelope::scalingSpeeds(p[paramIndex(op, OpParam::EnvRateScale)],
                                             v.glide + params[paramIndex(GlobalParam::Pitch)]);
+    // The DX7's output level its levels are on (see OpParam::EnvOut): an imported voice's, on whose scale its envelope's
+    // levels sit, so a segment takes as long as the chip's does from that operator's own top (a quiet operator's
+    // release is shorter than a full output level's). Its keyboard scaling is added before its 127 ceiling and its
+    // velocity after it, as the chip works them out. Unset, a full output level's, as a patch made here has it.
+    if (const int level = static_cast<int>(std::lround(p[paramIndex(op, OpParam::EnvOut)])); level >= 0) {
+        const double units = RateEnvelope::velocityUnits(v.velocity, p[paramIndex(op, OpParam::EnvVel)]);
+        s.out = std::max(0.0, std::min(127.0, RateEnvelope::scaledLevel(level) + klsDb / 0.75) * 32.0 + units);
+    }
     rates.prepare(s, rate_, env.level());
     env.follow(rates);
 }
@@ -3592,15 +3601,26 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
         const OpEnvMode envMode = opEnvMode(p[paramIndex(i, OpParam::EnvMode)]);
         if (envMode == OpEnvMode::Curve || op.env.following()) // its drawn envelope instead
             followDrawn(v, i, p, params);
-        if (envMode == OpEnvMode::Rates || op.env.followingRates()) // or its Rate/Level envelope
-            followRates(v, i, p, params);
         // Keyboard level scaling, by the key the voice plays (gliding with it), transposed by the global Pitch as set, as
-        // Rate Scaling takes it: what it puts out (to the output, the filters, the shapers and the operators it
-        // modulates) up or down. Exactly 1 while it is off.
-        v.keyTo[i] = keyScaleGain(keyScaleDb(
-            v.glide + params[paramIndex(GlobalParam::Pitch)], p[paramIndex(i, OpParam::KeyBreak)], p[paramIndex(i, OpParam::KeyLeftDepth)],
-            p[paramIndex(i, OpParam::KeyRightDepth)], p[paramIndex(i, OpParam::KeyLeftCurve)],
-            p[paramIndex(i, OpParam::KeyRightCurve)]));
+        // Rate Scaling takes it.
+        const double klsDb = keyScaleDb(
+            v.glide + params[paramIndex(GlobalParam::Pitch)], p[paramIndex(i, OpParam::KeyBreak)],
+            p[paramIndex(i, OpParam::KeyLeftDepth)], p[paramIndex(i, OpParam::KeyRightDepth)],
+            p[paramIndex(i, OpParam::KeyLeftCurve)], p[paramIndex(i, OpParam::KeyRightCurve)]);
+        if (envMode == OpEnvMode::Rates || op.env.followingRates()) // or its Rate/Level envelope
+            followRates(v, i, p, params, klsDb);
+        // What it puts out (to the output, the filters, the shapers and the operators it modulates) up or down. Exactly
+        // 1 while it is off. A DX7 voice's keyboard scaling is in its envelope's levels, with the chip's 127 ceiling,
+        // so what is left of it is that lift, its velocity and amp modulation's dB, all in units.
+        const int dxLevel = static_cast<int>(std::lround(p[paramIndex(i, OpParam::EnvOut)]));
+        if (dxLevel >= 0) {
+            const double scaled = RateEnvelope::scaledLevel(dxLevel);
+            const double units = (std::min(127.0, scaled + klsDb / 0.75) - scaled) * 32.0 +
+                                 RateEnvelope::velocityUnits(v.velocity, p[paramIndex(i, OpParam::EnvVel)]);
+            v.keyTo[i] = std::exp2(units / 256.0) * std::pow(10.0, -p[paramIndex(i, OpParam::EnvAtten)] / 20.0);
+        } else {
+            v.keyTo[i] = keyScaleGain(klsDb);
+        }
         target.out[i] = p[paramIndex(i, OpParam::Out)];
         // Its Pan, equal-power and unity at the center, as the voice's (above): on what it puts out, to the output,
         // the filters and the shapers; what other operators hear of it stays mono.

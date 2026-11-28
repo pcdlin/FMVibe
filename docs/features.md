@@ -2785,35 +2785,44 @@ what it started goes on.
       a route's 8 radians; a route's amount is then the square root of its share, from the operator's output level on
       the DX7's level curve (0.75 dB a step from 20 up, steeper below). **Feedback** 1-7 moves an operator's phase by
       2^(feedback - 8) of its last two samples' average, as the DX7's does, its feedback in Classic mode, at the DX7's rate
-      (the feedback up a stack in algorithms 4 and 6 a route from D into F); a carrier's Out is its gain at full envelope, and Volume comes down by as much as its
+      (the feedback up a stack in algorithms 4 and 6 a route from D or E into F, a quarter of that: provisional,
+      `kLoopFeedback` in `dx7.cpp`, until compared by ear); a carrier's Out is half its gain at full envelope, room for
+      velocity to lift it as the DX7's does (`kCarrierHeadroom`), and Volume 6 dB up for that and down by as much as its
       carriers add up past one at full level;
     - each operator's **pitch**: its coarse (0 for 0.5) and fine ratio, or a fixed Freq of 10^(coarse mod 4 + fine /
-      100) Hz (on Mult x10 above 2 kHz), the pitch envelope, the LFO's pitch modulation and the pitch bend (by Bend
-      Range, a Pitch Bend modulation that an edit of Bend Range in the editor takes along, as it does any Pitch Bend
-      modulation of a fixed operator's Pitch that bends it as far as Bend Range: `UndoHistory::bendFollowers()`; a
-      host's automation of Bend Range leaves it as it is) on a fixed operator's own Pitch too, as they bend the DX7's, its detune at 1.2 cents a step (the DX7's steps near C4) and Transpose on
-      Pitch (24 in tune); with oscillator key sync off, Rnd Phase at 100 %;
+      100) Hz (on Mult x10 above 2 kHz), and Transpose on Pitch (24 in tune); with oscillator key sync off, Rnd Phase at
+      100 %. Its detune follows the DX7's law across the keyboard, about 2.6 cents a step at A0, 1.2 at C4 and 0.37 at
+      C8, which the note source's curve holds and the operator's Detune takes at its own step. The pitch envelope, the
+      LFO's pitch modulation and the pitch bend (by Bend Range, a Pitch Bend modulation that an edit of Bend Range in the
+      editor takes along, as it does any Pitch Bend modulation of a fixed operator's Pitch that bends it as far as Bend
+      Range: `UndoHistory::bendFollowers()`; a host's automation of Bend Range leaves it as it is) move the ratio
+      operators; a fixed operator is moved by the pitch bend alone, as on the DX7, through its own Pitch;
     - each operator's **envelope** as its Rate/Level envelope (see Rate/Level envelopes, under the operators), its
-      four rates, four levels and rate scaling as the voice has them, which runs them as the DX7 does;
-    - **velocity sensitivity** as a slot of the velocity source on each of the operator's levels (its Out, or the
-      amounts of its routes), the level at velocity 0, the slot's depth and curve fitted to the DX7's velocity curve
-      at that sensitivity (about 16 dB from 127 down to 64 at 7);
+      four rates, four levels and rate scaling as the voice has them, which runs them as the DX7 does, on the
+      operator's own **output level** (see below): a segment that ends at silence takes as long as the level it travels
+      from that operator's top, so a quiet operator's release and slow attacks are shorter than a full level's;
+    - each operator's **level in the DX7's own domain** (its hidden Output Level, Velocity Sens and Amp Mod Depth):
+      its output level on the DX7's scale, its velocity sensitivity in those units after the output level's 127 ceiling
+      (so a loud carrier gets the chip's boost above velocity 100, about 6 dB at 7), and its amp modulation in dB;
     - the **LFO** as an LFO (or, for sample and hold, a Random source) at the DX7's speed (0.06 Hz at 0, 5.6 Hz at 35,
       49 Hz at 99), Global while its key sync is on (every note starting it again for every voice, as the DX7's one
-      LFO), else Free: one, bipolar, on Pitch by the pitch mod depth and sensitivity (up
-      to an octave), and one, unipolar, turning each operator with amp mod sensitivity down at the LFO's trough (the
-      pitch's LFO upside down: half a cycle on, a Saw for a saw down and, for a saw up, a Curve source falling across
-      its cycle) by a model of ours (at full depth 4 and 8 dB at sensitivities 1 and 2, down to silence at 3); its delay a Global Curve source, silent, fading in and then holding (looping its last tenth), which every
-      note starts again, as the DX7's delay, as the aux of
-      both;
+      LFO), else Free, each wave then starting where the DX7 starts it (the triangle at its top, the saws at their
+      ends, the square low, the sine at its middle going down): one, bipolar, on Pitch by the pitch mod depth and
+      sensitivity (up to an octave), and one, unipolar, turning each operator with amp mod sensitivity down at the
+      LFO's trough (the pitch's LFO upside down: half a cycle on, a Saw for a saw down and, for a saw up, a Curve
+      source falling across its cycle), in dB, the DX7's own (2.3 dB at full depth at sensitivity 1, 6 at 2, and 9 at
+      3 half way up, silence at full); an operator at nothing takes no slot of the LFO's; its delay a Global Curve
+      source, silent, fading in and then holding (looping its last tenth), which every note starts again, as the
+      DX7's delay, as the aux of both;
     - the **pitch envelope** as a Curve source in Sustain on Pitch (bipolar), its levels on the DX7's curve (3/8 of a
       semitone a step about 50, out to four octaves either way) and its segments straight at its rates' speeds.
 
     - each operator's **keyboard level scaling** as its own (see Keyboard scaling, under the operators): its Key Break
       17 keys over the DX7's break point, less the voice's transpose (the DX7 scales the key it plays transposed), its
       depths at the DX7's 0.241 dB an octave a unit (linear) or 0.030 (exponential, doubling past the first octave, as
-      FMVibe's Exp does), the DX7's -LIN, -EXP, +EXP and +LIN by their signs and curves; a side that lifts the level is
-      held so it goes no higher at the end of the keys (A0 or C8) than the DX7's top level, which it can't pass.
+      FMVibe's Exp does), the DX7's -LIN, -EXP, +EXP and +LIN by their signs and curves; a side that lifts the level
+      keeps its slope, and the operator's levels stop at the DX7's top level (127 on its scale), as the chip's do: an
+      operator at full level therefore lifts no further, and a quiet one by as much as it has room for.
 
     What a DX7's controllers do isn't taken over, since its voices don't hold it.
   - **Save** (the disk, on the title bar and as **Save preset** in the overflow menu) writes the patch over the file of the preset it is, after asking ("Overwrite …?"), and

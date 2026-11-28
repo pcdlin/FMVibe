@@ -325,6 +325,9 @@ STR(ParamEnvLevel2, "Level 2")
 STR(ParamEnvLevel3, "Level 3")
 STR(ParamEnvLevel4, "Level 4")
 STR(ParamEnvRateScale, "Rate Scaling")
+STR(ParamEnvOut, "Output Level") // a DX7 operator's, which its envelope's levels are on
+STR(ParamEnvVel, "Velocity Sens") // a DX7 operator's, in the envelope's units
+STR(ParamEnvAtten, "Amp Mod Depth") // how far the LFO turns a DX7 operator down, in dB
 STR(ParamFeedbackMode, "{1} Feedback Mode") // an operator's feedback's, hidden
 STR(ParamRouteMode, "{1} Mode") // a route into an operator ("B → A"), how it acts on it
 STR(ParamOpFeedback, "{1} Feedback") // a node (an operator, a filter, a shaper) into itself, in the matrix

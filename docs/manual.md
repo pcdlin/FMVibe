@@ -1592,8 +1592,9 @@ FMVibe can play voices made for the Yamaha DX7.
 If the folder for the file already exists, FMVibe asks before overwriting the files in it.
 
 An imported voice uses the DX7's algorithm, with operators A to F as its operators 1 to 6. Each operator plays its
-DX7 envelope as a Rate/Level envelope. The DX7's LFO, pitch envelope and velocity sensitivity become modulation
-sources.
+DX7 envelope as a Rate/Level envelope and keeps its own output level, so velocity, keyboard scaling and tremolo behave
+as on the DX7, and its detune follows the DX7's across the keyboard. The DX7's LFO and pitch envelope become
+modulation sources.
 
 DX7 voices don't hold what the mod wheel, aftertouch, breath and foot controller do. Assign the Mod Wheel yourself if
 a voice needs it.

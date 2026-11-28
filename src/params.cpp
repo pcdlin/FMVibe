@@ -41,7 +41,7 @@ constexpr bool idsRoundTrip(int from, int to) {
     return true;
 }
 // (MSVC allows an expression 1,048,576 steps, fewer than GCC, so the parts are small.)
-static_assert(kParamCount == 52526 && kParamCount <= 36 * 1500);
+static_assert(kParamCount == 52544 && kParamCount <= 36 * 1500);
 static_assert(idsRoundTrip(0, 1500), "param id layout overlaps");
 static_assert(idsRoundTrip(1500, 3000), "param id layout overlaps");
 static_assert(idsRoundTrip(3000, 4500), "param id layout overlaps");
@@ -475,6 +475,12 @@ void buildTable(ParamTable &t) {
                    0.0, 99.0, k < 3 ? 99.0 : 0.0);
         }
         hidden(OpParam::EnvRateScale, Str::ParamEnvRateScale, ParamKind::Dx7Value, 0.0, 7.0, 0.0);
+        // The DX7's output level its envelope's levels are on, which the importer sets: unset, a full output level's.
+        hidden(OpParam::EnvOut, Str::ParamEnvOut, ParamKind::Count, -1.0, 99.0, -1.0);
+        // Its velocity sensitivity, in the DX7's units, and how far amp modulation turns it down at the LFO's trough,
+        // in dB (a slot moves Atten's depth, so the level's LFO is its only modulation).
+        hidden(OpParam::EnvVel, Str::ParamEnvVel, ParamKind::Count, 0.0, 7.0, 0.0);
+        hidden(OpParam::EnvAtten, Str::ParamEnvAtten, ParamKind::Decibel, 0.0, 96.0, 0.0);
         // Keyboard level scaling, off to begin with: no depth either side, so the operator plays every key as set (see
         // keyScaleDb()).
         add(paramIndex(op, OpParam::KeyBreak), name + " " + tr(Str::ParamKeyBreak), module, ParamKind::NotePitch, 0.0,

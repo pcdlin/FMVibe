@@ -161,6 +161,13 @@ enum class OpParam {
     EnvLevel3,
     EnvLevel4,
     EnvRateScale,
+    // The DX7's own level domain, which the importer sets and the engine reads (see RateEnvelope and dx7.cpp): the
+    // output level its levels are on (-1 unset, else the DX7's 0-99), its velocity sensitivity, and how far amp
+    // modulation turns the operator down at its trough, in dB (the one the LFO's slot moves). Unset, the envelope is on
+    // a full output level's scale and the operator's level is its Out alone, as a patch made here has it.
+    EnvOut,
+    EnvVel,
+    EnvAtten,
     Count
 };
 // What an operator's envelope is (OpParam::EnvMode): its AHDSR, a drawn curve (DrawnEnvelope) or a Rate/Level envelope
@@ -2095,7 +2102,10 @@ static_assert(idOfIndex(paramIndex(0, OpParam::RetiredCoarse)) == 100 && idOfInd
                   idOfIndex(paramIndex(0, OpParam::KeyBreak)) == 145 &&
                   idOfIndex(paramIndex(kOps - 1, OpParam::KeyRightCurve)) == 399 &&
                   idOfIndex(paramIndex(0, OpParam::EnvRate1)) == 83000 &&
-                  idOfIndex(paramIndex(kOps - 1, OpParam::EnvRateScale)) == 83108 && kOpParamCount - 50 <= 20,
+                  idOfIndex(paramIndex(kOps - 1, OpParam::EnvRateScale)) == 83108 &&
+                  idOfIndex(paramIndex(0, OpParam::EnvOut)) == 83009 &&
+                  idOfIndex(paramIndex(0, OpParam::EnvVel)) == 83010 &&
+                  idOfIndex(paramIndex(kOps - 1, OpParam::EnvAtten)) == 83111 && kOpParamCount - 50 <= 20,
               "operator param ids moved");
 static_assert(idOfIndex(matrixIndex(0, 0)) == 400 && idOfIndex(matrixIndex(kOps - 1, kOps - 1)) == 455,
               "matrix param ids moved");

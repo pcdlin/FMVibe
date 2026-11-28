@@ -706,7 +706,7 @@ private:
     // back (see OpParam::EnvMode); `p` are the voice's params.
     void followDrawn(Voice &v, int op, const double *p, const ParamValues &params);
     // Its Rate/Level envelope likewise (see RateEnvelope), at the key the voice plays for its Rate Scaling.
-    void followRates(Voice &v, int op, const double *p, const ParamValues &params);
+    void followRates(Voice &v, int op, const double *p, const ParamValues &params, double klsDb);
     // Moves the free and anchored LFOs' shared clocks on by `frames`, which end `end` frames into this render(); with
     // no frames, only the anchored ones go to where the transport stands `end` frames in. Their params are what is
     // set with the host's, the macros' and the newest voice's modulation.

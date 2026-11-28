@@ -22,8 +22,9 @@ namespace fmvibe {
 //
 // It steps once every DX7 envelope tick (64 samples at 44.1 kHz, 1.45 ms), as the DX7 does, and the gain goes
 // between ticks in a straight line, as the DX7's does, so a fast attack is a ramp of a tick rather than a click,
-// whatever the voices' rate. Once let go and at L4, it is done: where L4 is still heard, it fades out over 5 ms there
-// (a DX7 voice would sound on until stolen), so its voice can end.
+// whatever the voices' rate. Once let go and at L4, where L4 is still heard it holds it for kHoldSeconds (a DX7 voice
+// sounds on there until it is stolen) and then fades out over 5 ms, so its voice can end; at a level that isn't
+// heard, it is done at once.
 //
 // start() and release() only note what happened, as DrawnEnvelope's do: prepare(), before each block's samples, takes
 // them up with the block's rates and levels.
@@ -31,13 +32,23 @@ class RateEnvelope {
 public:
     static constexpr double kTickSeconds = 64.0 / 44100.0;
     static constexpr double kFadeSeconds = 0.005;
+    // How long a level still heard is held once let go and at L4: the DX7 holds it for as long as the voice lasts,
+    // which a plugin's voices can't. Tune by ear (a carrier at L4 > 0 is a drone on the chip).
+    static constexpr double kHoldSeconds = 2.0;
     static constexpr double kFullUnits = 3840.0; // L99 at full output
     static constexpr double kFloorUnits = 16.0;  // the least it goes down to
+    // The units at which an operator is 80 dB below the chip's full level, however quiet the operator itself is: a
+    // level at or under them is not heard, so it is let go and done rather than held.
+    static constexpr double kSilentUnits = 182.0;
 
     struct Settings {
         std::array<double, 4> rates{99.0, 99.0, 99.0, 99.0};
         std::array<double, 4> levels{99.0, 99.0, 99.0, 0.0};
         double scaling = 0.0; // the 64 speeds every rate is sped up by (see scalingSpeeds())
+        // The DX7's output level, in units, that its levels are on: a level's segment travels between its targets,
+        // which sit `out` above a full output level's (so a quiet operator's segment is shorter, and its release and
+        // its slow attacks take less time). 4064, a full output level's, is a patch made here's (see OpParam::EnvOut).
+        double out = 4064.0;
     };
 
     // An output or envelope level (0-99) on the DX7's level scale (0-127): 28 + the level from 20 up; below, steeper.
@@ -47,12 +58,12 @@ public:
             return 28.0 + level;
         return 46.0 * std::pow(level / 19.0, 0.7); // ours, near the DX7's (whose levels there are 60 dB and more down)
     }
-    // Where a level (0-99) puts it, in units, at full output.
-    static double levelUnits(double level) {
-        return std::max(kFloorUnits, std::floor(scaledLevel(level) * 0.5) * 64.0 + 4064.0 - 4256.0);
+    // Where a level (0-99) puts it, in units, for an operator at output level `out` (in units; see Settings::out).
+    static double levelUnits(double level, double out) {
+        return std::max(kFloorUnits, std::floor(scaledLevel(level) * 0.5) * 64.0 + out - 4256.0);
     }
-    // Its gain at `units`, 1 at full level.
-    static double gainOf(double units) { return std::exp2((units - kFullUnits) / 256.0); }
+    // Its gain at `units`, 1 at full level: `fullUnits` is where that operator's L99 stands (see levelUnits()).
+    static double gainOf(double units, double fullUnits) { return std::exp2((units - fullUnits) / 256.0); }
     // One of the 64 speeds (fractional between them) for rate 0-99: (rate * 41) >> 6 at whole rates.
     static double rateSpeed(double rate) {
         rate = std::clamp(rate, 0.0, 99.0);
@@ -65,6 +76,18 @@ public:
         speed = std::clamp(speed, 0.0, 63.0);
         const double four = std::floor(speed / 4.0);
         return (4.0 + (speed - 4.0 * four)) * std::exp2(four - 8.0);
+    }
+    // The DX7's velocity curve, 0-127: at sensitivity s a velocity moves an operator 2 s times this many units; 15 up
+    // at 127, about none at 100, 246 down at 0.
+    static double velocityValue(double velocity) {
+        velocity = std::clamp(velocity, 0.0, 127.0);
+        return 15.0 - 261.0 * (1.0 - std::pow(velocity / 126.0, 0.3));
+    }
+    // The units a note's velocity (0..1) adds to an operator of sensitivity 0-7, against the note at velocity 100 that
+    // the patch's levels are set at: the DX7 adds it after its output level's 127 ceiling, and nothing caps it.
+    static double velocityUnits(double velocity, double sensitivity) {
+        const double midi = std::lround(std::clamp(velocity, 0.0, 1.0) * 127.0);
+        return 2.0 * std::clamp(sensitivity, 0.0, 7.0) * (velocityValue(midi) - velocityValue(100.0));
     }
     // How long a segment that stays at its level waits at rate 0-99 (and its scaling): 40 s at rate 0, halving about
     // every six rates, a little over 10 ms at 76, then 20 samples at 44.1 kHz a rate to 99.
@@ -136,6 +159,7 @@ public:
         settings_ = settings;
         tickSamples_ = kTickSeconds * sampleRate;
         fadeStep_ = 1.0 / std::max(kFadeSeconds * sampleRate, 1.0);
+        fullUnits_ = levelUnits(99.0, settings_.out);
         if (startAsked_) {
             startAsked_ = false;
             if (stage_ == Stage::Idle || stage_ == Stage::Fade) { // from where the operator is, on the DX7's scale
@@ -155,7 +179,7 @@ public:
         // on goes on at its rate and toward its level as they are now, a wait for as much of its time as is left;
         // held at L3, it follows L3 there at R3.
         if (stage_ == Stage::Play) {
-            target_ = levelUnits(settings_.levels[segment_]);
+            target_ = levelUnits(settings_.levels[segment_], settings_.out);
             speed_ = segmentSpeed(segment_);
             if (waitTotal_ > 0.0) {
                 const double total = waitTicks(segment_);
@@ -167,7 +191,7 @@ public:
                 rising_ = target_ > units_;
             }
         } else if (stage_ == Stage::Hold) {
-            target_ = levelUnits(settings_.levels[2]);
+            target_ = levelUnits(settings_.levels[2], settings_.out);
             speed_ = segmentSpeed(2);
         }
     }
@@ -181,6 +205,12 @@ public:
             if (gain_ <= 0.0)
                 stop();
             return gain_;
+        case Stage::HoldL4: // at L4, still heard: held there, then faded out (see kHoldSeconds)
+            if (--holdTicks_ <= 0.0) {
+                fadeFrom_ = gain_;
+                stage_ = Stage::Fade;
+            }
+            return gain_;
         default:
             break;
         }
@@ -189,7 +219,7 @@ public:
             tick();
             if (stage_ == Stage::Idle || stage_ == Stage::Fade)
                 return gain_;
-            gainTo_ = gainOf(units_);
+            gainTo_ = gainOf(units_, fullUnits_);
             step_ = (gainTo_ - gain_) / tickSamples_;
         }
         gain_ += step_;
@@ -199,30 +229,30 @@ public:
     }
 
 private:
-    enum class Stage { Idle, Play, Hold, Fade };
+    enum class Stage { Idle, Play, Hold, HoldL4, Fade };
 
     // Into segment `segment` (0-3, 4 done) from where it is.
     void enter(int segment) {
         segment_ = segment;
         if (segment_ > 3) { // done: silent, or faded out from where it is
-            if (gainOf(units_) < 1e-4) {
+            if (units_ <= kSilentUnits) {
                 stop();
             } else {
-                fadeFrom_ = gain_;
-                stage_ = Stage::Fade;
+                stage_ = Stage::HoldL4;
+                holdTicks_ = kHoldSeconds / kTickSeconds;
             }
             return;
         }
         stage_ = segment_ == 3 && held_ ? Stage::Hold : Stage::Play;
         if (stage_ == Stage::Hold) { // at L3 while the key is down, following it (see tick())
-            target_ = levelUnits(settings_.levels[2]);
+            target_ = levelUnits(settings_.levels[2], settings_.out);
             speed_ = segmentSpeed(2);
             return;
         }
         const int i = segment_;
-        target_ = levelUnits(settings_.levels[i]);
+        target_ = levelUnits(settings_.levels[i], settings_.out);
         // Let go at an L4 that isn't heard, there already: done, rather than waiting there silent for R4's time.
-        if (i == 3 && std::abs(target_ - units_) < 0.5 && gainOf(target_) < 1e-4) {
+        if (i == 3 && std::abs(target_ - units_) < 0.5 && target_ <= kSilentUnits) {
             enter(4);
             return;
         }
@@ -284,8 +314,9 @@ private:
     int segment_ = 0;
     bool rising_ = false;
     double units_ = 0.0, target_ = 0.0, speed_ = 0.0, waits_ = 0.0;
+    double fullUnits_ = kFullUnits; // where this operator's L99 stands, in units (see levelUnits())
     double from_ = 0.0, waitTotal_ = 0.0; // where the segment started, and how long it waits (for progress())
-    double ticks_ = 0.0, tickSamples_ = 1.0;
+    double ticks_ = 0.0, tickSamples_ = 1.0, holdTicks_ = 0.0;
     double gain_ = 0.0, gainTo_ = 0.0, step_ = 0.0; // what it puts out, ramping to gainTo_ over the tick
     double fadeFrom_ = 0.0, fadeStep_ = 1.0;
 };
