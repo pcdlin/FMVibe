@@ -97,9 +97,13 @@ constexpr size_t kMaxPresetChunk = 65536;
 //    And a patch may have a tuning of its own, from a Scala, Ableton or AnaMark file and a keyboard mapping (see
 //    TuningParam), and the layout the names of the files. An earlier state has none and loads as it was saved; the
 //    version's rise has an earlier build refuse a state whose tuning it would play in 12-TET.
+// 19: An operator may play its level in the DX7's own domain (see OpParam::EnvOut, EnvVel and EnvAtten): the output
+//    level its envelope's levels are on, its velocity in those units, and amp modulation in dB. An earlier state's
+//    operators have none (unset) and load as they played; the version's rise has an earlier build refuse a state whose
+//    DX7 levels it would leave out, playing its Out alone.
 // One version a release at most: what changes between two tagged releases goes into a single step, so the version
 // rises once from one release to the next (see AGENTS.md, Plugin facts).
-constexpr uint32_t kStateVersion = 18;
+constexpr uint32_t kStateVersion = 19;
 
 bool writeAll(const clap_ostream_t *stream, const void *data, size_t size) {
     auto *bytes = static_cast<const uint8_t *>(data);

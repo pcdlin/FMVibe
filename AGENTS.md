@@ -1772,7 +1772,7 @@ itself.
   differently goes into the step already made since the last tag, if there is one (its comment in `src/state.cpp`
   and the checks that load a state from before it), rather than adding another. States saved by a build between two
   tags are not kept loading as they were: only released versions are.
-- The state blob holds `(id, value)` pairs with a version number (currently 18: version 1's Volume loads 12 dB
+- The state blob holds `(id, value)` pairs with a version number (currently 19: version 1's Volume loads 12 dB
   lower, since Volume now gives back the 12 dB the voices go into the effects with; before version 3, a state in
   poly loads Legato off, since it did nothing there then and acts there now; before version 4, a modulation's depth on an
   envelope's attack, decay or release loads scaled by `kMaxEnvNorm / (kMaxEnvNorm - kMinEnvNorm)`, since their
@@ -1810,7 +1810,9 @@ itself.
   earlier state without one loading Host, its default then; before version 18, a fixed operator's Pitch and Detune,
   which did nothing on it and now move it, load at 0 and what modulated them modulates nothing (`fixedIgnoredPitch()`),
   and an operator's feedback, whose mode param held nothing, has a mode (`FeedbackMode`), Smooth to begin with;
-  version 18's patch may also have a tuning of its own (`TuningParam`), an earlier state loading with none),
+  version 18's patch may also have a tuning of its own (`TuningParam`), an earlier state loading with none; version
+  19's operators may play their level in the DX7's own domain (EnvOut, EnvVel and EnvAtten), an earlier state's left
+  unset and playing as it did),
   followed by the editor layout:
   node, filter and shaper positions, selected node, zoom, the routing view, a retired field (once whether the modulation panel was collapsed, which it no longer is),
   the order the sources show in, the routes kept at 0 %, the shape editor's grid, the macros' names, which
