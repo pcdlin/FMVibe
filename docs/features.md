@@ -991,8 +991,16 @@ What the plugin does and how its editor works, in full. Building and installing 
 - **MIDI panic**: **All Notes Off** (CC 123) lets every note go as its key coming up would (the pedal, if down,
   holding them still, as MIDI has it); **All Sound Off** (CC 120) ends every note at once, fading it out over 3 ms
   as a stolen voice does, and the effects' tails with them: every effect running fades out over 5 ms and starts
-  again cleared. With MPE on, a member channel's panic reaches only its own notes (and leaves the effects alone);
+  again cleared, the effects staying off for those 5 ms however few ran, so the notes fading out aren't heard
+  through effects that start again under them. With MPE on, a member channel's panic reaches only its own notes (and leaves the effects alone);
   the master channel's, like any channel's with MPE off, reaches every note.
+- **Preset changes**: loading a preset (in the plugin or the browser demo) and Init end what is playing as All Sound
+  Off does, every note and the effects' tails, so a held note doesn't play on into the new patch, its voices' state
+  under the new params; its end is reported to the host in the next block, and the key plays the new patch once
+  struck again. The plugin asks for it before it stores the preset's values, and the audio thread takes it with the
+  block that first hears them, before the editor's keys. With nothing sounding or held it does nothing, so a note
+  played right after isn't kept waiting on the effects. A host's state (a project, or a host's own preset of the
+  plugin) leaves what plays as it is.
 - **Play modes**:
   - **Mono** plays one voice that moves from note to note. When you let go of the sounding key while others are
     held, it returns to the most recent one.

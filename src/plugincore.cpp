@@ -346,7 +346,6 @@ void PluginCore::beginBlock() {
     // Filter and delay tails decay into denormals, which are slow; flush them to zero.
     beginDenormals();
 
-    playKeys();
     synth_.setAnalyzing(editorOpen_.load(std::memory_order_relaxed));
     synth_.setScope(editorOpen_.load(std::memory_order_relaxed) ? scopeOp_.load(std::memory_order_relaxed) : -1,
                     scopeCycles_.load(std::memory_order_relaxed));
@@ -365,6 +364,11 @@ void PluginCore::beginBlock() {
         // The patch's own tuning, which this block's notes play in from their start: they come before its render().
         synth_.retunePatch(snapshot_);
     }
+    // A preset loaded or Init: what was playing stops (see silenceAsked_). Asked for before the preset's values were
+    // stored, so a snapshot holding them comes with it; and before the editor's keys, which play the new patch.
+    if (silenceAsked_.exchange(false, std::memory_order_acquire))
+        synth_.silence();
+    playKeys();
 }
 
 void PluginCore::render(float *left, float *right, uint32_t frames) {
@@ -575,6 +579,8 @@ bool PluginCore::loadState(const clap_istream_t *stream, bool settings) {
     ParamValues &loaded = *read;
     if (!readParams(stream, loaded))
         return false;
+    if (!settings) // a preset: what plays stops, where a host's state (a project) leaves it playing
+        silenceAsked_.store(true, std::memory_order_release);
     for (int i = 0; i < kParamCount; ++i)
         values_[i].store(loaded[i]);
     valuesChanged();
@@ -717,6 +723,7 @@ void PluginCore::keepEditorLayout(const gui::UiLayout &from) {
 void PluginCore::resetPreset() {
     const auto told = std::make_unique<ParamValues>();
     valuesInto(*told);
+    silenceAsked_.store(true, std::memory_order_release);
     const ParamTable &table = paramTable();
     for (int i = 0; i < kParamCount; ++i)
         values_[i].store(table[i].def);

@@ -425,6 +425,9 @@ private:
     // block copies values_ only when they differ. Whether the snapshot changed since the synth last rendered, which
     // has it work out again what follows from the params (see Synth::render()).
     std::atomic<uint64_t> valuesVersion_{1};
+    // Main thread, as a preset or Init replaces the patch, before its values are stored: the notes playing and the
+    // effects' tails stop at the next block (see Synth::silence()), rather than playing on into the new patch.
+    std::atomic<bool> silenceAsked_{false};
     uint64_t snapshotVersion_ = 0;
     bool snapshotChanged_ = true;
     // Stores a value outside a block, so the next block's snapshot takes it; storing many at once, valuesChanged()

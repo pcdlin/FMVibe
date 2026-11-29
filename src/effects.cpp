@@ -83,6 +83,7 @@ void Effects::reset() {
     }
     tail_ = 0;
     flushing_ = false;
+    flushHeld_ = 0;
     clearGraph();
     for (auto &node : wires_)
         node.fill(Wire{});
@@ -247,8 +248,10 @@ void Effects::process(float *left, float *right, uint32_t frames, const ParamVal
             if (std::abs(io[0][s]) > 1e-6f || std::abs(io[1][s]) > 1e-6f)
                 keep = static_cast<int64_t>(0.05 * sampleRate_);
         tail_ = std::max(tail_ - static_cast<int64_t>(n), keep);
-        // Flushed, once every effect has faded out: they start again cleared, and so does what the graph holds.
-        if (flushing_ && std::all_of(slots_.begin(), slots_.end(), [](const Slot &s) { return s.fade <= 0.0; })) {
+        // Flushed, once every effect has faded out and kFlushHold has passed: they start again cleared, and so does
+        // what the graph holds.
+        flushHeld_ = std::max<int64_t>(flushHeld_ - static_cast<int64_t>(n), 0);
+        if (flushing_ && flushHeld_ == 0 && std::all_of(slots_.begin(), slots_.end(), [](const Slot &s) { return s.fade <= 0.0; })) {
             flushing_ = false;
             clearGraph();
         }

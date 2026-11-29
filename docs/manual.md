@@ -1561,7 +1561,8 @@ The browser opens where you left it.
 - **Strip** (bottom): details of the selected preset, a button to show its file in Explorer, **Save Here…** (when a
   user folder is selected) and **Close**.
 
-Loading a preset asks first if the current patch has unsaved changes. Favorites, recent presets and your categories
+Loading a preset asks first if the current patch has unsaved changes. Loading a preset or Init stops every note that
+is playing, effect tails included; play the note again to hear the new preset. Favorites, recent presets and your categories
 are shared by all FMVibe instances.
 
 ### Saving presets

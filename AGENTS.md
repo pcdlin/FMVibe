@@ -212,7 +212,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
     its note, as does an activate the plugin didn't ask for, reporting each one's end.
 
   It opens the editor inside a hidden host window, where the preset bar's next arrow loads a preset with no param
-  events, the host asked to rescan the values and marking the project changed, and drags the Volume knob with mouse
+  events, the host asked to rescan the values and marking the project changed, and, under a held note, ends it
+  (reported in the next block) and the effects' tails with it, where a host's state leaves it playing, and drags the Volume knob with mouse
   messages. It checks that the param changes and that the host receives gesture-begin, value and gesture-end events, and that an older
   value the host hands back right after isn't taken; that a shaper effect dragged along the line, and that undone, ask
   the host for no restart while one taken out of the line asks for one, from the main-thread callback; that the Voices

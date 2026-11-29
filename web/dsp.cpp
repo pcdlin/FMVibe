@@ -48,12 +48,13 @@ EMSCRIPTEN_KEEPALIVE int dsp_param_count() {
     return kParamCount;
 }
 
-// A patch loaded (as the sound starts, and whenever the page loads an example or Init). The page's transport,
-// standing in for a host's, is stopped, so a sequencer set to Host plays only by its Play button, and anchored LFOs run
+// A patch loaded (as the sound starts, and whenever the page loads an example or Init): what played stops. The page's
+// transport, standing in for a host's, is stopped, so a sequencer set to Host plays only by its Play button, and anchored LFOs run
 // free. So a patch whose sequencer is on and set to Host has its Play button pressed, its pattern playing from its
 // loop's start; any other stops what the button played. The button is pressed once the patch's first block has been
 // rendered (see dsp_render()), since the sequencer takes it only once it has read that the patch switches it on.
 EMSCRIPTEN_KEEPALIVE void dsp_restart() {
+    synth.silence(); // what played stops, as in the plugin, rather than playing on into the new patch
     synth.setTransport(false, 0.0, 0.0);
     synth.setSeqPreview(false);
     previewOnLoad = values[paramIndex(SeqParam::Enabled)] >= 0.5 &&

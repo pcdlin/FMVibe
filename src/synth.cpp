@@ -808,6 +808,11 @@ void Synth::allSoundOff(int channel) {
         effects_->flush();
 }
 
+void Synth::silence() {
+    if (activeVoiceCount() > 0 || effectsRinging() || holdsKeys() || seq_.sounding())
+        allSoundOff(-1);
+}
+
 void Synth::choke(const NoteRef &match) {
     if (match.port != kSeqPort)
         releaseKeys(match);

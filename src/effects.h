@@ -61,8 +61,13 @@ public:
     // Something is still to be heard after the input went silent: delay echoes, a reverb's tail.
     bool ringing() const { return tail_ > 0; }
     // Silences what the effects still hold (MIDI's All Sound Off): every effect running fades out over a few
-    // milliseconds, as one switched off does, and then starts again cleared, as one switched on does.
-    void flush() { flushing_ = true; }
+    // milliseconds, as one switched off does, and then starts again cleared, as one switched on does. They stay off
+    // for kFlushHold at least, however few ran, so the voices ended with them (fading over 3 ms) aren't heard through
+    // effects that start again under them, as a new patch's do.
+    void flush() {
+        flushing_ = true;
+        flushHeld_ = static_cast<int64_t>(std::ceil(kFlushHold * sampleRate_));
+    }
     // How far a compressor or three-band dynamics in `slot` turns band `band` down right now, in dB (0 or more); a
     // compressor uses band 0, and an amp band 0 for how far its stages saturate. The most of the latest block, for the
     // editor's meters.
@@ -224,6 +229,8 @@ private:
     std::array<Slot, kFxSlots> slots_;
     int64_t tail_ = 0; // samples left to keep processing after the input went silent
     bool flushing_ = false; // fading every effect out, until all are (see flush())
+    static constexpr double kFlushHold = 0.005; // seconds a flush keeps every effect off, at least
+    int64_t flushHeld_ = 0;                     // samples it still keeps them off
     std::array<std::array<float, kMcBands>, kFxSlots> reduction_{};
     std::array<std::array<float, kMcBands>, kFxSlots> bandLevel_{}, bandGain_{};
     void feedAnalyzer(int slot, float *const *io, uint32_t n);

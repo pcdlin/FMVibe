@@ -5133,6 +5133,45 @@ int main(int argc, char **argv) {
             pumpMessages(100);
         }
 
+        // A preset loaded while a note is held ends the note and the effects' tails at once, its end reported in the
+        // next block, rather than playing on into the new patch, nor into its effects as they start again (the next
+        // preset's drive, delay and reverb); a host's state loaded leaves it playing.
+        if (editor && plugin->activate(plugin, kSampleRate, 1, kBlock) && plugin->start_processing(plugin)) {
+            const clap_event_note_t heldOn = noteEvent(CLAP_EVENT_NOTE_ON, 70, 60);
+            const clap_event_note_t heldOff = noteEvent(CLAP_EVENT_NOTE_OFF, 70, 60);
+            out.noteEnds.clear();
+            const float playing = std::max(runBlock({&heldOn.header}), runBlocks(blocksPerSecond / 4));
+            beforePreset.readPos = 0;
+            const bool stateLoaded = state->load(plugin, &beforePreset.in);
+            const float onAfterState = runBlocks(4);
+            const bool stateKept = out.noteEnds.empty();
+            SendMessageW(editor, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(605, 14));
+            SendMessageW(editor, WM_LBUTTONUP, 0, MAKELPARAM(605, 14));
+            pumpMessages(100);
+            runBlock();
+            const bool endedAtOnce = out.noteEnds.size() == 1 && out.noteEnds[0].note_id == 70;
+            // The voice fades over 3 ms and the effects over 5; what the DC blocker before them still lets through
+            // falls far below hearing within a fifth of a second (see blockerSettle).
+            const float fading = runBlocks(4);
+            runBlocks(blockerSettle);
+            const float after = runBlocks(blocksPerSecond);
+            runBlock({&heldOff.header});
+            std::printf("      preset loaded under a held note: %.3f before, %.4f in the next 21 ms, %.6f in the "
+                        "second after, %zu notes ended (%.3f on after a host's state)\n",
+                        playing, fading, after, out.noteEnds.size(), onAfterState);
+            check(playing > 0.05f && stateLoaded && stateKept && onAfterState > 0.05f,
+                  "a host's state loaded under a held note leaves it playing");
+            check(endedAtOnce && fading < 0.5f * playing && after < 1e-4f,
+                  "a preset loaded under a held note ends it and the effects' tails");
+            out.noteEnds.clear();
+            plugin->stop_processing(plugin);
+            plugin->deactivate(plugin);
+            beforePreset.readPos = 0;
+            check(state->load(plugin, &beforePreset.in), "the patch before the preset loads back");
+            SendMessageW(editor, WM_PAINT, 0, 0);
+            pumpMessages(100);
+        }
+
         double volumeBefore = 0.0, volumeAfter = 0.0;
         params->get_value(plugin, idOfIndex(volume), &volumeBefore);
         out.paramEventTypes.clear();

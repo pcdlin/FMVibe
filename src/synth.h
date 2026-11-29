@@ -281,6 +281,9 @@ public:
     // ends them at once, fading out as a stolen voice does, and, for every note, has the effects' tails go too.
     void allNotesOff(int channel);
     void allSoundOff(int channel);
+    // A patch replaced under what plays (a preset loaded, Init): All Sound Off for every note, unless nothing sounds or
+    // holds a note, so a note played right after doesn't wait on the effects' flush.
+    void silence();
     // Host tempo in BPM, for synced LFOs and delay times.
     void setTempo(double bpm) {
         if (std::isfinite(bpm) && bpm > 0.0)
