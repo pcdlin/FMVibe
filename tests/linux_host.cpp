@@ -3,8 +3,11 @@
 // and pumps it a few times. Not a validator: a check that what is built loads and plays.
 
 #include "mtstuning.h"
+#include "usersettings.h"
 
 #include <clap/clap.h>
+
+#include "gui/dialogtool.h"
 
 #include <pluginterfaces/base/ibstream.h>
 #include <pluginterfaces/base/ipluginbase.h>
@@ -358,8 +361,9 @@ void testMtsTuning() {
 }
 
 // The user's settings file has a '.' before a fraction, whatever the locale: read in a host that has set one writing
-// a ',' (as GTK and Qt apps set the desktop's), saved zooms of 0.6 and 0.75 still open the editor as wide as they say
-// (both within the screen, which holds a larger one back), where atof() would have read 0, no zoom saved, for both.
+// a ',' (as GTK and Qt apps set the desktop's), saved zooms of 0.6 and 0.75 still read as they were written and open
+// the editor that much wider than no zoom, where atof() would have read 0 for both. The sizes themselves are only
+// ordered (a screen too small to show 0.75 holds it back, so their ratio says nothing there).
 // Left out where no such locale is installed.
 void testSettingsLocale(const clap_plugin_factory_t *factory, const char *id) {
     char dir[] = "/tmp/fmvibe-settings-XXXXXX";
@@ -401,6 +405,11 @@ void testSettingsLocale(const clap_plugin_factory_t *factory, const char *id) {
     const char *dirWas = std::getenv("FMVIBE_SETTINGS_DIR");
     const std::string keepDir = dirWas ? dirWas : "";
     setenv("FMVIBE_SETTINGS_DIR", dir, 1);
+    auto parsed = [&](const char *zoom) {
+        std::ofstream(std::filesystem::path(dir) / "settings.txt") << "zoom=" << zoom << "\n";
+        return fmvibe::savedUserSettings().zoom;
+    };
+    const double zoom60 = parsed("0.6"), zoom75 = parsed("0.75");
     auto width = [&](const char *zoom) {
         std::ofstream(std::filesystem::path(dir) / "settings.txt") << "zoom=" << zoom << "\n";
         ClapHost host;
@@ -426,8 +435,9 @@ void testSettingsLocale(const clap_plugin_factory_t *factory, const char *id) {
         unsetenv("FMVIBE_SETTINGS_DIR");
     std::error_code ignored;
     std::filesystem::remove_all(dir, ignored);
-    std::printf("       in %s, a saved zoom of 0.6 opens %u px wide, of 0.75 %u\n", comma, smaller, larger);
-    check(larger > 0 && std::abs(static_cast<double>(smaller) - 0.8 * larger) <= 2.0,
+    std::printf("       in %s, zooms of 0.6 and 0.75 read as %.2f and %.2f, and open %u px wide and %u\n", comma, zoom60,
+                zoom75, smaller, larger);
+    check(std::abs(zoom60 - 0.6) < 1e-9 && std::abs(zoom75 - 0.75) < 1e-9 && smaller > 0 && larger >= smaller,
           "a host's decimal comma leaves the settings file's numbers as they are written");
 }
 
@@ -1053,11 +1063,30 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "usage: %s <FMVibe.clap> <FMVibe.so>\n", argv[0]);
         return 2;
     }
+    std::printf("== dialogs\n");
+    using fmvibe::gui::chooseDialogTool;
+    using fmvibe::gui::desktopNameIsKde;
+    using fmvibe::gui::DialogTool;
+    using fmvibe::gui::sessionIsKde;
+    check(desktopNameIsKde("KDE") && desktopNameIsKde("ubuntu:KDE") && desktopNameIsKde("plasma") &&
+              !desktopNameIsKde("ubuntu:GNOME") && !desktopNameIsKde("XFCE"),
+          "a desktop's name says KDE's or not");
+    check(sessionIsKde("", "", "", true) && sessionIsKde("plasma", "", "", false) &&
+              !sessionIsKde("ubuntu:GNOME", "gnome", "gnome", false),
+          "the session's variables say KDE's or not");
+    check(chooseDialogTool(true, true, true) == DialogTool::KDialog,
+          "a KDE desktop picks kdialog with zenity installed too");
+    check(chooseDialogTool(true, true, false) == DialogTool::Zenity, "a KDE desktop without kdialog picks zenity");
+    check(chooseDialogTool(false, true, true) == DialogTool::Zenity,
+          "another desktop picks zenity with kdialog installed too");
+    check(chooseDialogTool(false, false, true) == DialogTool::KDialog, "a desktop without zenity picks kdialog");
+    check(chooseDialogTool(false, false, false) == DialogTool::Missing, "neither dialog program leaves none");
     testMtsTuning();
     if (std::getenv("DISPLAY")) {
         hostDisplay = XOpenDisplay(nullptr);
         check(hostDisplay != nullptr, "the host connects to the display");
     }
+
     std::printf("== CLAP\n");
     testClap(argv[1]);
     std::printf("== VST3\n");

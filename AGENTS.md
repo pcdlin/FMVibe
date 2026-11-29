@@ -540,7 +540,14 @@ the plain CMake commands and installing into a host are in the [README](README.m
     DX7 feedback 6's harmonics within 0.5 dB at 2x and 4x oversampling, a decay at rate 50 falling 40 dB in the DX7's
     0.62 s, velocity sensitivity 7 taking a note at 64 16 dB under one at
     127, keyboard level scaling at depth 99 (-LIN an octave out, -EXP two and three) within 1 dB of the DX7's and +LIN
-    on an operator at full level lifting nothing, the pitch envelope at 74 playing 9 semitones up, the LFO at speed 35 at 5.6 Hz, and a bank's presets named
+    on an operator at full level lifting nothing, the pitch envelope at 74 playing 9 semitones up, velocity sensitivity
+    7 still lifting a carrier at full output level about 6 dB from 100 to 127, waits at the level an envelope holds
+    (rates 2 and 3 at 0) leaving its release at rate 60 40 dB down in the DX7's 0.21 s, a decay to silence ending at
+    0.67 of a full-level operator's time at OL 60, the tremolo's depth in dB at sensitivities 1, 2 and 3 (2.3, 6 and 9
+    at half depth), the detune about 2.6 cents a step at A0, 1.2 at C4 and 0.37 at C8, a fixed operator taking the
+    pitch bend and not the vibrato, feedback round algorithm 4's loop of operators at a quarter of a lone operator's,
+    each LFO wave starting where the DX7's does with key sync on, on the pitch and turned over on the levels, a route at
+    nothing taking no velocity slot, the LFO at speed 35 at 5.6 Hz, and a bank's presets named
     for their voices in order and reading back as made;
   - the CPU cost of each factor;
   - a tuning (MTS-ESP's in the plugins, a stand-in here, see `src/tuning.h`): a note playing as far off 12-TET as it
@@ -1276,7 +1283,8 @@ Linux builds both plugins: `./build.sh` makes `FMVibe.clap` and the `FMVibe.vst3
 through Cairo in `src/gui/canvas_cairo.cpp`), the audio quality test, the UI snapshots, the preset tool and a small
 test host (`cmake/linux.cmake`, which `CMakeLists.txt` takes in on any system but Windows). The editor is an X11 child
 window of the host's (`src/gui/editor_x11.cpp`), on XWayland too: no Wayland and no GTK is linked. The file and
-warning dialogs are the desktop's (`zenity`, else `kdialog`), run as separate programs beside the host's UI thread, so
+warning dialogs are the desktop's (`kdialog` on KDE, `zenity` on the other desktops, and the other one where that is
+all there is), run as separate programs beside the host's UI thread, so
 only X11, Cairo and fontconfig are loaded into the DAW; without either program the editor says so for a moment and
 nothing opens. It needs CMake, Ninja, a C++20 compiler (GCC 13 or Clang 18), pkg-config, git, Cairo (`libcairo2-dev`)
 and X11 (`libx11-dev`), and fetches the CLAP SDK and the VST3 interfaces with git clones of the tags `CMakeLists.txt`
@@ -1589,7 +1597,8 @@ breakpoints in `src/` then hit.
 | `src/gui/canvas_web.cpp` | The same drawing layer over the browser's 2D context, for the demo |
 | `src/gui/canvas_cairo.cpp` | The same drawing layer over Cairo, for the Linux development build |
 | `src/gui/editor.cpp` | Win32 child window that hosts the view in the plugin window |
-| `src/gui/editor_x11.cpp` | The same on Linux: an X11 child window over Cairo, the zenity/kdialog dialogs, the popup menus, the clipboard |
+| `src/gui/dialogtool.h` | Which of the desktop's dialog programs the Linux editor runs, by what the session says its desktop is |
+| `src/gui/editor_x11.cpp` | The same on Linux: an X11 child window over Cairo, the desktop's dialogs (kdialog or zenity), the popup menus, the clipboard |
 | `src/gui/controller.h` | What the editor needs from the plugin: the `Controller` (values, edits, telemetry, layout, settings), the `PresetStore` it reaches the preset library through (`NoPresetFiles` for a host without files), the user's `EditorSettings` and the `UndoHistory` each `Controller` keeps |
 | `src/gui/controller.cpp` | The undo history, which each `Controller` keeps for the editor |
 | `src/factory.cpp` | The factory presets' loading; the presets themselves are `presets/Factory/*.fmv`, built in by `cmake/embed_presets.cmake` (see [Factory presets](#factory-presets)) |
@@ -1645,7 +1654,8 @@ itself.
   EnvLoopStart, EnvLoopEnd, EnvLength, EnvSync, EnvDivision and EnvSlew, ids 137 to 144 + 50·op, then keyboard level
   scaling's KeyBreak, KeyLeftDepth, KeyRightDepth, KeyLeftCurve and KeyRightCurve, ids 145 to 149 + 50·op, which fill
   the operators' room, and past it the Rate/Level envelope's EnvRate1 to EnvRate4, EnvLevel1 to EnvLevel4 and
-  EnvRateScale, 83000 + 20·op (EnvMode is 0 ADSR, 1 Curve, 2 Rates, `OpEnvMode`); the
+  EnvRateScale, then the DX7 level's EnvOut, a retired velocity sensitivity (EnvVel) and EnvAtten, 83000 + 20·op
+  (EnvMode is 0 ADSR, 1 Curve, 2 Rates, `OpEnvMode`); the
   9th field, once Velocity, does nothing and is hidden, kept so the ids after it stay, as are the first two, once
   Coarse and Fine, since Ratio after Phase), matrix
   400 + 10·from + to, filter modulation
@@ -1727,7 +1737,7 @@ itself.
   ("Mod 3 Rate"), since a name can't follow the type. A MIDI source takes CLAP MIDI events
   (controllers, channel and polyphonic aftertouch) and CLAP's pressure and brightness note expressions, as its Input
   picks.
-- Hosts are given 2,057 of the 52,526 params (`hostParamCount()`, `hostParamIndex()`, `hostListed()` in
+- Hosts are given 2,069 of the 52,544 params (`hostParamCount()`, `hostParamIndex()`, `hostListed()` in
   `src/params.h`), 1,600 of them the slots' depths and Amounts. The editor's alone are those the table marks
   `CLAP_PARAM_IS_HIDDEN` (the drawn shapes and curves, the operators' drawn envelopes' fields, the patch's own tuning, the Custom waves' partials and counts, the chain's retired order, the
   feedback's route modes and the retired fields), every slot's target, aux, curve and bypass, the effect slots'
@@ -1770,7 +1780,7 @@ itself.
   differently goes into the step already made since the last tag, if there is one (its comment in `src/state.cpp`
   and the checks that load a state from before it), rather than adding another. States saved by a build between two
   tags are not kept loading as they were: only released versions are.
-- The state blob holds `(id, value)` pairs with a version number (currently 18: version 1's Volume loads 12 dB
+- The state blob holds `(id, value)` pairs with a version number (currently 19: version 1's Volume loads 12 dB
   lower, since Volume now gives back the 12 dB the voices go into the effects with; before version 3, a state in
   poly loads Legato off, since it did nothing there then and acts there now; before version 4, a modulation's depth on an
   envelope's attack, decay or release loads scaled by `kMaxEnvNorm / (kMaxEnvNorm - kMinEnvNorm)`, since their
@@ -1808,7 +1818,10 @@ itself.
   earlier state without one loading Host, its default then; before version 18, a fixed operator's Pitch and Detune,
   which did nothing on it and now move it, load at 0 and what modulated them modulates nothing (`fixedIgnoredPitch()`),
   and an operator's feedback, whose mode param held nothing, has a mode (`FeedbackMode`), Smooth to begin with;
-  version 18's patch may also have a tuning of its own (`TuningParam`), an earlier state loading with none),
+  version 18's patch may also have a tuning of its own (`TuningParam`), an earlier state loading with none; version
+  19's operators may play their level in the DX7's own domain (EnvOut and EnvAtten), an earlier state's loading at a
+  full output level and no amp modulation, as it played but for a positive keyboard scaling on a Rate/Level envelope,
+  which the chip's top now caps),
   followed by the editor layout:
   node, filter and shaper positions, selected node, zoom, the routing view, a retired field (once whether the modulation panel was collapsed, which it no longer is),
   the order the sources show in, the routes kept at 0 %, the shape editor's grid, the macros' names, which

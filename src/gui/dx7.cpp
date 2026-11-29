@@ -5,13 +5,13 @@
 #include "routing.h"
 #include "routingmodel.h"
 
+#include "../rateenvelope.h"
 #include "../state.h"
 #include "../uistrings.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <functional>
 #include <memory>
 #include <numbers>
 #include <utility>
@@ -43,25 +43,6 @@ int scaledLevel(int level) {
     level = std::clamp(level, 0, 99);
     return level >= 20 ? 28 + level : static_cast<int>(std::lround(46.0 * std::pow(level / 19.0, 0.7)));
 }
-// Where an operator at output level `out` (in units: its scaled level times 32) stands at envelope level `level`.
-double envUnits(int level, double out) {
-    return std::max(16.0, (scaledLevel(level) >> 1) * 64.0 + out - 4256.0);
-}
-// The gain of an operator standing at `units`: 2 at full level and envelope, a modulator then putting two whole cycles
-// of phase (4 pi) into its carrier.
-double unitGain(double units) {
-    return std::exp2(units / 256.0 - 14.0);
-}
-// The velocity curve, 0-127: at sensitivity s, a velocity moves an operator 2 s times this many units (see
-// velocityGain()); 15 up at 127, about none at 100, 246 down at 0.
-double velocityValue(int velocity) {
-    return 15.0 - 261.0 * (1.0 - std::pow(std::clamp(velocity, 0, 127) / 126.0, 0.3));
-}
-// The gain velocity gives an operator of sensitivity 0-7, against a note at velocity 100.
-double velocityGain(int velocity, int sensitivity) {
-    return std::exp2(sensitivity * (velocityValue(velocity) - velocityValue(100)) / 128.0);
-}
-
 // The LFO's rate, 0-99, in Hz: 0.06 Hz at 0, near enough linear to 10 Hz at 63, then faster to 49 Hz at 99.
 double lfoHz(int speed) {
     if (speed <= 0)
@@ -89,13 +70,23 @@ double lfoPitchSemitones(int depth, int sensitivity) {
     const double sens = sensitivity == 0 ? 0.0 : std::pow(0.6, 7 - sensitivity) * (sensitivity == 1 ? 0.84 : 1.0);
     return 12.0 * std::clamp(depth, 0, 99) / 99.0 * sens;
 }
-// How far the LFO turns an operator down at its trough, as a gain (1 for not at all), at amp mod depth 0-99 and
-// sensitivity 0-3: our own model, in dB growing with the depth, as far as silence at full depth and sensitivity 3, a
-// gentle tremolo at 1 and 2 (4 and 8 dB at full depth).
-double lfoAmpGain(int depth, int sensitivity) {
-    static constexpr double kFullDb[4] = {0.0, 4.0, 8.0, 96.0};
-    const double db = kFullDb[std::clamp(sensitivity, 0, 3)] * std::clamp(depth, 0, 99) / 99.0;
-    return db <= 0.0 ? 1.0 : std::pow(10.0, -db / 20.0);
+// How far the LFO turns an operator down at its trough, in dB, at amp mod depth (AMD) 0-99 and sensitivity (AMS) 0-3:
+// the DX7's own, applied in the envelope's units (see OpParam::EnvAtten).
+double ampDb(int depth, int sensitivity) {
+    depth = std::clamp(depth, 0, 99);
+    sensitivity = std::clamp(sensitivity, 0, 3);
+    if (depth == 0 || sensitivity == 0)
+        return 0.0;
+    if (sensitivity <= 2) // about 2.3 dB at full depth at 1, 6 dB at 2
+        return (sensitivity == 1 ? 2.3 : 6.0) * depth / 99.0;
+    // At 3 it steepens (2, 9, 30 dB at depths 25, 50 and 75, and silence at full): the chip's measured trough, between
+    // those points; the least certain of its laws, so tune it against recordings.
+    static constexpr double kAt[5] = {0.0, 25.0, 50.0, 75.0, 99.0};
+    static constexpr double kDb[5] = {0.0, 2.0, 9.0, 30.0, 96.0};
+    for (int i = 1; i < 5; ++i)
+        if (depth <= kAt[i])
+            return kDb[i - 1] + (kDb[i] - kDb[i - 1]) * (depth - kAt[i - 1]) / (kAt[i] - kAt[i - 1]);
+    return kDb[4];
 }
 
 // The pitch envelope's levels, 0-99, in semitones: 50 in tune, 0.375 a level from 17 to 85, steeper out to four
@@ -119,11 +110,44 @@ double pitchEnvSpeed(int rate) {
     return steps / 21.3;
 }
 
-// Detune 0-14 in cents (7 in tune): about 1.2 cents a step around C4, where the DX7's steps narrow as notes rise.
-constexpr double kDetuneCents = 1.2;
+// How far the DX7 detunes an operator at a note's frequency, in cents a step of its Detune (7 in tune): about 2.6
+// cents at A0, 1.2 at C4 and 0.37 at C8, its steps narrowing as notes rise. toPatch() puts the law across the keys
+// with the note source, which each detuned operator's Detune takes at its own step's sign and size.
+double detuneCentsAt(double hz) {
+    const double l = std::log2(std::max(hz, 1.0));
+    return 1200.0 * (0.0209 / 7.0) * l * std::exp(-0.396 * l);
+}
+// How many points the note source's curve gets for it (no more than kMaxNotePoints).
+constexpr int kDetunePoints = 16;
 
 // FM Amount, at its top: so a modulator at the DX7's full level, 4 pi, fits a route's 8 radians.
 constexpr double kFmAmount = 2.0;
+
+// --- Values to tune by ear against a DX7.
+
+// Feedback round a loop of operators (algorithms 4 and 6, D into F and E into F): a quarter of a lone operator's at the
+// same setting. Provisional: not yet compared by ear.
+constexpr double kLoopFeedback = 0.25;
+// How far under its gain a carrier's Out is set, Volume making it up: the headroom its level has, where Out stops at
+// 100 %.
+constexpr double kCarrierHeadroom = 2.0;
+// The gain of an operator at the DX7's full output level (its scaled level 127, EnvOut's top): 2 in the engine's units
+// (see RateEnvelope::outputGain()). Routes and feedback take their amounts from it, the operator's EnvOut scaling what
+// reaches them.
+constexpr double kFullGain = 2.0;
+// Amp modulation's range, in dB: the depth the LFO's slot takes down from (the operator's EnvAtten, 0-96 dB).
+constexpr double kMaxDxAmpDb = 96.0;
+// The velocity source's curve: how many points it gets, and the span (in the DX7's velocity units) its top covers. At
+// sensitivity 7 a velocity 100 to 127 lifts an operator's EnvOut by the chip's units, and the curve is that lift's
+// share of the level, 127 * 8 / 7 units; below velocity 100 it falls toward the floor, its bottom at -1.
+constexpr int kVelocityPoints = kMaxNotePoints;
+constexpr double kVelocityHalfSpan = 127.0 * 8.0 / 7.0;
+// Where each wave (triangle, saw down, saw up, square, sine) starts, its Phase, so that with key sync on it starts as
+// the DX7's LFO does: the triangle at its top, the saws at their ends, the square low and the sine at its middle going
+// down. On the pitch, as the LFO swings; on the levels, turned over, as the DX7 turns them down (a saw up there a Curve
+// falling from its top, which no LFO shape does).
+constexpr double kPitchLfoPhase[5] = {0.25, 0.0, 0.0, 0.5, 0.5};
+constexpr double kLevelLfoPhase[5] = {0.75, 0.0, 0.0, 0.0, 0.0};
 
 // --- The patch, edited through the editor's models as the editor edits one.
 
@@ -154,35 +178,6 @@ private:
     ParamValues &values_;
     UiLayout &layout_;
 };
-
-// b + d * envCurve(x, c) closest to `want(x)` over the velocities 1-127 (x their share of 127), each held to 0..1, its
-// error weighed by how loud it is, so the quiet end counts as much as the loud one: {b, d, c}.
-std::array<double, 3> fitVelocity(const std::function<double(int)> &want) {
-    std::array<double, 3> best{want(100), 0.0, 0.0};
-    double least = 1e300;
-    for (int ci = -50; ci <= 50; ++ci) {
-        const double c = ci / 50.0;
-        double sw = 0, sh = 0, st = 0, shh = 0, sht = 0;
-        for (int v = 1; v <= 127; ++v) {
-            const double h = envCurve(v / 127.0, c), y = want(v), w = 1.0 / ((y + 0.03) * (y + 0.03));
-            sw += w, sh += w * h, st += w * y, shh += w * h * h, sht += w * h * y;
-        }
-        const double det = sw * shh - sh * sh;
-        if (std::abs(det) < 1e-12)
-            continue;
-        const double d = (sw * sht - sh * st) / det, b = (st - d * sh) / sw;
-        double err = 0;
-        for (int v = 1; v <= 127; ++v) {
-            const double y = want(v), got = std::clamp(b + d * envCurve(v / 127.0, c), 0.0, 1.0);
-            err += (got - y) * (got - y) / ((y + 0.03) * (y + 0.03));
-        }
-        if (err < least) {
-            least = err;
-            best = {b, d, c};
-        }
-    }
-    return best;
-}
 
 // The next free slot of `source`, or -1.
 int freeSlot(const ParamValues &p, int source) {
@@ -402,32 +397,52 @@ void toPatch(const Voice &dxVoice, ParamValues &p, UiLayout &layout) {
     p[paramIndex(GlobalParam::FmAmount)] = kFmAmount;
     p[paramIndex(GlobalParam::Pitch)] = voice.voice(Transpose) - 24.0;
 
-    // Each operator's gain at its full envelope (2 at the top, see unitGain()), and what it modulates and puts out.
+    // The DX7's detune law, across the keys from A0 (where its steps are widest) to F#9: the note source's curve, one
+    // for every detuned operator, each taking it at its own step (see detuneCentsAt()).
+    const double a0Hz = hzOfPitch(21.0);
+    bool detuned = false;
+    for (int op = 0; op < kOps; ++op)
+        detuned = detuned || (voice.op(op + 1, OscMode) == 0 && voice.op(op + 1, Detune) != 7);
+    if (detuned) {
+        p[paramIndex(NoteParam::Low)] = 21.0;
+        p[paramIndex(NoteParam::High)] = 114.0;
+        const int curve = paramIndex(NoteParam::Curve);
+        p[curve] = kDetunePoints;
+        for (int i = 0; i < kDetunePoints; ++i) {
+            const double x = static_cast<double>(i) / (kDetunePoints - 1);
+            const double hz = hzOfPitch(21.0 + x * (114.0 - 21.0));
+            setPoint(p, curve, i, x, 2.0 * detuneCentsAt(hz) / detuneCentsAt(a0Hz) - 1.0, 0.0);
+        }
+    }
+
+    // Each operator's gain at its full output level (2 at 127, see RateEnvelope::outputGain()), and what it modulates
+    // and puts out. The output level itself is its EnvOut, which scales all of this and sets its envelope's timing.
     std::array<double, kOps> full{};
     std::array<std::vector<std::pair<int, double>>, kOps> levels; // (param, value at velocity 100)
     double heard = 0.0;
     for (int op = 0; op < kOps; ++op) {
         const int dxOp = op + 1;
-        const double out = scaledLevel(voice.op(dxOp, OutputLevel)) * 32.0;
-        full[op] = voice.op(dxOp, OutputLevel) > 0 ? unitGain(envUnits(99, out)) : 0.0;
+        full[op] = voice.op(dxOp, OutputLevel) > 0
+                       ? kFullGain * RateEnvelope::outputGain(scaledLevel(voice.op(dxOp, OutputLevel)))
+                       : 0.0;
         if (algorithm.carriers >> op & 1) {
-            const double level = full[op] / 2.0;
-            levels[op].push_back({outParam(op), level});
-            heard += level * level;
+            levels[op].push_back({outParam(op), kFullGain / 2.0 / kCarrierHeadroom});
+            heard += (full[op] / 2.0) * (full[op] / 2.0);
         }
         for (int to = 0; to < kOps; ++to) {
             const int fb = voice.voice(Feedback);
             const bool feedback = op == algorithm.feedbackFrom && to == algorithm.feedbackTo;
             double amount = 0.0;
             if (feedback && to == op) { // phase from the average of its last two samples, 2^(fb - 8) of it
-                amount = fb > 0 ? std::sqrt(std::exp2(fb - 7.0) * full[op] / kFmAmount) : 0.0;
+                amount = fb > 0 ? std::sqrt(std::exp2(fb - 7.0) * kFullGain / kFmAmount) : 0.0;
                 p[feedbackModeIndex(op)] = static_cast<double>(FeedbackMode::Dx7); // at the DX7's rate, as it runs
             }
-            else if (feedback) // the same, into an operator up its stack
-                amount = fb > 0 ? std::sqrt(2.0 * std::numbers::pi * std::exp2(fb - 8.0) * full[op] / (8.0 * kFmAmount))
+            else if (feedback) // round a loop, into an operator up its stack: kLoopFeedback of the same
+                amount = fb > 0 ? std::sqrt(2.0 * std::numbers::pi * kLoopFeedback * std::exp2(fb - 8.0) * kFullGain /
+                                            (8.0 * kFmAmount))
                                 : 0.0;
             else if (algorithm.mods[to] >> op & 1) // its gain, in cycles of phase, into a route's 8 radians
-                amount = std::sqrt(2.0 * std::numbers::pi * full[op] / (8.0 * kFmAmount));
+                amount = std::sqrt(2.0 * std::numbers::pi * kFullGain / (8.0 * kFmAmount));
             else
                 continue;
             levels[op].push_back({routeParam(op, to), std::min(amount, 1.0)});
@@ -448,37 +463,31 @@ void toPatch(const Voice &dxVoice, ParamValues &p, UiLayout &layout) {
         } else {
             const double ratio = (coarse == 0 ? 0.5 : coarse) * (1.0 + fine / 100.0);
             p[paramIndex(op, OpParam::Ratio)] = normFromRatio(ratio);
-            p[paramIndex(op, OpParam::Detune)] = (detune - 7) * kDetuneCents;
+            // Its detune, by the law at this note: the note source's curve (see above), at this operator's step.
+            if (detune != 7)
+                modulate(p, kNoteSource, paramIndex(op, OpParam::Detune),
+                         (detune - 7) * detuneCentsAt(a0Hz) / 100.0); // 100 cents is Detune's whole range
         }
         if (voice.voice(OscKeySync) == 0) // free-running oscillators: each note starts them anywhere
             p[paramIndex(op, OpParam::PhaseRandom)] = 1.0;
 
-        // Its keyboard level scaling: the DX7 moves an operator's level from 17 notes over its break point (of the key
-        // played, transposed, as the operator's Key Break is of the key played transposed by Pitch) in steps of three
-        // keys, a linear side 0.0803 levels (0.75 dB) a step per unit of depth, an exponential one from 1/8 of that,
-        // doubling all it moved every octave past the first, as keyScaleDb()'s Exp does. A side that lifts the level
-        // stops at the DX7's top level (127 on its scale): held so it reaches no higher at the end of the keys on its
-        // side, which run from A0 to C8 as played (the break point, as played, `breakNote`).
+        // Its keyboard level scaling: the DX7 moves an operator's level from 17 notes over its break point in steps of
+        // three keys, a linear side 0.0803 levels (0.75 dB) a step per unit of depth, an exponential one from 1/8 of
+        // that, doubling all it moved every octave past the first, as keyScaleDb()'s Exp does. A side that lifts keeps
+        // its slope: the engine puts the scaling in the operator's levels and stops them at the DX7's top level (127 on
+        // its scale), as the chip does, so it reaches no higher there, and the break is the key as played (the engine
+        // scales the note transposed by Pitch, as the chip scales its key).
         const double breakAt = voice.op(dxOp, BreakPoint) + 17.0;
-        const double breakNote = breakAt - (voice.voice(Transpose) - 24.0);
-        auto side = [&](int depth, int curve, double octaves) {
+        auto side = [&](int depth, int curve) {
             const bool exp = curve == 1 || curve == 2; // -LIN, -EXP, +EXP, +LIN
             double db = 0.75 * depth * (exp ? 4.0 * 329.0 / 32768.0 : 4.0 * 329.0 / 4096.0); // an octave out
-            if (curve >= 2) {
-                const double headroom = 0.75 * (127 - scaledLevel(voice.op(dxOp, OutputLevel)));
-                const double most = exp && octaves > 1.0 ? std::exp2(octaves - 1.0) : octaves;
-                if (most > 0.0)
-                    db = std::min(db, headroom / most);
-            } else {
+            if (curve < 2)
                 db = -db;
-            }
             return std::pair{std::clamp(db, -kMaxKeyDepthDb, kMaxKeyDepthDb),
                              static_cast<double>(exp ? KeyCurve::Exp : KeyCurve::Linear)};
         };
-        const auto [leftDb, leftCurve] = side(voice.op(dxOp, LeftDepth), voice.op(dxOp, LeftCurve),
-                                              std::max(breakNote - 21.0, 0.0) / 12.0);
-        const auto [rightDb, rightCurve] = side(voice.op(dxOp, RightDepth), voice.op(dxOp, RightCurve),
-                                                std::max(108.0 - breakNote, 0.0) / 12.0);
+        const auto [leftDb, leftCurve] = side(voice.op(dxOp, LeftDepth), voice.op(dxOp, LeftCurve));
+        const auto [rightDb, rightCurve] = side(voice.op(dxOp, RightDepth), voice.op(dxOp, RightCurve));
         p[paramIndex(op, OpParam::KeyBreak)] = std::clamp(breakAt, 0.0, 127.0);
         p[paramIndex(op, OpParam::KeyLeftDepth)] = leftDb;
         p[paramIndex(op, OpParam::KeyRightDepth)] = rightDb;
@@ -494,30 +503,38 @@ void toPatch(const Voice &dxVoice, ParamValues &p, UiLayout &layout) {
                 voice.op(dxOp, static_cast<OpField>(Level1 + k));
         }
         p[paramIndex(op, OpParam::EnvRateScale)] = voice.op(dxOp, RateScaling);
+        // Its output level, on the chip's scaled scale (0-127, shown as its 0-99): the operator's gain, and the level
+        // its envelope's levels sit on, so a level's segment takes as long as the chip's does from this operator's own
+        // top (a quiet operator's attack shorter than a full output level's).
+        p[paramIndex(op, OpParam::EnvOut)] = scaledLevel(voice.op(dxOp, OutputLevel));
     }
-    // The carriers together about as loud as one at full level.
-    p[paramIndex(GlobalParam::Volume)] = table[paramIndex(GlobalParam::Volume)].def -
-                                          10.0 * std::log10(std::max(heard, 1.0));
-
-    // Velocity: each operator's levels fitted to the DX7's velocity curve, through a slot of the velocity source each.
-    for (int op = 0; op < kOps; ++op) {
-        const int sens = voice.op(op + 1, VelocitySens);
-        if (sens == 0)
-            continue;
-        for (auto &[param, value] : levels[op]) {
-            const bool out = param == outParam(op);
-            const double at = value; // a route's amount goes as the square root of its depth
-            const auto fit = fitVelocity([&](int v) {
-                const double gain = velocityGain(v, sens);
-                return std::min(at * (out ? gain : std::sqrt(gain)), 1.0);
-            });
-            if (freeSlot(p, kVelocitySource) < 0)
-                break;
-            p[param] = std::clamp(fit[0], 0.0, 1.0);
-            modulate(p, kVelocitySource, param, fit[1], fit[2]);
-            value = std::clamp(fit[0] + fit[1] * envCurve(100.0 / 127.0, fit[2]), 0.0, 1.0);
+    // The DX7's velocity curve, in the velocity source's curve, and each operator's sensitivity a slot of it on its
+    // output level: at sensitivity 7 the curve moves EnvOut by the chip's units, 127 * 8 / 7 of them at its ends, and
+    // a less sensitive operator's slot is that much shallower. An operator at output level 0 takes no slot: its Out is
+    // nothing, as it was before (the chip's velocity can lift one, which FMVibe's level domain doesn't).
+    bool sensitive = false;
+    for (int op = 0; op < kOps; ++op)
+        sensitive = sensitive || (voice.op(op + 1, VelocitySens) > 0 && voice.op(op + 1, OutputLevel) > 0);
+    if (sensitive) {
+        p[paramIndex(VelocityParam::Bipolar)] = 1.0;
+        const int curve = paramIndex(VelocityParam::Curve);
+        p[curve] = kVelocityPoints;
+        for (int i = 0; i < kVelocityPoints; ++i) {
+            const double x = static_cast<double>(i) / (kVelocityPoints - 1);
+            const double units = RateEnvelope::velocityValue(x * 127.0) - RateEnvelope::velocityValue(100.0);
+            setPoint(p, curve, i, x, std::clamp(units / kVelocityHalfSpan, -1.0, 1.0), 0.0);
+        }
+        for (int op = 0; op < kOps; ++op) {
+            const int sens = voice.op(op + 1, VelocitySens);
+            if (sens > 0 && voice.op(op + 1, OutputLevel) > 0)
+                modulate(p, kVelocitySource, paramIndex(op, OpParam::EnvOut), sens / 7.0);
         }
     }
+    // The carriers together about as loud as one at full level, and their headroom made up.
+    const ParamDef &volume = table[paramIndex(GlobalParam::Volume)];
+    p[paramIndex(GlobalParam::Volume)] =
+        std::clamp(volume.def + 20.0 * std::log10(kCarrierHeadroom) - 10.0 * std::log10(std::max(heard, 1.0)),
+                   volume.min, volume.max);
 
     // The LFO: one for the pitch, one for the level (each source swinging its targets one way or both), faded in
     // after the delay by a one-shot curve as their aux.
@@ -548,6 +565,8 @@ void toPatch(const Voice &dxVoice, ParamValues &p, UiLayout &layout) {
             setPoint(p, shape, 3, 1.0, 1.0, 0.0);
         }
     }
+    // The DX7's LFO as two sources: one on the pitch, swinging it both ways, and one, unipolar, turning the levels
+    // down as the DX7's turns them down, at its trough. Each wave starts where the DX7 starts it (see kPitchLfoPhase).
     auto lfo = [&](bool bipolar) {
         const bool random = wave == 5;
         // The DX7 turns an operator down the most where its LFO is lowest, so the level's LFO is the pitch's upside
@@ -569,6 +588,9 @@ void toPatch(const Voice &dxVoice, ParamValues &p, UiLayout &layout) {
             p[shape] = 2.0;
             setPoint(p, shape, 0, 0.0, 1.0, 0.0);
             setPoint(p, shape, 1, 1.0, -1.0, 0.0);
+            // Unipolar, as the DX7's level LFO is: from its top down to its foot across the cycle, so it turns the
+            // operator down by as much as its trough says and back to its level, never above it.
+            p[paramIndex(s, SourceParam::Unipolar)] = 1.0;
         } else if (random) {
             p[paramIndex(s, SourceParam::RandomChaos)] = 1.0;
             p[paramIndex(s, SourceParam::RandomSmooth)] = 0.0;
@@ -576,35 +598,37 @@ void toPatch(const Voice &dxVoice, ParamValues &p, UiLayout &layout) {
         } else {
             p[paramIndex(s, SourceParam::Shape)] = static_cast<double>(kShapes[wave]);
             p[paramIndex(s, SourceParam::Unipolar)] = bipolar ? 0.0 : 1.0;
-            // The level's LFO turns an operator down as the pitch's falls: half a cycle on, where that is the same.
-            if (!bipolar && wave != 1 && wave != 2)
-                p[paramIndex(s, SourceParam::Phase)] = 0.5;
+            // Where each wave starts under key sync, as the DX7 starts it (see kPitchLfoPhase): on the levels it is
+            // turned over, so the pitch's top is the levels' foot.
+            p[paramIndex(s, SourceParam::Phase)] = bipolar ? kPitchLfoPhase[wave] : kLevelLfoPhase[wave];
         }
         return s;
     };
-    // What bends the pitch bends the fixed operators too, as on the DX7: their own Pitch, which the global one leaves
-    // alone (as wide, 96 semitones, so the same depth).
-    std::vector<int> pitches{paramIndex(GlobalParam::Pitch)};
+    // The pitch bend bends the fixed operators too, as on the DX7, through their own Pitch, which the global one leaves
+    // alone (as wide, 96 semitones, so the same depth); the LFO's vibrato and the pitch envelope don't, as on the DX7,
+    // where a fixed operator answers to the bend alone.
+    std::vector<int> fixedPitch;
     for (int op = 0; op < kOps; ++op)
         if (voice.op(op + 1, OscMode) == 1)
-            pitches.push_back(paramIndex(op, OpParam::Transpose));
-    if (pitch > 0.0)
-        if (const int s = lfo(true); s >= 0) // the whole swing, half each way, on Pitch's 96 semitones
-            for (int target : pitches)
-                modulate(p, s, target, (wave == 1 ? -2.0 : 2.0) * pitch / 96.0, 0.0, delay);
-    // The pitch bend, by Bend Range, on the fixed operators, which it doesn't bend by itself.
-    for (size_t k = 1; k < pitches.size(); ++k)
-        modulate(p, kBendSource, pitches[k], 2.0 * p[paramIndex(GlobalParam::BendRange)] / 96.0);
+            fixedPitch.push_back(paramIndex(op, OpParam::Transpose));
+    if (pitch > 0.0) {
+        const int s = lfo(true); // the whole swing, half each way, on Pitch's 96 semitones
+        if (s >= 0)
+            modulate(p, s, paramIndex(GlobalParam::Pitch), (wave == 1 ? -2.0 : 2.0) * pitch / 96.0, 0.0, delay);
+    }
+    for (int target : fixedPitch)
+        modulate(p, kBendSource, target, 2.0 * p[paramIndex(GlobalParam::BendRange)] / 96.0);
+    // The level's LFO turns each operator down by the DX7's depth at its trough, in dB, through the operator's amp
+    // modulation: the base is nothing and the LFO adds the depth where it is lowest (see OpParam::EnvAtten).
     if (amp)
         if (const int s = lfo(false); s >= 0)
             for (int op = 0; op < kOps; ++op) {
-                const double gain = lfoAmpGain(voice.voice(LfoAmpDepth), voice.op(op + 1, AmpModSens));
-                if (gain >= 1.0)
+                const double db = ampDb(voice.voice(LfoAmpDepth), voice.op(op + 1, AmpModSens));
+                if (db <= 0.0 || full[op] <= 0.0)
                     continue;
-                for (const auto &[param, value] : levels[op]) {
-                    const bool out = param == outParam(op);
-                    modulate(p, s, param, -(1.0 - (out ? gain : std::sqrt(gain))) * value, 0.0, delay);
-                }
+                const int at = paramIndex(op, OpParam::EnvAtten);
+                p[at] = 0.0;
+                modulate(p, s, at, db / kMaxDxAmpDb, 0.0, delay);
             }
 
     // The pitch envelope: a curve held at L3 while the key is down, on Pitch, whose 96 semitones it swings half each
@@ -635,8 +659,7 @@ void toPatch(const Voice &dxVoice, ParamValues &p, UiLayout &layout) {
             p[paramIndex(s, SourceParam::CurveSustain)] = 1.0;
             p[paramIndex(s, SourceParam::LoopStart)] = hold;
             p[paramIndex(s, SourceParam::LoopEnd)] = hold;
-            for (int target : pitches)
-                modulate(p, s, target, 1.0);
+            modulate(p, s, paramIndex(GlobalParam::Pitch), 1.0); // ratio operators alone: a fixed one ignores it
         }
     }
     controller.clearHistory();

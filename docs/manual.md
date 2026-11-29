@@ -306,6 +306,11 @@ A Rate/Level envelope emulates the DX7's multi-stage envelopes.
 - When you let go of the key, it goes to Level 4 at Rate 4.
 - Drag a point up or down to set its level, and left or right to set its rate.
 - **1**, **2**, **3** and **4** pick the segment that the **Rate** and **Level** knobs beside them set.
+- **Out** (Output Level) sets the operator's level on the DX7's scale (0 to 99). It also sets the envelope's timing:
+  a quieter operator's attack is shorter. A velocity source assigned to it (as the DX7 import does) makes velocity
+  move the level.
+- **Amp Mod** sets how far an LFO turns the operator down at its trough, in dB (0 to 96). Assign an LFO to it for
+  tremolo.
 
 ### Unison tab
 
@@ -1593,8 +1598,9 @@ FMVibe can play voices made for the Yamaha DX7.
 If the folder for the file already exists, FMVibe asks before overwriting the files in it.
 
 An imported voice uses the DX7's algorithm, with operators A to F as its operators 1 to 6. Each operator plays its
-DX7 envelope as a Rate/Level envelope. The DX7's LFO, pitch envelope and velocity sensitivity become modulation
-sources.
+DX7 envelope as a Rate/Level envelope, with its **Output Level** and **Amp Mod** knobs, so velocity, keyboard scaling
+and tremolo behave as on the DX7, and its detune follows the DX7's across the keyboard. The DX7's velocity curve is
+the velocity source's curve, and its LFO and pitch envelope become modulation sources.
 
 DX7 voices don't hold what the mod wheel, aftertouch, breath and foot controller do. Assign the Mod Wheel yourself if
 a voice needs it.
@@ -1738,9 +1744,11 @@ click outside).
 An open list or menu, such as a filter's type list, the list of effects or the list of sources, closes when you press
 **Escape**, without picking anything.
 
-On Linux, the file dialogs (Load, Save to File…) and warnings open in separate windows through `zenity` or
-`kdialog`; install one of them to use these. While one is open, the plugin window is dimmed: **Alt+Tab** shows the
-dialog, **Escape** closes it. The preset browser's own Save dialog works without either.
+On Linux, the file dialogs (Load, Save to File…) and warnings open in separate windows through the desktop's own
+tool: `kdialog` on KDE, `zenity` elsewhere, and the other one where that is missing; install one of them to use
+these. While one is open, the plugin window is dimmed: **Alt+Tab** shows the dialog, **Escape** closes it. The
+preset browser's own Save dialog works without either.
+
 
 ## 17. FMVibe in your DAW
 

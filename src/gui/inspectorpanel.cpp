@@ -316,11 +316,11 @@ void InspectorPanel::widgets(std::vector<Widget> &list) const {
                 for (int k = 0; k < 4; ++k)
                     add(Kind::RateSegment, rateSegmentButton(k), -1, op, k);
                 merge(segments);
-                const Str rates[] = {Str::LabelRate1, Str::LabelRate2, Str::LabelRate3, Str::LabelRate4};
-                const Str levels[] = {Str::LabelLevel1, Str::LabelLevel2, Str::LabelLevel3, Str::LabelLevel4};
                 const int k = rateSegment_;
-                knob(rateParam(op, k), opRateKnob(0), kOpKnobD, tr(rates[k]));
-                knob(rateLevelParam(op, k), opRateKnob(1), kOpKnobD, tr(levels[k]));
+                knob(rateParam(op, k), opRateKnob(0), kOpKnobD, tr(Str::LabelRate));
+                knob(rateLevelParam(op, k), opRateKnob(1), kOpKnobD, tr(Str::LabelLevel));
+                knob(paramIndex(op, OpParam::EnvOut), opRateKnob(2), kOpKnobD, tr(Str::LabelOut));
+                knob(paramIndex(op, OpParam::EnvAtten), opRateKnob(3), kOpKnobD, tr(Str::LabelAmpMod));
                 const RateShape &shape = rateShape(op);
                 for (int b = 0; b < 4; ++b) { // the display between two breakpoints, under them, picks its segment
                     const float from = b == 0 ? kOpEnvRect.x : shape.points[b - 1].x;
@@ -916,6 +916,16 @@ const RateShape &InspectorPanel::rateShape(int op) const {
     }
     s.scaling = RateEnvelope::scalingSpeeds(value(paramIndex(op, OpParam::EnvRateScale)), 60.0);
     key.push_back(s.scaling);
+    // Its output level, at C4 with the keyboard scaling there, as the engine plays it: a quiet operator's attacks are
+    // shorter, as the DX7's are.
+    const double envOut = value(paramIndex(op, OpParam::EnvOut));
+    const double kls = keyScaleDb(60.0, value(paramIndex(op, OpParam::KeyBreak)),
+                                  value(paramIndex(op, OpParam::KeyLeftDepth)),
+                                  value(paramIndex(op, OpParam::KeyRightDepth)),
+                                  value(paramIndex(op, OpParam::KeyLeftCurve)),
+                                  value(paramIndex(op, OpParam::KeyRightCurve)));
+    s.out = std::max(0.0, std::min(127.0, envOut + kls / 0.75) * 32.0);
+    key.insert(key.end(), {envOut, kls});
     if (key != rateKey_) {
         rateKey_ = key;
         rateShape_ = rateShapeOf(s, kOpRatePlot);
@@ -986,10 +996,12 @@ bool InspectorPanel::opTabModulated(int op, InspectorTab tab) const {
         params = {paramIndex(op, OpParam::Unison), paramIndex(op, OpParam::UnisonDetune),
                   paramIndex(op, OpParam::UnisonSpread), paramIndex(op, OpParam::UnisonBlend),
                   paramIndex(op, OpParam::PhaseRandom)};
-    if (tab == InspectorTab::Envelope && opEnvRates(op))
+    if (tab == InspectorTab::Envelope && opEnvRates(op)) {
         for (int k = 0; k < 8; ++k)
             params.push_back(paramIndex(op, static_cast<OpParam>(static_cast<int>(OpParam::EnvRate1) + k)));
-    else if (tab == InspectorTab::Envelope)
+        params.push_back(paramIndex(op, OpParam::EnvOut));
+        params.push_back(paramIndex(op, OpParam::EnvAtten));
+    } else if (tab == InspectorTab::Envelope)
         params = opEnvDrawn(op) ? std::vector<int>{paramIndex(op, value(paramIndex(op, OpParam::EnvSync)) >= 0.5
                                                                   ? OpParam::EnvDivision // the Length knob, synced
                                                                   : OpParam::EnvLength),

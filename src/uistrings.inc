@@ -325,6 +325,8 @@ STR(ParamEnvLevel2, "Level 2")
 STR(ParamEnvLevel3, "Level 3")
 STR(ParamEnvLevel4, "Level 4")
 STR(ParamEnvRateScale, "Rate Scaling")
+STR(ParamEnvOut, "Output Level") // a DX7 operator's, which its envelope's levels are on
+STR(ParamEnvAtten, "Amp Mod") // how far the LFO turns a DX7 operator down, in dB
 STR(ParamFeedbackMode, "{1} Feedback Mode") // an operator's feedback's, hidden
 STR(ParamRouteMode, "{1} Mode") // a route into an operator ("B → A"), how it acts on it
 STR(ParamOpFeedback, "{1} Feedback") // a node (an operator, a filter, a shaper) into itself, in the matrix
@@ -829,15 +831,11 @@ STR(LabelSmooth, "Smooth")
 STR(LabelChaos, "Chaos")
 STR(LabelPhase, "Phase")
 STR(LabelSlew, "Slew")
-STR(LabelRate1, "Rate 1") // a Rate/Level envelope's knobs
-STR(LabelRate2, "Rate 2")
-STR(LabelRate3, "Rate 3")
-STR(LabelRate4, "Rate 4")
-STR(LabelLevel1, "Level 1")
-STR(LabelLevel2, "Level 2")
-STR(LabelLevel3, "Level 3")
-STR(LabelLevel4, "Level 4")
+STR(LabelLevel, "Level") // a Rate/Level envelope's knobs, the segment picked by 1 | 2 | 3 | 4
+STR(LabelOut, "Out")
+
 STR(LabelRateScale, "Rate Scaling") // its Rate Scaling
+STR(LabelAmpMod, "Amp Mod") // its DX7 amp modulation's depth
 STR(LabelCc, "CC")
 STR(LabelBass, "Bass")
 STR(LabelTreble, "Treble")
@@ -1504,7 +1502,7 @@ STR(TuningNotAnaMark, "Not an AnaMark tuning.")
 STR(TuningNotMapping, "Not a Scala keyboard mapping.")
 STR(TuningMapTooLong, "The keyboard mapping has more than 128 keys.")
 
-// --- The editor on Linux, where the dialogs are the desktop's (zenity, else kdialog)
+// --- The editor on Linux, where the dialogs are the desktop's (kdialog on KDE, zenity elsewhere)
 
 STR(LinuxDialogOpen, "A dialog is open")
 STR(LinuxDialogHint, "Alt+Tab to show it, Esc to close it")

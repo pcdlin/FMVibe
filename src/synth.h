@@ -624,8 +624,9 @@ private:
             double tick = 0.0, last = 0.0, held = 0.0;
         };
         std::array<Dx7Feed, kOps> dx7{};
-        // Keyboard level scaling (see keyScaleDb()): each operator's gain as it ramps sample by sample to the block's,
-        // and its step; likewise kept apart, and multiplied in only for the operators it scales (renderBlock()).
+        // Keyboard level scaling (see keyScaleDb()) and a DX7 operator's output level (see OpParam::EnvOut): each
+        // operator's gain as it ramps sample by sample to the block's, and its step; likewise kept apart, and
+        // multiplied in only for the operators it scales (renderBlock()).
         std::array<double, kOps> keyNow{}, keyTo{}, keyStep{};
         // Each operator's tune and Pan, and the voice's pan, worked out again only as their params change: their pow,
         // exp2, cos and sin cost every operator every block otherwise. Kept here too, past what the loop reads.
@@ -706,7 +707,7 @@ private:
     // back (see OpParam::EnvMode); `p` are the voice's params.
     void followDrawn(Voice &v, int op, const double *p, const ParamValues &params);
     // Its Rate/Level envelope likewise (see RateEnvelope), at the key the voice plays for its Rate Scaling.
-    void followRates(Voice &v, int op, const double *p, const ParamValues &params);
+    void followRates(Voice &v, int op, const double *p, const ParamValues &params, double klsDb);
     // Moves the free and anchored LFOs' shared clocks on by `frames`, which end `end` frames into this render(); with
     // no frames, only the anchored ones go to where the transport stands `end` frames in. Their params are what is
     // set with the host's, the macros' and the newest voice's modulation.

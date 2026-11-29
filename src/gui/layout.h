@@ -267,9 +267,10 @@ inline Rect opEnvModeButton(int mode) { // 0 ADSR, over 1 Curve, over 2 Rate/Lev
 inline Rect rateSegmentButton(int segment) { // one pill, right of the modes
     return {kOpDisplay.x + 36.0f + static_cast<float>(segment) * 22.0f, kOpControlsY - 11.0f, 22.0f, 22.0f};
 }
-inline Point opRateKnob(int knob) { // 0 the segment's rate, 1 its level, right of the segments
-    constexpr float left = kOpDisplay.x + 36.0f + 4.0f * 22.0f + 4.0f, step = (kOpDisplay.x + kOpDisplay.w - left) / 2.0f;
-    return {left + step * (static_cast<float>(knob) + 0.5f), kOpControlsY};
+inline Point opRateKnob(int knob) { // 0 the segment's rate, 1 its level, then its output level and amp mod
+    // Spaced as their labels need: "Amp Mod" is wider than the rest, so its knob sits a little further out.
+    static constexpr float kOffsets[4] = {14.0f, 47.0f, 86.0f, 127.0f};
+    return {kOpDisplay.x + 36.0f + 4.0f * 22.0f + 4.0f + kOffsets[knob], kOpControlsY};
 }
 // A Rate/Level envelope's plot in the display, as the AHDSR's (see rateShapeOf()).
 constexpr Rect kOpRatePlot{kOpDisplay.x + 10.0f, kOpDisplay.y + 14.0f, kOpDisplay.w - 20.0f, kOpDisplay.h - 24.0f};
