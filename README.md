@@ -117,6 +117,7 @@ Information about working on the code, its tests and the plugin's internals are 
 ## Contributions
 
 - Linux support by [@efthymik](https://github.com/efthymik)
+- DX7 import accuracy work by [@efthymik](https://github.com/efthymik)
 
 ## License
 
