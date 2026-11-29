@@ -212,6 +212,18 @@ ModsPanel::MenuNode ModsPanel::cascadeTreeNow() const {
     return found;
 }
 
+std::vector<int> ModsPanel::cascadeOffers() const {
+    std::vector<int> picks;
+    auto walk = [&](auto &self, const MenuNode &node) -> void {
+        if (node.pick != -2)
+            picks.push_back(node.pick);
+        for (const MenuNode &child : node.children)
+            self(self, child);
+    };
+    walk(walk, cascadeCategories());
+    return picks;
+}
+
 ModsPanel::MenuNode ModsPanel::cascadeCategories() const {
     MenuNode root;
     if (!cascade_)
@@ -341,8 +353,9 @@ ModsPanel::MenuNode ModsPanel::cascadeCategories() const {
         }
         return node;
     };
+    // A field the patch leaves unused (see fieldInUse()) isn't listed, unless it is what the row modulates now.
     auto add = [&](MenuNode &to, int index, const std::string &prefix) {
-        if (isModTarget(index))
+        if (isModTarget(index) && (fieldInUse(get, index) || index == target))
             to.children.push_back(targetPick(afterPrefix(table_[index].name, prefix), index));
     };
 
@@ -361,7 +374,7 @@ ModsPanel::MenuNode ModsPanel::cascadeCategories() const {
                         : tr(Str::CascadeOff);
         const std::string prefix = trf(Str::ParamOp, {kNodeNames[op]});
         // In two columns, about as tall: the pitch, level, phase (and the warp's amount) and unison, then the envelope
-        // and the noise.
+        // (the fields its mode plays: the AHDSR's, the drawn envelope's or the Rate/Level envelope's) and the noise.
         const std::pair<Str, std::vector<OpParam>> sections[] = {
             {Str::CascadePitch, {OpParam::Ratio, OpParam::Transpose, OpParam::Detune, OpParam::FixedFreq}},
             {Str::CascadeLevel, {OpParam::Out, OpParam::Pan}},
@@ -370,7 +383,9 @@ ModsPanel::MenuNode ModsPanel::cascadeCategories() const {
              {OpParam::UnisonDetune, OpParam::UnisonSpread, OpParam::UnisonBlend, OpParam::PhaseRandom}},
             {Str::CascadeEnvelope,
              {OpParam::Attack, OpParam::Hold, OpParam::Decay, OpParam::Sustain, OpParam::Release, OpParam::AttackCurve,
-              OpParam::DecayCurve, OpParam::ReleaseCurve}},
+              OpParam::DecayCurve, OpParam::ReleaseCurve, OpParam::EnvLength, OpParam::EnvSlew, OpParam::EnvRate1,
+              OpParam::EnvRate2, OpParam::EnvRate3, OpParam::EnvRate4, OpParam::EnvLevel1, OpParam::EnvLevel2,
+              OpParam::EnvLevel3, OpParam::EnvLevel4, OpParam::EnvRateScale}},
             {Str::CascadeNoise, {OpParam::NoiseSlope}},
             {Str::CascadeKeys, {OpParam::KeyBreak, OpParam::KeyLeftDepth, OpParam::KeyRightDepth}}};
         for (const auto &[title, fields] : sections) {
@@ -410,7 +425,8 @@ ModsPanel::MenuNode ModsPanel::cascadeCategories() const {
         MenuNode node = category(kNodeNames[kOps + filter]);
         const std::string prefix = trf(Str::ParamFilter, {std::to_string(filter + 1)});
         for (FilterParam field :
-             {FilterParam::Cutoff, FilterParam::Resonance, FilterParam::KeyTrack, FilterParam::Drive, FilterParam::Mix})
+             {FilterParam::Cutoff, FilterParam::Resonance, FilterParam::Vowel, FilterParam::Morph, FilterParam::KeyTrack,
+              FilterParam::Drive, FilterParam::Mix})
             add(node, paramIndex(filter, field), prefix);
         filters.children.push_back(std::move(node));
     }

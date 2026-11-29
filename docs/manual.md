@@ -911,8 +911,9 @@ The **Mods** tab lists every modulation as a row of a table, grouped by source. 
 - an **×** that removes the modulation.
 
 Clicking the source or target opens a cascading menu to move or retarget the modulation, keeping its settings. The
-target menu lists every target by category (Global, Operators, Matrix, Filters, Shapers, Effects, Modulation, Macros)
-and has a **search** field: type words to list matching targets with their path, use Up and Down to choose, Enter to
+target menu lists every target by category (Global, Operators, Matrix, Filters, Shapers, Effects, Modulation, Macros,
+Sequencer). An operator's envelope targets follow its envelope mode, and a filter's Vowel and Morph its type. The menu
+has a **search** field: type words to list matching targets with their path, use Up and Down to choose, Enter to
 pick.
 
 **+ Add modulation**, after the last row, adds an **empty modulation** and opens its source menu. Pick a source and

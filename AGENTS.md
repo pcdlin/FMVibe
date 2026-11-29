@@ -43,6 +43,9 @@ changing a feature. How to use it, for the plugin's users, is in the user manual
 - A button looks as what it does (the list above `paintActionFace()` in `src/gui/theme.h`): an action is an icon on
   `paintActionFace()`, a param's switch `View::paintButtonFace()`, a button that opens a list its name and
   `paintChevron()`. A new button takes its role's painter rather than drawing a face of its own.
+- Every param a modulation can take (`isModTarget()`) is offered in the MODS view's target menu
+  (`ModsPanel::cascadeCategories()`), but for those `fieldInUse()` says the patch leaves unused: a new modulatable param
+  gets its entry there, and `testModsTargets()` in `tools/uishot.cpp` fails on one the menu leaves out.
 - Text the plugin shows (labels, tooltips, menus, messages, parameter names, remote control pages) is worded in
   `src/uistrings.inc` and looked up by name: `tr(Str::Name)`, or `trf()` for a wording with `{1}`, `{2}` in it. New
   text gets a line there. Tests that match on text (menu entries, page names) look it up the same way, so a
@@ -670,6 +673,11 @@ the plain CMake commands and installing into a host are in the [README](README.m
     faint (read off the rendered pixels), and the depth handle hovered drawing the line from its source's handle
     (read off the rendered pixels);
   - the MODS tab's columns' names with no modulations (read off the rendered pixels);
+  - the MODS view's target menu offering every modulation target in the routing's sections, the macros' knobs and the
+    sequencer's (the played wheels left out): an operator's envelope fields as its envelope mode plays them (ADSR,
+    Curve, Rates), a filter's Vowel and Morph while it is a Formant or a Morph, and the row's own target whatever the
+    patch uses, every one of them over the passes (rendered as `mods-targets-*.png`; `fmvibe-uishot <dir> 1
+    --mods-targets` replays it alone);
   - an operator picked as a source from the MODS tab's source menu, given a target, bipolar to begin with, and its
     row's switch making it unipolar, undoably;
   - an operator's letter on its page lit under the mouse (read off the rendered pixels) and dragged onto a knob

@@ -3359,9 +3359,50 @@ void forEachMacroMod(const Get &get, const MacroKnobs &knobs, const Add &add) {
 
 // Whether param `index` does anything with the current settings: an effect
 // slot's fields only count while the slot holds their type, and a source's
-// likewise. Hosts don't see the others. `get(index)` returns a param value.
+// likewise; an operator's envelope fields only while its envelope mode plays them
+// (the AHDSR's, the drawn envelope's or the Rate/Level envelope's), and a voice
+// filter's Vowel and Morph while it is of their type. The MODS view's target
+// menu leaves the others out. `get(index)` returns a param value.
 template <class Get>
 bool fieldInUse(const Get &get, int index) {
+    if (index >= kOpBase && index < kMatrixBase) {
+        const int op = (index - kOpBase) / kOpParamCount;
+        const auto field = static_cast<OpParam>((index - kOpBase) % kOpParamCount);
+        const OpEnvMode mode = opEnvMode(get(paramIndex(op, OpParam::EnvMode)));
+        switch (field) {
+        case OpParam::Attack:
+        case OpParam::Hold:
+        case OpParam::Decay:
+        case OpParam::Sustain:
+        case OpParam::Release:
+        case OpParam::AttackCurve:
+        case OpParam::DecayCurve:
+        case OpParam::ReleaseCurve: return mode == OpEnvMode::Adsr;
+        case OpParam::EnvLength:
+        case OpParam::EnvSlew: return mode == OpEnvMode::Curve;
+        case OpParam::EnvRate1:
+        case OpParam::EnvRate2:
+        case OpParam::EnvRate3:
+        case OpParam::EnvRate4:
+        case OpParam::EnvLevel1:
+        case OpParam::EnvLevel2:
+        case OpParam::EnvLevel3:
+        case OpParam::EnvLevel4:
+        case OpParam::EnvRateScale: return mode == OpEnvMode::Rates;
+        default: return true;
+        }
+    }
+    if (index >= kFilterBase && index < kFilterLinkBase) {
+        const int filter = (index - kFilterBase) / kFilterParamCount;
+        const auto field = static_cast<FilterParam>((index - kFilterBase) % kFilterParamCount);
+        const auto type = static_cast<FilterType>(std::clamp(roundFast(get(paramIndex(filter, FilterParam::Type))), 0L,
+                                                             static_cast<long>(FilterType::Count) - 1L));
+        if (field == FilterParam::Vowel)
+            return type == FilterType::Formant;
+        if (field == FilterParam::Morph)
+            return type == FilterType::Morph;
+        return true;
+    }
     if (const int slot = fxSlotOf(index); slot >= 0) {
         const FxParam field = fxFieldOf(index);
         if (field == FxParam::Type)

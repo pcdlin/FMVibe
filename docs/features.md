@@ -1858,12 +1858,18 @@ what it started goes on.
       target already, or has no slot free, is listed faintly, saying why, and can't be picked. The target's lists
       every target by category: Global (but the mod wheel, which is played rather than set); Operators, each with
       its params in two columns, under PITCH, LEVEL, PHASE (with Warp Amount) and UNISON, and beside them ENVELOPE
-      and NOISE;
-      the Matrix, by the node a route comes from (into each other node it can feed, out, and its feedback last); Filters; Shapers; Effects,
+      (the fields its envelope mode plays: the AHDSR's times, sustain and curves, the drawn envelope's Envelope Length
+      and Envelope Slew, or the Rate/Level envelope's Rate 1 to 4, Level 1 to 4 and Rate Scaling), NOISE and KEYS;
+      the Matrix, by the node a route comes from (into each other node it can feed, out, and its feedback last);
+      Filters, each with Cutoff, Resonance, Key Track, Drive and Mix, and Vowel while it is a Formant or Morph while it
+      is a Morph; Shapers; Effects,
       only those in the line, in its order, each with the knobs of its type, then each split's crossover (its two
       in three bands) and each join's High and Low levels (and Mid); and Modulation, each LFO's and
       envelope's own knobs and the depths of its modulations; then Macros, the macros' knobs by their names (the row's
-  own macro's, and one that would make a loop, listed faintly, saying why). Picking one moves the modulation there, keeping the
+  own macro's, and one that would make a loop, listed faintly, saying why); and Sequencer. Every param a modulation can
+      take is listed, but for those the patch leaves unused (another envelope mode's, another filter type's, an effect
+      not in the line or a source's other type's), and what the row modulates now is listed whatever the patch uses.
+      Picking one moves the modulation there, keeping the
       rest. What the row has now is checked, and the categories it is in have a dot; a click elsewhere closes the
       menu, and so does a second click on what opened it. Atop the target's menu, a **search** takes the keyboard
       while the menu is open: as soon as something is typed, the menu's first level lists the targets whose path
