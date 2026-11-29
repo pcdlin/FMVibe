@@ -13504,6 +13504,102 @@ void testModsSearch(const std::filesystem::path &dir, Renderer &renderer) {
           "the target menu's search lights the first match that can be picked, which Enter takes");
 }
 
+// The MODS view's target menu offers every param a modulation can take (isModTarget()) in the routing's sections, the
+// macros' knobs and the sequencer's, but for the played wheels: an operator's envelope fields as its mode plays them
+// (the AHDSR's, the drawn envelope's or the Rate/Level envelope's), a filter's Vowel and Morph while it is a Formant or
+// a Morph (see fieldInUse()), and the row's own target whatever the patch uses; over the passes, every one of them. The
+// renders show an operator in each envelope mode, and a Formant and a Morph filter, under the menu's levels.
+void testModsTargets(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    model.set(paramIndex(0, SourceParam::Type), static_cast<double>(SourceType::Lfo));
+    model.set(slotTargetIndex(0, 0), slotTargetValue(paramIndex(0, OpParam::Ratio)));
+    model.set(slotAmountIndex(0, 0), 0.3);
+    view.poll();
+    click(view, {382.0f, 116.0f}); // the MODS tab
+    const Point row{300.0f, 182.0f};
+    auto get = [&](int index) { return model.value(index); };
+    auto listed = [](int index) { // what the routing's sections, the macros' and the sequencer's hold
+        return (index >= 0 && index < kSourceBase && !isPlayed(index)) || isMacroKnob(index) || isSeqFeel(index);
+    };
+    std::vector<bool> ever(kParamCount, false);
+    auto offersRight = [&](int target) {
+        click(view, row);
+        const std::vector<int> picks = view.cascadeOffers();
+        view.typeKey(View::Key::Escape);
+        std::vector<bool> offered(kParamCount, false);
+        for (int pick : picks)
+            if (pick >= 0 && pick < kParamCount)
+                offered[pick] = ever[pick] = true;
+        bool right = !picks.empty();
+        for (int index = 0; index < kParamCount; ++index) {
+            if (!listed(index) || !isModTarget(index))
+                continue;
+            const bool expected = fieldInUse(get, index) || index == target;
+            if (offered[index] != expected) {
+                std::printf("      %s %s\n", expected ? "missing:" : "unused, but offered:",
+                            paramTable()[index].name.c_str());
+                right = false;
+            }
+        }
+        return right;
+    };
+    const OpEnvMode modes[] = {OpEnvMode::Adsr, OpEnvMode::Curve, OpEnvMode::Rates};
+    const FilterType types[][kFilters] = {{FilterType::Formant, FilterType::Morph},
+                                          {FilterType::Morph, FilterType::Formant},
+                                          {FilterType::LowPass, FilterType::LowPass}};
+    bool passes = true;
+    for (int pass = 0; pass < 3; ++pass) {
+        for (int op = 0; op < kOps; ++op)
+            model.set(paramIndex(op, OpParam::EnvMode), static_cast<double>(modes[(op + pass) % 3]));
+        for (int filter = 0; filter < kFilters; ++filter)
+            model.set(paramIndex(filter, FilterParam::Type), static_cast<double>(types[pass][filter]));
+        view.poll();
+        passes = offersRight(paramIndex(0, OpParam::Ratio)) && passes;
+    }
+    // Op A in ADSR, its Rate 1 modulated: listed still, beside the AHDSR's.
+    model.set(paramIndex(0, OpParam::EnvMode), static_cast<double>(OpEnvMode::Adsr));
+    model.set(slotTargetIndex(0, 0), slotTargetValue(paramIndex(0, OpParam::EnvRate1)));
+    view.poll();
+    const bool keepsTarget = offersRight(paramIndex(0, OpParam::EnvRate1));
+    bool everyOne = true;
+    for (int index = 0; index < kParamCount; ++index)
+        if (listed(index) && isModTarget(index) && !ever[index]) {
+            std::printf("      never offered: %s\n", paramTable()[index].name.c_str());
+            everyOne = false;
+        }
+    check(passes && keepsTarget && everyOne,
+          "the target menu offers every modulation target the patch uses, and the row's own target whatever it uses");
+    model.set(slotTargetIndex(0, 0), slotTargetValue(paramIndex(0, OpParam::Ratio)));
+
+    // The renders: Operators, then A (its envelope in each mode); Filters, then Filter 1 (a Formant, then a Morph).
+    auto render = [&](int category, const char *name) {
+        click(view, row);
+        view.mouseMove({300.0f, 228.0f + 4.0f + 22.0f * static_cast<float>(category) + 11.0f}, {});
+        view.mouseMove({530.0f, 228.0f + 22.0f * static_cast<float>(category) + 4.0f + 11.0f}, {});
+        const bool saved = renderer.save(view, dir / name);
+        view.typeKey(View::Key::Escape);
+        return saved;
+    };
+    bool shots = true;
+    const std::pair<OpEnvMode, const char *> opShots[] = {{OpEnvMode::Adsr, "mods-targets-op-adsr.png"},
+                                                          {OpEnvMode::Curve, "mods-targets-op-curve.png"},
+                                                          {OpEnvMode::Rates, "mods-targets-op-rates.png"}};
+    for (const auto &[mode, name] : opShots) {
+        model.set(paramIndex(0, OpParam::EnvMode), static_cast<double>(mode));
+        view.poll();
+        shots = render(1, name) && shots;
+    }
+    const std::pair<FilterType, const char *> filterShots[] = {{FilterType::Formant, "mods-targets-filter-formant.png"},
+                                                               {FilterType::Morph, "mods-targets-filter-morph.png"}};
+    for (const auto &[type, name] : filterShots) {
+        model.set(paramIndex(0, FilterParam::Type), static_cast<double>(type));
+        view.poll();
+        shots = render(3, name) && shots;
+    }
+    check(shots, "the target menu rendered with an operator in each envelope mode, and a Formant and a Morph filter");
+}
+
 // Eight LFOs on Op A's Pitch: under the knob, a depth handle and a "+7" pill, nothing drawn outside the knob's
 // column (read off the rendered pixels). The pill opens the list of all eight, whose rows bypass, set the depth of
 // and remove their modulation as a card's rows do; a click elsewhere closes it. A macro's handle held over the pill
@@ -18215,6 +18311,7 @@ void run(const std::filesystem::path &dir, float scale) {
     testLoopLabelClear(dir, renderer);
     testFeedbackMode(dir, renderer);
     testModsSearch(dir, renderer);
+    testModsTargets(dir, renderer);
     testMeter(dir, renderer);
     testOutScope(dir, renderer);
     renderNewEffects(dir, renderer);
@@ -18275,7 +18372,8 @@ void run(const std::filesystem::path &dir, float scale) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        std::fprintf(stderr, "usage: fmvibe-uishot <output-dir> [scale] [--presets | --library | --seq]\n");
+        std::fprintf(stderr, "usage: fmvibe-uishot <output-dir> [scale] "
+                             "[--presets | --library | --seq | --tuning | --mods-targets]\n");
         return 2;
     }
     const std::filesystem::path dir = argv[1];
@@ -18296,6 +18394,9 @@ int main(int argc, char **argv) {
             if (loadFactoryPreset(preset, values, layout) && values[paramIndex(SeqParam::Enabled)] >= 0.5)
                 renderExample(dir, renderer, preset.name, "seq-" + preset.name, SIZE_MAX, "Spectrum", false, true);
         }
+    } else if (argc > 3 && std::strcmp(argv[3], "--mods-targets") == 0) { // only the MODS view's target menu
+        Renderer renderer(scale);
+        testModsTargets(dir, renderer);
     } else if (argc > 3 && std::strcmp(argv[3], "--tuning") == 0) { // only the tuning's settings and mark
         Renderer renderer(scale);
         renderTuning(dir, renderer);

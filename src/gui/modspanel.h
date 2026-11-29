@@ -62,6 +62,10 @@ public:
     void fieldChanged(Field f) override;
     void fieldKey(Field f, Key key) override;
 
+    // What the open cascading menu offers to pick, every level of it, before its search narrows it (none while
+    // it is closed): sources, or target params. For the tests.
+    std::vector<int> cascadeOffers() const;
+
 private:
     using Kind = WidgetKind;
 

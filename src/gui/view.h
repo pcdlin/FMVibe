@@ -173,6 +173,9 @@ public:
     // How many cards the editor keeps where it last painted them, for the mouse to find (see noteCard()): a test checks
     // that partial paints don't pile them up.
     size_t cardsNoted() const { return cardRects_.size(); }
+    // What a MODS row's open cascading menu offers to pick (see ModsPanel::cascadeOffers()): a test checks that its
+    // target menu lists every target.
+    std::vector<int> cascadeOffers() const { return modsPanel_.cascadeOffers(); }
 
     // The sysex file picked in Import sysex's dialog: where its presets' folder exists already, asks in the confirm
     // dialog before importing it over the folder's files, and says true; else false, for the editor to import it.
