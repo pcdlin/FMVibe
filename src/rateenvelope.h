@@ -37,8 +37,8 @@ public:
     static constexpr double kHoldSeconds = 2.0;
     static constexpr double kFullUnits = 3840.0; // L99 at full output
     static constexpr double kFloorUnits = 16.0;  // the least it goes down to
-    // The units at which an operator is 80 dB below the chip's full level, however quiet the operator itself is: a
-    // level at or under them is not heard, so it is let go and done rather than held.
+    // The units at or under which an operator is not heard, however quiet the operator itself is: about 86 dB below
+    // L99 at full output (kFullUnits, 256 units to 6 dB). A level there is let go and done rather than held.
     static constexpr double kSilentUnits = 182.0;
 
     struct Settings {
@@ -207,6 +207,12 @@ public:
                 stop();
             return gain_;
         case Stage::HoldL4: // at L4, still heard: held there, then faded out (see kHoldSeconds)
+            // The tick that reached L4 began a ramp there, which goes on to its end, as every tick's does.
+            if (gain_ != gainTo_) {
+                gain_ += step_;
+                if ((step_ > 0.0 && gain_ > gainTo_) || (step_ < 0.0 && gain_ < gainTo_) || step_ == 0.0)
+                    gain_ = gainTo_;
+            }
             if (--holdTicks_ <= 0.0) {
                 fadeFrom_ = gain_;
                 stage_ = Stage::Fade;

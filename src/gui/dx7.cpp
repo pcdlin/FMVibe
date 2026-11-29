@@ -397,8 +397,9 @@ void toPatch(const Voice &dxVoice, ParamValues &p, UiLayout &layout) {
     p[paramIndex(GlobalParam::FmAmount)] = kFmAmount;
     p[paramIndex(GlobalParam::Pitch)] = voice.voice(Transpose) - 24.0;
 
-    // The DX7's detune law, across the keys from A0 (where its steps are widest) to F#9: the note source's curve, one
-    // for every detuned operator, each taking it at its own step (see detuneCentsAt()).
+    // The DX7's detune law, across the keys from A0 (where its steps are widest) to F#8: the note source's curve, one
+    // for every detuned operator, each taking it at its own step (see detuneCentsAt()). It goes by the key played, as
+    // the note source does, not the pitch the voice's Transpose (the global Pitch) moves it to.
     const double a0Hz = hzOfPitch(21.0);
     bool detuned = false;
     for (int op = 0; op < kOps; ++op)

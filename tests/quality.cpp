@@ -6928,6 +6928,27 @@ void dx7Checks() {
         std::printf("      L4 at 50: %.0f dB a second after let go, %.0f dB once held and done\n", held, end);
         check(held > -60.0 && end < -200.0, "a DX7 envelope that releases to a level heard holds it, then ends its voice");
     }
+    // Let go from L3 99 to L4 60 at R4 99, a drop of a couple of ticks: what it holds is L4 itself, not the level of the
+    // tick before it.
+    {
+        RateEnvelope::Settings s;
+        s.levels = {99.0, 99.0, 99.0, 60.0};
+        RateEnvelope env;
+        env.start();
+        env.prepare(s, kSampleRate, 0.0);
+        for (int i = 0; i < static_cast<int>(kSampleRate) && !env.holding(); ++i)
+            env.next();
+        env.release();
+        env.prepare(s, kSampleRate, env.level());
+        for (int i = 0; i < static_cast<int>(0.5 * kSampleRate); ++i)
+            env.next();
+        const double got = env.level(),
+                     want = RateEnvelope::gainOf(RateEnvelope::levelUnits(60.0, s.out),
+                                                 RateEnvelope::levelUnits(99.0, s.out));
+        std::printf("      let go fast to L4 60: holding %.1f dB, L4 at %.1f dB\n", 20.0 * std::log10(got),
+                    20.0 * std::log10(want));
+        check(std::abs(got / want - 1.0) < 1e-9, "a Rate/Level envelope let go fast to an L4 heard holds L4 itself");
+    }
     // Its rates and levels moving under it (turned or modulated as a note plays): held at L3, L3 turned from 99 to 70
     // takes the level there, 21 dB down (63 to 49 halves of its scaled level, 64 units each); and R2 turned from 20 to
     // 60 half a second into a decay speeds it up there, from 2 dB a second to near 200.
@@ -7157,6 +7178,21 @@ void dx7Checks() {
         std::printf("      velocity 127 against 100 at sensitivity 7, full output level: %+.1f dB, %+.1f wanted\n",
                     loud - firm, want);
         check(std::abs(loud - firm - want) < 1.5, "velocity lifts a DX7 carrier at full output level as the DX7 does");
+
+        // Its output level set past its top (as a host's modulation takes it) is held there before velocity moves it:
+        // a soft note no louder than at the top itself, rather than lifted by what goes past it.
+        auto soft = [&](double outLevel) {
+            Engine e(2);
+            gui::UiLayout layout;
+            dx7::toPatch(v, e.p, layout);
+            e.p[paramIndex(0, OpParam::EnvOut)] = outLevel;
+            e.synth().noteOn({-1, 0, 0, 69}, 64.0 / 127.0);
+            e.render(9600);
+            return at(e.render(kFftSize), 440.0);
+        };
+        const double top = soft(127.0), past = soft(157.0);
+        std::printf("      velocity 64, output level past its top: %+.2f dB against at it\n", past - top);
+        check(std::abs(past - top) < 0.01, "a DX7 output level past its top is held there before velocity moves it");
     }
 
     // Waits at the level an envelope then holds (L1, L2 and L3 alike, rates 2 and 3 at 0: 40 s each on the DX7) leave

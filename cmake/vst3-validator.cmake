@@ -6,8 +6,23 @@
 # session's proxy refuses GitHub's archives), else they are downloaded beside the pluginterfaces.
 
 get_filename_component(_fmvibe_sdk_root "${VST3_PLUGINTERFACES_DIR}" DIRECTORY)
+# Whether the root is the build's own download folder (see linux.cmake), where a part an interrupted run left half
+# there is cleared before it is fetched again. In a folder given to the build, such a part is the user's: the configure
+# stops rather than deleting it.
+if (_fmvibe_sdk_root STREQUAL "${FETCHCONTENT_BASE_DIR}/vst3sdk")
+    set(_fmvibe_own_root ON)
+else()
+    set(_fmvibe_own_root OFF)
+endif()
 
 if (NOT EXISTS "${_fmvibe_sdk_root}/public.sdk/samples/vst-hosting/validator/CMakeLists.txt")
+    if (EXISTS "${_fmvibe_sdk_root}/public.sdk")
+        if (NOT _fmvibe_own_root)
+            message(FATAL_ERROR "${_fmvibe_sdk_root}/public.sdk has no samples/vst-hosting/validator/CMakeLists.txt: "
+                                "complete it, or remove it to have it fetched")
+        endif()
+        file(REMOVE_RECURSE ${_fmvibe_sdk_root}/public.sdk) # what an interrupted run left
+    endif()
     set(_fmvibe_archive ${CMAKE_BINARY_DIR}/vst3_public_sdk.tar.gz)
     message(STATUS "Fetching the VST3 SDK's public part (the validator's sources)")
     file(DOWNLOAD
@@ -15,11 +30,17 @@ if (NOT EXISTS "${_fmvibe_sdk_root}/public.sdk/samples/vst-hosting/validator/CMa
         ${_fmvibe_archive}
         EXPECTED_HASH SHA256=f683db0c831dd6603a1bb8c7747a6e1dd223ac3423e288b08c5706cf30b76ae8)
     file(ARCHIVE_EXTRACT INPUT ${_fmvibe_archive} DESTINATION ${_fmvibe_sdk_root}/.extract)
-    file(REMOVE_RECURSE ${_fmvibe_sdk_root}/public.sdk) # what an interrupted run left
     file(RENAME ${_fmvibe_sdk_root}/.extract/vst3_public_sdk-3.8.1_build_84 ${_fmvibe_sdk_root}/public.sdk)
 endif()
 
 if (NOT EXISTS "${_fmvibe_sdk_root}/base/source/baseiids.cpp")
+    if (EXISTS "${_fmvibe_sdk_root}/base")
+        if (NOT _fmvibe_own_root)
+            message(FATAL_ERROR "${_fmvibe_sdk_root}/base has no source/baseiids.cpp: "
+                                "complete it, or remove it to have it fetched")
+        endif()
+        file(REMOVE_RECURSE ${_fmvibe_sdk_root}/base) # what an interrupted run left
+    endif()
     set(_fmvibe_archive ${CMAKE_BINARY_DIR}/vst3_base.tar.gz)
     message(STATUS "Fetching the VST3 SDK's base part (the validator's sources)")
     file(DOWNLOAD
@@ -27,7 +48,6 @@ if (NOT EXISTS "${_fmvibe_sdk_root}/base/source/baseiids.cpp")
         ${_fmvibe_archive}
         EXPECTED_HASH SHA256=3ac62b2e271b87863ce50399b40549c204fc21065134247f87d8b84381692ced)
     file(ARCHIVE_EXTRACT INPUT ${_fmvibe_archive} DESTINATION ${_fmvibe_sdk_root}/.extract)
-    file(REMOVE_RECURSE ${_fmvibe_sdk_root}/base) # what an interrupted run left
     file(RENAME ${_fmvibe_sdk_root}/.extract/vst3_base-3.8.1_build_84 ${_fmvibe_sdk_root}/base)
 endif()
 

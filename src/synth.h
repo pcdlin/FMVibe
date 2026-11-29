@@ -708,6 +708,11 @@ private:
     void followDrawn(Voice &v, int op, const double *p, const ParamValues &params);
     // Its Rate/Level envelope likewise (see RateEnvelope), at the key the voice plays for its Rate Scaling.
     void followRates(Voice &v, int op, const double *p, const ParamValues &params, double klsDb);
+    // A DX7 operator's output level (OpParam::EnvOut, at `index`) as set and modulated by the host for voice `v`, held
+    // in its range: what the chip's ceiling applies to, the slots' lift (velocity's) going on past it (see renderBlock()).
+    double dx7OutBase(const Voice &v, int index) const {
+        return std::clamp(voiceBase_[index] + v.mod[index], paramMin_[index], paramMax_[index]);
+    }
     // Moves the free and anchored LFOs' shared clocks on by `frames`, which end `end` frames into this render(); with
     // no frames, only the anchored ones go to where the transport stands `end` frames in. Their params are what is
     // set with the host's, the macros' and the newest voice's modulation.
