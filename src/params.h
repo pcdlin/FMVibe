@@ -161,12 +161,13 @@ enum class OpParam {
     EnvLevel3,
     EnvLevel4,
     EnvRateScale,
-    // The DX7's own level domain, which the importer sets and the engine reads (see RateEnvelope and dx7.cpp): the
-    // output level its levels are on (-1 unset, else the DX7's 0-99), its velocity sensitivity, and how far amp
-    // modulation turns the operator down at its trough, in dB (the one the LFO's slot moves). Unset, the envelope is on
-    // a full output level's scale and the operator's level is its Out alone, as a patch made here has it.
+    // The DX7's output level, which its envelope's levels are on (see RateEnvelope and dx7.cpp): 0-127 on the chip's
+    // scaled level (0-99 shown, its output level), 127 full. It sets the operator's gain and its envelope's timing,
+    // and velocity moves it through the velocity source's slots. Amp Mod is how far the LFO turns the operator down at
+    // its trough, in dB, which a slot moves. A patch made here has both at their defaults: full level, no amp mod.
     EnvOut,
-    EnvVel,
+    RetiredEnvVel, // was the DX7's velocity sensitivity, which the velocity source's curve took over; kept so the ids
+                   // after it stay. Hidden and doing nothing.
     EnvAtten,
     Count
 };
@@ -2104,7 +2105,7 @@ static_assert(idOfIndex(paramIndex(0, OpParam::RetiredCoarse)) == 100 && idOfInd
                   idOfIndex(paramIndex(0, OpParam::EnvRate1)) == 83000 &&
                   idOfIndex(paramIndex(kOps - 1, OpParam::EnvRateScale)) == 83108 &&
                   idOfIndex(paramIndex(0, OpParam::EnvOut)) == 83009 &&
-                  idOfIndex(paramIndex(0, OpParam::EnvVel)) == 83010 &&
+                  idOfIndex(paramIndex(0, OpParam::RetiredEnvVel)) == 83010 &&
                   idOfIndex(paramIndex(kOps - 1, OpParam::EnvAtten)) == 83111 && kOpParamCount - 50 <= 20,
               "operator param ids moved");
 static_assert(idOfIndex(matrixIndex(0, 0)) == 400 && idOfIndex(matrixIndex(kOps - 1, kOps - 1)) == 455,
@@ -3112,6 +3113,7 @@ enum class ParamKind {
     FeedbackMode, // stepped: how an operator's feedback hears it (see FeedbackMode)
     OpEnvMode,    // stepped: what an operator's envelope is (see OpEnvMode)
     Dx7Value,     // a Rate/Level envelope's rate, level or Rate Scaling, shown as a whole number
+    Dx7Level,     // the DX7's scaled output level (0-127), shown as its output level (0-99)
 };
 // The name of a feedback's mode (see FeedbackMode).
 std::string feedbackModeName(FeedbackMode mode);

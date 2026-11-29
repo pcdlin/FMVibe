@@ -624,8 +624,9 @@ private:
             double tick = 0.0, last = 0.0, held = 0.0;
         };
         std::array<Dx7Feed, kOps> dx7{};
-        // Keyboard level scaling (see keyScaleDb()): each operator's gain as it ramps sample by sample to the block's,
-        // and its step; likewise kept apart, and multiplied in only for the operators it scales (renderBlock()).
+        // Keyboard level scaling (see keyScaleDb()) and a DX7 operator's output level (see OpParam::EnvOut): each
+        // operator's gain as it ramps sample by sample to the block's, and its step; likewise kept apart, and
+        // multiplied in only for the operators it scales (renderBlock()).
         std::array<double, kOps> keyNow{}, keyTo{}, keyStep{};
         // Each operator's tune and Pan, and the voice's pan, worked out again only as their params change: their pow,
         // exp2, cos and sin cost every operator every block otherwise. Kept here too, past what the loop reads.

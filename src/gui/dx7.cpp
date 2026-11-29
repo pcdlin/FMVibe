@@ -5,6 +5,7 @@
 #include "routing.h"
 #include "routingmodel.h"
 
+#include "../rateenvelope.h"
 #include "../state.h"
 #include "../uistrings.h"
 
@@ -42,16 +43,6 @@ int scaledLevel(int level) {
     level = std::clamp(level, 0, 99);
     return level >= 20 ? 28 + level : static_cast<int>(std::lround(46.0 * std::pow(level / 19.0, 0.7)));
 }
-// Where an operator at output level `out` (in units: its scaled level times 32) stands at envelope level `level`.
-double envUnits(int level, double out) {
-    return std::max(16.0, (scaledLevel(level) >> 1) * 64.0 + out - 4256.0);
-}
-// The gain of an operator standing at `units`: 2 at full level and envelope, a modulator then putting two whole cycles
-// of phase (4 pi) into its carrier.
-double unitGain(double units) {
-    return std::exp2(units / 256.0 - 14.0);
-}
-
 // The LFO's rate, 0-99, in Hz: 0.06 Hz at 0, near enough linear to 10 Hz at 63, then faster to 49 Hz at 99.
 double lfoHz(int speed) {
     if (speed <= 0)
@@ -137,11 +128,20 @@ constexpr double kFmAmount = 2.0;
 // Feedback round a loop of operators (algorithms 4 and 6, D into F and E into F): a quarter of a lone operator's at the
 // same setting. Provisional: not yet compared by ear.
 constexpr double kLoopFeedback = 0.25;
-// How far under its gain a carrier's Out is set, Volume making it up: room for velocity to lift a carrier at the DX7's
-// full output level as the DX7's does (about 6 dB from 100 to 127 at sensitivity 7), where Out stops at 100 %.
+// How far under its gain a carrier's Out is set, Volume making it up: the headroom its level has, where Out stops at
+// 100 %.
 constexpr double kCarrierHeadroom = 2.0;
+// The gain of an operator at the DX7's full output level (its scaled level 127, EnvOut's top): 2 in the engine's units
+// (see RateEnvelope::outputGain()). Routes and feedback take their amounts from it, the operator's EnvOut scaling what
+// reaches them.
+constexpr double kFullGain = 2.0;
 // Amp modulation's range, in dB: the depth the LFO's slot takes down from (the operator's EnvAtten, 0-96 dB).
 constexpr double kMaxDxAmpDb = 96.0;
+// The velocity source's curve: how many points it gets, and the span (in the DX7's velocity units) its top covers. At
+// sensitivity 7 a velocity 100 to 127 lifts an operator's EnvOut by the chip's units, and the curve is that lift's
+// share of the level, 127 * 8 / 7 units; below velocity 100 it falls toward the floor, its bottom at -1.
+constexpr int kVelocityPoints = kMaxNotePoints;
+constexpr double kVelocityHalfSpan = 127.0 * 8.0 / 7.0;
 // Where each wave (triangle, saw down, saw up, square, sine) starts, its Phase, so that with key sync on it starts as
 // the DX7's LFO does: the triangle at its top, the saws at their ends, the square low and the sine at its middle going
 // down. On the pitch, as the LFO swings; on the levels, turned over, as the DX7 turns them down (a saw up there a Curve
@@ -415,33 +415,34 @@ void toPatch(const Voice &dxVoice, ParamValues &p, UiLayout &layout) {
         }
     }
 
-    // Each operator's gain at its full envelope (2 at the top, see unitGain()), and what it modulates and puts out.
+    // Each operator's gain at its full output level (2 at 127, see RateEnvelope::outputGain()), and what it modulates
+    // and puts out. The output level itself is its EnvOut, which scales all of this and sets its envelope's timing.
     std::array<double, kOps> full{};
     std::array<std::vector<std::pair<int, double>>, kOps> levels; // (param, value at velocity 100)
     double heard = 0.0;
     for (int op = 0; op < kOps; ++op) {
         const int dxOp = op + 1;
-        const double out = scaledLevel(voice.op(dxOp, OutputLevel)) * 32.0;
-        full[op] = voice.op(dxOp, OutputLevel) > 0 ? unitGain(envUnits(99, out)) : 0.0;
+        full[op] = voice.op(dxOp, OutputLevel) > 0
+                       ? kFullGain * RateEnvelope::outputGain(scaledLevel(voice.op(dxOp, OutputLevel)))
+                       : 0.0;
         if (algorithm.carriers >> op & 1) {
-            const double level = full[op] / 2.0;
-            levels[op].push_back({outParam(op), level / kCarrierHeadroom});
-            heard += level * level;
+            levels[op].push_back({outParam(op), kFullGain / 2.0 / kCarrierHeadroom});
+            heard += (full[op] / 2.0) * (full[op] / 2.0);
         }
         for (int to = 0; to < kOps; ++to) {
             const int fb = voice.voice(Feedback);
             const bool feedback = op == algorithm.feedbackFrom && to == algorithm.feedbackTo;
             double amount = 0.0;
             if (feedback && to == op) { // phase from the average of its last two samples, 2^(fb - 8) of it
-                amount = fb > 0 ? std::sqrt(std::exp2(fb - 7.0) * full[op] / kFmAmount) : 0.0;
+                amount = fb > 0 ? std::sqrt(std::exp2(fb - 7.0) * kFullGain / kFmAmount) : 0.0;
                 p[feedbackModeIndex(op)] = static_cast<double>(FeedbackMode::Dx7); // at the DX7's rate, as it runs
             }
             else if (feedback) // round a loop, into an operator up its stack: kLoopFeedback of the same
-                amount = fb > 0 ? std::sqrt(2.0 * std::numbers::pi * kLoopFeedback * std::exp2(fb - 8.0) * full[op] /
+                amount = fb > 0 ? std::sqrt(2.0 * std::numbers::pi * kLoopFeedback * std::exp2(fb - 8.0) * kFullGain /
                                             (8.0 * kFmAmount))
                                 : 0.0;
             else if (algorithm.mods[to] >> op & 1) // its gain, in cycles of phase, into a route's 8 radians
-                amount = std::sqrt(2.0 * std::numbers::pi * full[op] / (8.0 * kFmAmount));
+                amount = std::sqrt(2.0 * std::numbers::pi * kFullGain / (8.0 * kFmAmount));
             else
                 continue;
             levels[op].push_back({routeParam(op, to), std::min(amount, 1.0)});
@@ -502,11 +503,32 @@ void toPatch(const Voice &dxVoice, ParamValues &p, UiLayout &layout) {
                 voice.op(dxOp, static_cast<OpField>(Level1 + k));
         }
         p[paramIndex(op, OpParam::EnvRateScale)] = voice.op(dxOp, RateScaling);
-        // Its output level, which its envelope's levels sit on: a level's segment then takes as long as the chip's
-        // does from this operator's own top, a quiet operator's release shorter than a full output level's.
-        p[paramIndex(op, OpParam::EnvOut)] = voice.op(dxOp, OutputLevel);
-        // Its velocity, in those units after the ceiling, and its amp modulation's depth (which the LFO's slot moves).
-        p[paramIndex(op, OpParam::EnvVel)] = voice.op(dxOp, VelocitySens);
+        // Its output level, on the chip's scaled scale (0-127, shown as its 0-99): the operator's gain, and the level
+        // its envelope's levels sit on, so a level's segment takes as long as the chip's does from this operator's own
+        // top (a quiet operator's attack shorter than a full output level's).
+        p[paramIndex(op, OpParam::EnvOut)] = scaledLevel(voice.op(dxOp, OutputLevel));
+    }
+    // The DX7's velocity curve, in the velocity source's curve, and each operator's sensitivity a slot of it on its
+    // output level: at sensitivity 7 the curve moves EnvOut by the chip's units, 127 * 8 / 7 of them at its ends, and
+    // a less sensitive operator's slot is that much shallower. An operator at output level 0 takes no slot: its Out is
+    // nothing, as it was before (the chip's velocity can lift one, which FMVibe's level domain doesn't).
+    bool sensitive = false;
+    for (int op = 0; op < kOps; ++op)
+        sensitive = sensitive || (voice.op(op + 1, VelocitySens) > 0 && voice.op(op + 1, OutputLevel) > 0);
+    if (sensitive) {
+        p[paramIndex(VelocityParam::Bipolar)] = 1.0;
+        const int curve = paramIndex(VelocityParam::Curve);
+        p[curve] = kVelocityPoints;
+        for (int i = 0; i < kVelocityPoints; ++i) {
+            const double x = static_cast<double>(i) / (kVelocityPoints - 1);
+            const double units = RateEnvelope::velocityValue(x * 127.0) - RateEnvelope::velocityValue(100.0);
+            setPoint(p, curve, i, x, std::clamp(units / kVelocityHalfSpan, -1.0, 1.0), 0.0);
+        }
+        for (int op = 0; op < kOps; ++op) {
+            const int sens = voice.op(op + 1, VelocitySens);
+            if (sens > 0 && voice.op(op + 1, OutputLevel) > 0)
+                modulate(p, kVelocitySource, paramIndex(op, OpParam::EnvOut), sens / 7.0);
+        }
     }
     // The carriers together about as loud as one at full level, and their headroom made up.
     const ParamDef &volume = table[paramIndex(GlobalParam::Volume)];

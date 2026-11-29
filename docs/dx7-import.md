@@ -25,7 +25,7 @@ from msfa or from Dexed.
 | H1 | envelopes of any length (a rate is a speed, not a time) | ✓ | `src/rateenvelope.h` |
 | H2 | the release runs from the level the operator is at | ✓ | `rateenvelope.h` (`enter(3)`) |
 | H3 | L4 is held once reached | ◐ | held for `kHoldSeconds` (2 s), then the voice ends — the chip holds it until the voice is stolen |
-| H4 | velocity in the chip's units, after the 127 ceiling | ✓ | `EnvVel`, `synth.cpp` (`followRates`, `keyTo`) |
+| H4 | velocity in the chip's units, after the 127 ceiling | ✓ | the velocity source's curve, its slots on `EnvOut`, `synth.cpp` (`followRates`, `keyTo`) |
 | H5 | amp modulation in dB, at the chip's depths | ✓ | `EnvAtten`, `dx7.cpp` (`ampDb`) |
 | M1 | +KLS keeps its slope, stopped at the chip's top level | ◐ | the lift in `synth.cpp`; an OL 0 operator still can't be lifted (§2.3) |
 | M2 | rate scaling by the key, not the pitch | ✓ | `rateenvelope.h` (`scalingSpeeds`) |
@@ -67,10 +67,9 @@ range and 5–7 % at speeds 1–2 and 65–68, where the measured curve is irreg
 ### 2.3 The OL 0 operator a +KLS side lifts (M1's rest)
 
 The chip adds keyboard scaling before its 127 ceiling, so a +curve can lift an operator at OL 0 into audibility — a
-trick some patches use for brightness at the ends of the keyboard. FMVibe's operator level is its `Out` (or a route's
-amount), which is 0 for OL 0, and the lift is a multiplier on that: 0 stays 0. Expressing it needs the operator's
-**absolute** gain in the patch, which would change what `Out` and route amounts mean for every patch made since the
-first import. Worth doing only together with a state step that keeps the old reading.
+trick some patches use for brightness at the ends of the keyboard. FMVibe's imported operator takes no velocity slot
+at OL 0, and its Output Level is 0, so its gain is the chip's floor (about -95 dB) and the scaling's lift is a
+multiplier on that: it stays inaudible. The chip's own velocity lift at OL 0 is therefore not taken up either.
 
 ### 2.4 The algorithm 4 and 6 loop strength (M6)
 
@@ -100,15 +99,22 @@ tables are somebody's measurement.
 
 So the figures above can be followed:
 
-- An imported operator sets three hidden fields: **Output Level** (the DX7's, or -1 for a patch made here),
-  **Velocity Sens** and **Amp Mod Depth** (dB).
+- An imported operator sets its Rate/Level envelope's **Output Level** knob (EnvOut) to its DX7 output level, on the
+  chip's scaled level 0-127 (the knob shows 0-99). Its **Amp Mod** knob (EnvAtten) is the dB the LFO turns it down at
+  its trough: the import leaves the knob at 0 and puts the DX7's depth on the LFO's slot, which moves the knob, so
+  either can be edited. Both are hosts' params.
 - The envelope's levels sit on `out = min(127, OLs + KLS)·32 + velocity` (the chip's), so its segment times are the
-  chip's, and its gain is taken relative to that operator's own top, leaving `Out` and route amounts meaning what they
-  meant before.
-- What is left is a per-operator multiplier, `2^((min(127, OLs+KLS) − OLs)·32 + velocity) / 256) · 10^(−EnvAtten/20)`,
-  ramped through the keyboard scaling's path: the keyboard scaling's lift with the chip's ceiling, velocity after it,
-  and amp modulation's dB.
-- With the fields unset, everything above is a patch made here's behaviour, exactly as before version 19.
+  chip's. Its gain is the chip's too: `2^(((min(127, OLs+KLS) − 127)·32 + velocity) / 256) · 10^(−EnvAtten/20)`,
+  ramped through the keyboard scaling's path. `Out` and route amounts are the operator's at full output level (127),
+  so Output Level alone scales what it puts out.
+- Velocity is the **velocity source's curve**, a bipolar curve of the DX7's own (`kVelocityHalfSpan` in `dx7.cpp`),
+  with each operator's sensitivity a slot on its Output Level: at sensitivity 7 the curve moves the level by the
+  chip's units above velocity 100 and down toward its floor below it, and a less sensitive operator's slot is
+  shallower. An operator at output level 0 takes no slot, since its Out is nothing (the chip's velocity can lift one;
+  §2.3).
+- A patch made here has Output Level at its top and Amp Mod at 0, so it plays as before version 19; an earlier
+  state's Rate/Level operators load that way too, but a positive keyboard scaling no longer lifts one past the top
+  (the chip caps its level there).
 
 ## 5. Verification
 

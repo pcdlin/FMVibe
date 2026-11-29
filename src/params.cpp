@@ -1,4 +1,5 @@
 #include "params.h"
+#include "rateenvelope.h"
 #include "uistrings.h"
 
 #include <algorithm>
@@ -475,12 +476,18 @@ void buildTable(ParamTable &t) {
                    0.0, 99.0, k < 3 ? 99.0 : 0.0);
         }
         hidden(OpParam::EnvRateScale, Str::ParamEnvRateScale, ParamKind::Dx7Value, 0.0, 7.0, 0.0);
-        // The DX7's output level its envelope's levels are on, which the importer sets: unset, a full output level's.
-        hidden(OpParam::EnvOut, Str::ParamEnvOut, ParamKind::Count, -1.0, 99.0, -1.0);
-        // Its velocity sensitivity, in the DX7's units, and how far amp modulation turns it down at the LFO's trough,
-        // in dB (a slot moves Atten's depth, so the level's LFO is its only modulation).
-        hidden(OpParam::EnvVel, Str::ParamEnvVel, ParamKind::Count, 0.0, 7.0, 0.0);
-        hidden(OpParam::EnvAtten, Str::ParamEnvAtten, ParamKind::Decibel, 0.0, 96.0, 0.0);
+        // The DX7's output level its envelope's levels are on (0-127 on its scaled level, shown as 0-99), and how far
+        // amp modulation turns it down at the LFO's trough, in dB (a slot moves it). Both are knobs in the Rate/Level
+        // envelope's mode, and hosts are given them.
+        add(paramIndex(op, OpParam::EnvOut), name + " " + tr(Str::ParamEnvOut), module, ParamKind::Dx7Level, 0.0,
+            127.0, 127.0);
+        // What was the DX7's velocity sensitivity, which the velocity source's curve took over: kept for its id, it
+        // does nothing and hosts don't see it.
+        add(paramIndex(op, OpParam::RetiredEnvVel), name + " " + tr(Str::ParamRetired), module, ParamKind::Count, 0.0,
+            7.0, 0.0);
+        t[paramIndex(op, OpParam::RetiredEnvVel)].flags = CLAP_PARAM_IS_HIDDEN;
+        add(paramIndex(op, OpParam::EnvAtten), name + " " + tr(Str::ParamEnvAtten), module, ParamKind::Decibel, 0.0,
+            96.0, 0.0);
         // Keyboard level scaling, off to begin with: no depth either side, so the operator plays every key as set (see
         // keyScaleDb()).
         add(paramIndex(op, OpParam::KeyBreak), name + " " + tr(Str::ParamKeyBreak), module, ParamKind::NotePitch, 0.0,
@@ -1459,6 +1466,16 @@ const HostList &hostList() {
     }();
     return *list;
 }
+
+// The DX7's output level (0-99) for one of its scaled levels (0-127): 28 below the scaled level from 28 up, and the
+// steep curve under it back (see RateEnvelope::scaledLevel()).
+double dx7OutputLevel(double scaled) {
+    if (scaled >= 28.0)
+        return std::min(scaled - 28.0, 99.0);
+    if (scaled <= 0.0)
+        return 0.0;
+    return 19.0 * std::pow(scaled / 46.0, 1.0 / 0.7);
+}
 } // namespace
 
 int hostParamCount() { return static_cast<int>(hostList().indexes.size()); }
@@ -1474,7 +1491,8 @@ bool isRetired(int index) {
     if (index < kOpBase || index >= kOpBase + kOps * kOpParamCount)
         return false;
     const auto field = static_cast<OpParam>((index - kOpBase) % kOpParamCount);
-    return field == OpParam::RetiredCoarse || field == OpParam::RetiredFine || field == OpParam::RetiredVelocity;
+    return field == OpParam::RetiredCoarse || field == OpParam::RetiredFine || field == OpParam::RetiredVelocity ||
+           field == OpParam::RetiredEnvVel;
 }
 
 bool isStepped(ParamKind kind) {
@@ -1651,6 +1669,14 @@ bool formatParam(int index, double value, char *out, uint32_t capacity) {
         else
             std::snprintf(out, capacity, "%.1f", value);
         break;
+    case ParamKind::Dx7Level: { // its scaled level as the DX7's output level, 0-99
+        const double level = dx7OutputLevel(value);
+        if (std::abs(level - std::round(level)) < 0.05)
+            std::snprintf(out, capacity, "%.0f", std::round(level));
+        else
+            std::snprintf(out, capacity, "%.1f", level);
+        break;
+    }
     case ParamKind::KeyDepth: // never "-0.0"
         std::snprintf(out, capacity, "%+.1f dB", std::abs(value) < 0.05 ? 0.0 : value);
         break;
@@ -2148,6 +2174,9 @@ bool parseParam(int index, const char *text, double *out) {
         value = nearest;
         break;
     }
+    case ParamKind::Dx7Level: // the DX7's output level, 0-99
+        value = RateEnvelope::scaledLevel(std::clamp(value, 0.0, 99.0));
+        break;
     case ParamKind::SyncDivision:
     case ParamKind::Transpose:
     case ParamKind::NotePitch: // a bare number is a MIDI note

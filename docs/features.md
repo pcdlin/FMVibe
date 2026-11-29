@@ -36,8 +36,12 @@ What the plugin does and how its editor works, in full. Building and installing 
     and earlier) keep their times, and their modulation depths on these times load scaled to swing them as far as
     before);
   - **Rate/Level envelopes** (EnvMode's third, `OpEnvMode::Rates`): an operator's envelope can instead be a DX7's,
-    four rates and four levels (0-99 each) and a Rate Scaling (0-7), ids 83000 + 20·op, hidden, modulated as any
-    param. It rises or falls to L1 at R1, L2 at R2 and L3 at R3, holds at L3 while the key is down, and, let go, goes
+    four rates and four levels (0-99 each) and a Rate Scaling (0-7), ids 83000 + 20·op, the rates and levels hidden
+    from hosts, modulated as any param; **Output Level** and **Amp Mod** are its own knobs (EnvOut and EnvAtten,
+    hosts are given them). Output
+    Level is the operator's level on the DX7's scale (0-99, its scaled level 0-127 inside): it sets the operator's gain
+    and the envelope's timing, a quiet operator's attack taking less time, and velocity moves it (see DX7 import).
+    Amp Mod is how far the LFO turns the operator down at its trough, in dB (0-96). It rises or falls to L1 at R1, L2 at R2 and L3 at R3, holds at L3 while the key is down, and, let go, goes
     to L4 at R4 from where it is; a segment between two equal levels waits as long as the DX7's does. Its rates,
     levels and Rate Scaling turned or modulated under a note take effect at once: the segment it is on goes on at
     its rate and toward its level as they are then (a wait for as much of its new time as was left), and held at L3,
@@ -2153,7 +2157,9 @@ what it started goes on.
       the mouse or held, its rate, level and time read at the display's top right. Right of the modes, **1 | 2 | 3 |
       4** picks the segment (lit behind it on the display; a breakpoint pressed picks its own, and a click on the display between two
       breakpoints the segment between them, lit faintly under the mouse), whose rate and
-      level the two knobs after it set (**Rate 2** and **Level 2**, say). Its Rate Scaling is on the KEYS tab.
+      level the **Rate** and **Level** knobs after it set. Beside them, **Out** (Output Level) sets the operator's
+      level on the DX7's scale, which its envelope's timing follows, and **Amp Mod** how far an LFO turns it down at
+      its trough, in dB. Its Rate Scaling is on the KEYS tab.
     - **Unison**: a display of where the copies sit (left/right by spread, up/down by detune, each drawn as large
       and as strong as Blend leaves it; a Random mode as one note might spread them), with a row of buttons along
       its bottom, each an icon named in its tooltip: the four Unison Curves (five copies' pitches as ticks), then,
@@ -2801,9 +2807,12 @@ what it started goes on.
       four rates, four levels and rate scaling as the voice has them, which runs them as the DX7 does, on the
       operator's own **output level** (see below): a segment that ends at silence takes as long as the level it travels
       from that operator's top, so a quiet operator's release and slow attacks are shorter than a full level's;
-    - each operator's **level in the DX7's own domain** (its hidden Output Level, Velocity Sens and Amp Mod Depth):
-      its output level on the DX7's scale, its velocity sensitivity in those units after the output level's 127 ceiling
-      (so a loud carrier gets the chip's boost above velocity 100, about 6 dB at 7), and its amp modulation in dB;
+    - each operator's **level in the DX7's own domain**, as its Rate/Level envelope's **Output Level** knob (EnvOut)
+      and **Amp Mod** knob (EnvAtten), both editable: its output level on the DX7's scale, which sets its gain and its
+      envelope's timing, and its amp modulation's depth in dB, which the LFO's slot moves. Its velocity sensitivity
+      goes into the **velocity source's curve** (a bipolar curve of the DX7's own), each operator's slot on its Output
+      Level as deep as its sensitivity (so a loud carrier gets the chip's boost above velocity 100, about 6 dB at 7);
+      an operator at output level 0 takes no slot, as its Out is nothing;
     - the **LFO** as an LFO (or, for sample and hold, a Random source) at the DX7's speed (0.06 Hz at 0, 5.6 Hz at 35,
       49 Hz at 99), Global while its key sync is on (every note starting it again for every voice, as the DX7's one
       LFO), else Free, each wave then starting where the DX7 starts it (the triangle at its top, the saws at their
@@ -2953,7 +2962,7 @@ switched off and on again, say) allocates the voices again and ends the notes pl
 next block. A VST3 host stopping processing ends them too, unless a restart was asked for: then they end only if
 processing starts again without it.
 
-Hosts are given 2,057 of FMVibe's 52,526 parameters: the globals, the operators, the matrix and the routes' modes,
+Hosts are given 2,069 of FMVibe's 52,544 parameters: the globals, the operators, the matrix and the routes' modes,
 the filters, the shapers, the macros' knobs, the note source's, the mod wheel's, velocity's, the pitch bend's and the
 operators' own as sources, and every modulation's depth and Amount (16 slots for each of the 50 sources, used or not). The rest are set in the editor only:
 the effects, the LFOs', envelopes' and other sources' own knobs, what each modulation targets and its aux, curve and

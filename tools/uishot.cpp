@@ -5842,6 +5842,19 @@ void testOpEnvRates(const std::filesystem::path &dir, Renderer &renderer) {
     drag(view, knob, {knob.x, knob.y + 30.0f});
     const bool area = between && model.value(rateOf(2)) < rates[2] && model.value(rateOf(1)) == rates[1];
     view.undo();
+    // Its Output Level and Amp Mod knobs, in the same row: turned, each one undo step.
+    const int outParam = paramIndex(0, OpParam::EnvOut), ampParam = paramIndex(0, OpParam::EnvAtten);
+    const Point outKnob = detail::opRateKnob(2);
+    const double outBefore = model.value(outParam);
+    drag(view, outKnob, {outKnob.x, outKnob.y + 30.0f});
+    const bool outTurned = model.value(outParam) < outBefore;
+    view.undo();
+    const bool outBack = model.value(outParam) == outBefore;
+    const Point ampKnob = detail::opRateKnob(3);
+    drag(view, ampKnob, {ampKnob.x, ampKnob.y - 30.0f});
+    const bool ampTurned = model.value(ampParam) > 0.0;
+    view.undo();
+    const bool ampBack = model.value(ampParam) == 0.0;
     view.mouseMove({600.0f, 468.0f}, {});
     renderer.save(view, dir / "3h-env-rates-l4.png");
     view.undo();
@@ -5853,8 +5866,9 @@ void testOpEnvRates(const std::filesystem::path &dir, Renderer &renderer) {
     const bool wheeled = model.value(mode) == static_cast<double>(OpEnvMode::Rates);
     std::printf("      Rate/Level: picked %d, drawn %d, dots %d, R2's knob to %.0f (back %d), L2's point to L %.0f R %.0f (back %d), "
                 "a click on L4's changing nothing %d and its knob turning %d, a click between L2 and L3 picking Rate 3 %d, "
-                "undone %d, wheeled %d\n",
-                picked, drawn, dots, dragged, knobBack, l2Now, r2Now, pointBack, still, l4, area, modeBack, wheeled);
+                "undone %d, Output Level turned %d (back %d), Amp Mod turned %d (back %d), wheeled %d\n",
+                picked, drawn, dots, dragged, knobBack, l2Now, r2Now, pointBack, still, l4, area, outTurned, outBack,
+                ampTurned, ampBack, modeBack, wheeled);
     // The rise and the release on one time scale: R1 and R4 at 99 all but upright, at 0 far wider.
     auto widths = [&](double rate) {
         RateEnvelope::Settings at = settings;
@@ -5867,11 +5881,11 @@ void testOpEnvRates(const std::filesystem::path &dir, Renderer &renderer) {
     std::printf("      R1 and R4 drawn %.0f and %.0f px wide at 99, %.0f and %.0f at 0\n", fastRise, fastFall, slowRise,
                 slowFall);
     const bool scaled = fastRise < 10.0f && fastFall < 16.0f && slowRise > 8.0f * fastRise && slowFall > 8.0f * fastFall;
-    check(shot && picked && drawn && dots && knobbed && knobBack && pointed && pointBack && still && l4 && area && modeBack &&
-              wheeled && scaled,
+    check(shot && picked && drawn && dots && knobbed && knobBack && pointed && pointBack && still && l4 && area &&
+              outTurned && outBack && ampTurned && ampBack && modeBack && wheeled && scaled,
           "an operator's ENVELOPE tab picks its Rate/Level envelope, drawn on one time scale, a dot on it where the newest "
-          "voice is, its segments picked for its knobs (and by a click between two breakpoints) and its breakpoints "
-          "dragged on its display");
+          "voice is, its segments picked for its knobs (and by a click between two breakpoints), its Output Level and "
+          "Amp Mod turned, and its breakpoints dragged on its display");
 }
 
 void testOpEnvCurve(const std::filesystem::path &dir, Renderer &renderer) {

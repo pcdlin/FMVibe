@@ -326,8 +326,7 @@ STR(ParamEnvLevel3, "Level 3")
 STR(ParamEnvLevel4, "Level 4")
 STR(ParamEnvRateScale, "Rate Scaling")
 STR(ParamEnvOut, "Output Level") // a DX7 operator's, which its envelope's levels are on
-STR(ParamEnvVel, "Velocity Sens") // a DX7 operator's, in the envelope's units
-STR(ParamEnvAtten, "Amp Mod Depth") // how far the LFO turns a DX7 operator down, in dB
+STR(ParamEnvAtten, "Amp Mod") // how far the LFO turns a DX7 operator down, in dB
 STR(ParamFeedbackMode, "{1} Feedback Mode") // an operator's feedback's, hidden
 STR(ParamRouteMode, "{1} Mode") // a route into an operator ("B → A"), how it acts on it
 STR(ParamOpFeedback, "{1} Feedback") // a node (an operator, a filter, a shaper) into itself, in the matrix
@@ -832,15 +831,11 @@ STR(LabelSmooth, "Smooth")
 STR(LabelChaos, "Chaos")
 STR(LabelPhase, "Phase")
 STR(LabelSlew, "Slew")
-STR(LabelRate1, "Rate 1") // a Rate/Level envelope's knobs
-STR(LabelRate2, "Rate 2")
-STR(LabelRate3, "Rate 3")
-STR(LabelRate4, "Rate 4")
-STR(LabelLevel1, "Level 1")
-STR(LabelLevel2, "Level 2")
-STR(LabelLevel3, "Level 3")
-STR(LabelLevel4, "Level 4")
+STR(LabelLevel, "Level") // a Rate/Level envelope's knobs, the segment picked by 1 | 2 | 3 | 4
+STR(LabelOut, "Out")
+
 STR(LabelRateScale, "Rate Scaling") // its Rate Scaling
+STR(LabelAmpMod, "Amp Mod") // its DX7 amp modulation's depth
 STR(LabelCc, "CC")
 STR(LabelBass, "Bass")
 STR(LabelTreble, "Treble")

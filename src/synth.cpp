@@ -3112,14 +3112,14 @@ FMVIBE_NOINLINE void Synth::followRates(Voice &v, int op, const double *p, const
     // Rate Scaling by the key played, transposed by the global Pitch as set (not as its modulation bends it).
     s.scaling = RateEnvelope::scalingSpeeds(p[paramIndex(op, OpParam::EnvRateScale)],
                                             v.glide + params[paramIndex(GlobalParam::Pitch)]);
-    // The DX7's output level its levels are on (see OpParam::EnvOut): an imported voice's, on whose scale its envelope's
-    // levels sit, so a segment takes as long as the chip's does from that operator's own top (a quiet operator's
-    // release is shorter than a full output level's). Its keyboard scaling is added before its 127 ceiling and its
-    // velocity after it, as the chip works them out. Unset, a full output level's, as a patch made here has it.
-    if (const int level = static_cast<int>(std::lround(p[paramIndex(op, OpParam::EnvOut)])); level >= 0) {
-        const double units = RateEnvelope::velocityUnits(v.velocity, p[paramIndex(op, OpParam::EnvVel)]);
-        s.out = std::max(0.0, std::min(127.0, RateEnvelope::scaledLevel(level) + klsDb / 0.75) * 32.0 + units);
-    }
+    // The DX7's output level its levels are on (see OpParam::EnvOut): the operator's scaled level (0-127), with its
+    // keyboard scaling added before the chip's 127 ceiling, and what its slots move it by (velocity, through the
+    // velocity source's curve) added after it, as the chip works them out. The base is the voice's value before its
+    // slots, so velocity's own lift is not held at the ceiling.
+    const int outIndex = paramIndex(op, OpParam::EnvOut);
+    const double base = voiceClamped_[outIndex];
+    const double delta = p[outIndex] - base;
+    s.out = std::max(0.0, std::min(127.0, base + klsDb / 0.75) * 32.0 + delta * 32.0);
     rates.prepare(s, rate_, env.level());
     env.follow(rates);
 }
@@ -3157,7 +3157,12 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
     if (!voiceBaseReady_)
         shareVoiceParams(params);
     auto raw = [&](int i) { return voiceBase_[i] + v.mod[i]; };
-    auto inRange = [this](int i, double value) { return std::clamp(value, paramMin_[i], paramMax_[i]); };
+    auto inRange = [this](int i, double value) {
+        // The DX7's output level takes the velocity's lift past its own top, as the chip adds it after its 127 ceiling.
+        if (opOfField(i, OpParam::EnvOut) >= 0)
+            return std::clamp(value, paramMin_[i], paramMax_[i] + 8.0);
+        return std::clamp(value, paramMin_[i], paramMax_[i]);
+    };
 
     // Then each param in its range, with the voice's slot modulation added to the params it moves, in the order it
     // comes. `p` starts as the shared values in their ranges with the voice's host modulation; withSlotMods() sets
@@ -3610,13 +3615,14 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
         if (envMode == OpEnvMode::Rates || op.env.followingRates()) // or its Rate/Level envelope
             followRates(v, i, p, params, klsDb);
         // What it puts out (to the output, the filters, the shapers and the operators it modulates) up or down. Exactly
-        // 1 while it is off. A DX7 voice's keyboard scaling is in its envelope's levels, with the chip's 127 ceiling,
-        // so what is left of it is that lift, its velocity and amp modulation's dB, all in units.
-        const int dxLevel = static_cast<int>(std::lround(p[paramIndex(i, OpParam::EnvOut)]));
-        if (dxLevel >= 0) {
-            const double scaled = RateEnvelope::scaledLevel(dxLevel);
-            const double units = (std::min(127.0, scaled + klsDb / 0.75) - scaled) * 32.0 +
-                                 RateEnvelope::velocityUnits(v.velocity, p[paramIndex(i, OpParam::EnvVel)]);
+        // 1 while it is off. A DX7 voice's level is its output level (see OpParam::EnvOut) with its keyboard scaling
+        // added before the chip's 127 ceiling and what its slots move it by (velocity) after it, all in the chip's
+        // units, then amp modulation's dB.
+        const int outIndex = paramIndex(i, OpParam::EnvOut);
+        if (envMode == OpEnvMode::Rates || op.env.followingRates()) {
+            const double base = voiceClamped_[outIndex];
+            const double delta = p[outIndex] - base;
+            const double units = (std::min(127.0, base + klsDb / 0.75) - 127.0) * 32.0 + delta * 32.0;
             v.keyTo[i] = std::exp2(units / 256.0) * std::pow(10.0, -p[paramIndex(i, OpParam::EnvAtten)] / 20.0);
         } else {
             v.keyTo[i] = keyScaleGain(klsDb);

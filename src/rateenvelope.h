@@ -46,8 +46,9 @@ public:
         std::array<double, 4> levels{99.0, 99.0, 99.0, 0.0};
         double scaling = 0.0; // the 64 speeds every rate is sped up by (see scalingSpeeds())
         // The DX7's output level, in units, that its levels are on: a level's segment travels between its targets,
-        // which sit `out` above a full output level's (so a quiet operator's segment is shorter, and its release and
-        // its slow attacks take less time). 4064, a full output level's, is a patch made here's (see OpParam::EnvOut).
+        // which sit `out` above a full output level's (so a quiet operator's attack is shorter). It is the operator's
+        // scaled output level (0-127, see OpParam::EnvOut), 32 units a level, with the velocity's units added after
+        // the chip's 127 ceiling: 4064, a full output level's, is a patch made here's.
         double out = 4064.0;
     };
 
@@ -78,16 +79,16 @@ public:
         return (4.0 + (speed - 4.0 * four)) * std::exp2(four - 8.0);
     }
     // The DX7's velocity curve, 0-127: at sensitivity s a velocity moves an operator 2 s times this many units; 15 up
-    // at 127, about none at 100, 246 down at 0.
+    // at 127, about none at 100, 246 down at 0. The importer puts it on the velocity source's curve, as the level a
+    // note's velocity moves an operator's output level by (see OpParam::EnvOut).
     static double velocityValue(double velocity) {
         velocity = std::clamp(velocity, 0.0, 127.0);
         return 15.0 - 261.0 * (1.0 - std::pow(velocity / 126.0, 0.3));
     }
-    // The units a note's velocity (0..1) adds to an operator of sensitivity 0-7, against the note at velocity 100 that
-    // the patch's levels are set at: the DX7 adds it after its output level's 127 ceiling, and nothing caps it.
-    static double velocityUnits(double velocity, double sensitivity) {
-        const double midi = std::lround(std::clamp(velocity, 0.0, 1.0) * 127.0);
-        return 2.0 * std::clamp(sensitivity, 0.0, 7.0) * (velocityValue(midi) - velocityValue(100.0));
+    // How far an output level (0-127, the DX7's scaled level) puts an operator under one at 127, as a gain: its
+    // envelope's full level is at 127, and the operator's Out is the level at the top.
+    static double outputGain(double level) {
+        return std::exp2((levelUnits(99.0, std::max(0.0, level) * 32.0) - kFullUnits) / 256.0);
     }
     // How long a segment that stays at its level waits at rate 0-99 (and its scaling): 40 s at rate 0, halving about
     // every six rates, a little over 10 ms at 76, then 20 samples at 44.1 kHz a rate to 99.
@@ -164,7 +165,7 @@ public:
             startAsked_ = false;
             if (stage_ == Stage::Idle || stage_ == Stage::Fade) { // from where the operator is, on the DX7's scale
                 gain_ = std::clamp(from, 0.0, 1.0);
-                units_ = gain_ > 0.0 ? std::max(kFullUnits + 256.0 * std::log2(gain_), 0.0) : 0.0;
+                units_ = gain_ > 0.0 ? std::max(fullUnits_ + 256.0 * std::log2(gain_), 0.0) : 0.0;
                 ticks_ = 0.0;
             }
             stage_ = Stage::Play;
@@ -239,7 +240,7 @@ private:
                 stop();
             } else {
                 stage_ = Stage::HoldL4;
-                holdTicks_ = kHoldSeconds / kTickSeconds;
+                holdTicks_ = kHoldSeconds * tickSamples_ / kTickSeconds;
             }
             return;
         }

@@ -6920,13 +6920,13 @@ void dx7Checks() {
         check(std::abs(after - before) < 1.0 && std::abs(after - later - 19.4) < 2.0,
               "a DX7 envelope let go mid-attack releases at its R4 from where it is");
     }
-    // L4 heard (50): let go, it goes there and then fades out, its voice ending.
+    // L4 heard (50): let go, it goes there and holds it for kHoldSeconds, then fades out, its voice ending.
     {
         const std::vector<float> out = run(rateVoice([&](dx7::Voice &voice) { set(voice, 1, dx7::Level1 + 3, 50); }),
-                                           69, 1.0, 0.2);
-        const double end = rmsAt(out, 0.95);
-        std::printf("      L4 at 50: %.0f dB once let go and done\n", end);
-        check(end < -200.0, "a DX7 envelope that releases to a level heard still ends its voice");
+                                           69, 3.0, 0.2);
+        const double held = rmsAt(out, 0.95), end = rmsAt(out, 2.95);
+        std::printf("      L4 at 50: %.0f dB a second after let go, %.0f dB once held and done\n", held, end);
+        check(held > -60.0 && end < -200.0, "a DX7 envelope that releases to a level heard holds it, then ends its voice");
     }
     // Its rates and levels moving under it (turned or modulated as a note plays): held at L3, L3 turned from 99 to 70
     // takes the level there, 21 dB down (63 to 49 halves of its scaled level, 64 units each); and R2 turned from 20 to

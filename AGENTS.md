@@ -1646,8 +1646,8 @@ itself.
   EnvLoopStart, EnvLoopEnd, EnvLength, EnvSync, EnvDivision and EnvSlew, ids 137 to 144 + 50·op, then keyboard level
   scaling's KeyBreak, KeyLeftDepth, KeyRightDepth, KeyLeftCurve and KeyRightCurve, ids 145 to 149 + 50·op, which fill
   the operators' room, and past it the Rate/Level envelope's EnvRate1 to EnvRate4, EnvLevel1 to EnvLevel4 and
-  EnvRateScale, then the DX7 level's EnvOut, EnvVel and EnvAtten, 83000 + 20·op (EnvMode is 0 ADSR, 1 Curve, 2 Rates,
-  `OpEnvMode`); the
+  EnvRateScale, then the DX7 level's EnvOut, a retired velocity sensitivity (EnvVel) and EnvAtten, 83000 + 20·op
+  (EnvMode is 0 ADSR, 1 Curve, 2 Rates, `OpEnvMode`); the
   9th field, once Velocity, does nothing and is hidden, kept so the ids after it stay, as are the first two, once
   Coarse and Fine, since Ratio after Phase), matrix
   400 + 10·from + to, filter modulation
@@ -1729,7 +1729,7 @@ itself.
   ("Mod 3 Rate"), since a name can't follow the type. A MIDI source takes CLAP MIDI events
   (controllers, channel and polyphonic aftertouch) and CLAP's pressure and brightness note expressions, as its Input
   picks.
-- Hosts are given 2,057 of the 52,544 params (`hostParamCount()`, `hostParamIndex()`, `hostListed()` in
+- Hosts are given 2,069 of the 52,544 params (`hostParamCount()`, `hostParamIndex()`, `hostListed()` in
   `src/params.h`), 1,600 of them the slots' depths and Amounts. The editor's alone are those the table marks
   `CLAP_PARAM_IS_HIDDEN` (the drawn shapes and curves, the operators' drawn envelopes' fields, the patch's own tuning, the Custom waves' partials and counts, the chain's retired order, the
   feedback's route modes and the retired fields), every slot's target, aux, curve and bypass, the effect slots'
@@ -1811,8 +1811,9 @@ itself.
   which did nothing on it and now move it, load at 0 and what modulated them modulates nothing (`fixedIgnoredPitch()`),
   and an operator's feedback, whose mode param held nothing, has a mode (`FeedbackMode`), Smooth to begin with;
   version 18's patch may also have a tuning of its own (`TuningParam`), an earlier state loading with none; version
-  19's operators may play their level in the DX7's own domain (EnvOut, EnvVel and EnvAtten), an earlier state's left
-  unset and playing as it did),
+  19's operators may play their level in the DX7's own domain (EnvOut and EnvAtten), an earlier state's loading at a
+  full output level and no amp modulation, as it played but for a positive keyboard scaling on a Rate/Level envelope,
+  which the chip's top now caps),
   followed by the editor layout:
   node, filter and shaper positions, selected node, zoom, the routing view, a retired field (once whether the modulation panel was collapsed, which it no longer is),
   the order the sources show in, the routes kept at 0 %, the shape editor's grid, the macros' names, which
