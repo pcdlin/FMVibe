@@ -311,29 +311,26 @@ void InspectorPanel::widgets(std::vector<Widget> &list) const {
             for (int mode = 0; mode < static_cast<int>(OpEnvMode::Count); ++mode)
                 add(Kind::Choice, opEnvModeButton(mode), paramIndex(op, OpParam::EnvMode), op, mode);
             merge(modes);
-            if (opEnvRates(op)) { // 1 | 2 | 3 | 4, the segment's rate and level, and the breakpoints
-                const size_t segments = list.size();
+            if (opEnvRates(op)) { // its rates over its levels, bare, its Output Level and Amp Mod, and the breakpoints
                 for (int k = 0; k < 4; ++k)
-                    add(Kind::RateSegment, rateSegmentButton(k), -1, op, k);
-                merge(segments);
-                const int k = rateSegment_;
-                knob(rateParam(op, k), opRateKnob(0), kOpKnobD, tr(Str::LabelRate));
-                knob(rateLevelParam(op, k), opRateKnob(1), kOpKnobD, tr(Str::LabelLevel));
-                knob(paramIndex(op, OpParam::EnvOut), opRateKnob(2), kOpKnobD, tr(Str::LabelOut));
-                knob(paramIndex(op, OpParam::EnvAtten), opRateKnob(3), kOpKnobD, tr(Str::LabelAmpMod));
-                const RateShape &shape = rateShape(op);
-                for (int b = 0; b < 4; ++b) { // the display between two breakpoints, under them, picks its segment
-                    const float from = b == 0 ? kOpEnvRect.x : shape.points[b - 1].x;
-                    const float to = b == 3 ? kOpEnvRect.right() : shape.points[b].x;
-                    add(Kind::RateArea, {from, kOpEnvRect.y, to - from, kOpEnvRect.h}, -1, op, b);
-                }
-                for (int b : {0, 1, 2, 3}) // the picked one last, so it wins where they meet
-                    if (b != k) {
-                        const Point at = shape.points[b];
-                        add(Kind::RatePoint, {at.x - 7.0f, at.y - 7.0f, 14.0f, 14.0f}, rateLevelParam(op, b), op, b);
+                    for (int row = 0; row < 2; ++row) {
+                        add(Kind::Knob, knobRect(opRateKnob(k, row), kOpKnobD),
+                            row == 0 ? rateParam(op, k) : rateLevelParam(op, k));
+                        list.back().rect.h = kOpKnobD; // nothing under it, so the row under it takes the mouse
+                        list.back().bare = true;
                     }
-                const Point at = shape.points[k];
-                add(Kind::RatePoint, {at.x - 7.0f, at.y - 7.0f, 14.0f, 14.0f}, rateLevelParam(op, k), op, k);
+                knob(paramIndex(op, OpParam::EnvOut), opRateLevelKnob(0), kOpKnobD, tr(Str::LabelOut));
+                knob(paramIndex(op, OpParam::EnvAtten), opRateLevelKnob(1), kOpKnobD, tr(Str::LabelAmpMod));
+                const RateShape &shape = rateShape(op);
+                for (int b = 0; b < 4; ++b) { // the display between two breakpoints, under them, lit under the mouse
+                    const float from = b == 0 ? kOpRateDisplay.x : shape.points[b - 1].x;
+                    const float to = b == 3 ? kOpRateDisplay.right() : shape.points[b].x;
+                    add(Kind::RateArea, {from, kOpRateDisplay.y, to - from, kOpRateDisplay.h}, -1, op, b);
+                }
+                for (int b = 0; b < 4; ++b) {
+                    const Point at = shape.points[b];
+                    add(Kind::RatePoint, {at.x - 7.0f, at.y - 7.0f, 14.0f, 14.0f}, rateLevelParam(op, b), op, b);
+                }
             } else if (opEnvDrawn(op)) {
                 const size_t sustain = list.size();
                 for (int s = 0; s < 2; ++s)
@@ -539,7 +536,9 @@ void InspectorPanel::paintBack(Canvas &c) {
         // the shown one's accent sits on, and the display under them.
         c.line({kInspector.x + 16.0f, kOpRuleY}, {kInspector.right() - 16.0f, kOpRuleY}, kBorder, 1.0f);
         const InspectorTab shown = opTabShown(op);
-        const Rect well = shown == InspectorTab::Inputs ? kOpWellTall : kOpWell;
+        const Rect well = shown == InspectorTab::Inputs                              ? kOpWellTall
+                          : shown == InspectorTab::Envelope && opEnvRates(op) ? kOpRateWell
+                                                                                    : kOpWell;
         c.fillRect(well, kDisplayColor, kRadiusCard);
         c.line({well.x, kOpTabsY + kOpTabH - 0.5f}, {well.right(), kOpTabsY + kOpTabH - 0.5f}, kBorder, 1.0f);
         switch (shown) {
@@ -933,19 +932,59 @@ const RateShape &InspectorPanel::rateShape(int op) const {
     return rateShape_;
 }
 
+// The segment of an operator's Rate/Level envelope under the mouse or held: by its breakpoint, the display between its
+// breakpoints or one of its two knobs; -1 for none. One held wins over one under the mouse. `byArea` says whether it
+// is the display between its breakpoints.
+int InspectorPanel::rateFocus(int op, bool *byArea) const {
+    std::vector<Widget> own;
+    widgets(own);
+    auto found = [&](const Widget &w, int k) {
+        if (byArea)
+            *byArea = w.kind == Kind::RateArea;
+        return k;
+    };
+    auto segmentOf = [&](const Widget &w) {
+        if (w.kind == Kind::RatePoint || w.kind == Kind::RateArea)
+            return w.a == op ? w.b : -1;
+        if (w.kind == Kind::Knob)
+            for (int k = 0; k < 4; ++k)
+                if (w.param == rateParam(op, k) || w.param == rateLevelParam(op, k))
+                    return k;
+        return -1;
+    };
+    for (const Widget &w : own)
+        if (host_.isActive(w) && segmentOf(w) >= 0)
+            return found(w, segmentOf(w));
+    for (const Widget &w : own)
+        if (host_.isHovered(w) && segmentOf(w) >= 0)
+            return found(w, segmentOf(w));
+    return -1;
+}
+
 // The operator's Rate/Level envelope as it runs from a note at C4, laid out as the AHDSR's display is: the grid's
-// lines, the curve over a faint fill, the segment its knobs set lit behind, a dashed line where it holds at L3 while
-// the key is down, and while notes play a line across at the newest voice's level and a dot where it is on the curve.
-// Its handles are widgets.
+// lines, the curve over a faint fill, the segment under the mouse or held lit behind, a dashed line where it holds at
+// L3 while the key is down, and while notes play a line across at the newest voice's level and a dot where it is on
+// the curve. Its handles are widgets. Under it, the knobs' labels: R and L by their rows, the segments' numbers over
+// their columns (the one lit on the display lit too), and the rule before Output Level.
 void InspectorPanel::paintRateEnvelope(Canvas &c, int op) {
-    const Rect r = kOpEnvRect;
+    const Rect r = kOpRateDisplay;
     for (int i = 1; i < 4; ++i)
         c.line({r.x + 8.0f, r.y + r.h * i / 4.0f}, {r.right() - 8.0f, r.y + r.h * i / 4.0f}, kBorder.alpha(0.6f), 1.0f);
     const RateShape &s = rateShape(op);
     const Rect plot = kOpRatePlot;
-    const int k = rateSegment_;
-    const float from = k == 0 ? plot.x : k == 3 ? s.release.front().x : s.points[k - 1].x;
-    c.fillRect({from, r.y + 4.0f, s.points[k].x - from, r.h - 8.0f}, kAccent.alpha(0.07f), kRadiusMark);
+    const int k = rateFocus(op);
+    rateLit_ = k;
+    if (k >= 0) {
+        const float from = k == 0 ? plot.x : k == 3 ? s.release.front().x : s.points[k - 1].x;
+        c.fillRect({from, r.y + 4.0f, s.points[k].x - from, r.h - 8.0f}, kAccent.alpha(0.07f), kRadiusMark);
+    }
+    const Str rows[] = {Str::LabelRateRow, Str::LabelLevelRow};
+    for (int row = 0; row < 2; ++row)
+        c.text(opRateRowLabel(row), tr(rows[row]), kTextLabel, kDim);
+    for (int segment = 0; segment < 4; ++segment)
+        c.text(opRateColumnLabel(segment), std::to_string(segment + 1), kTextLabel, segment == k ? kText : kDim,
+               Align::Center, segment == k);
+    c.line({kOpRateRuleX, kOpRateRowY - 14.0f}, {kOpRateRuleX, kOpRateRowY + kOpRateRowStep + 14.0f}, kBorder, 1.0f);
     std::vector<Point> area = s.rise;
     area.insert(area.end(), s.release.begin(), s.release.end());
     area.push_back({s.release.back().x, plot.bottom()});
@@ -965,18 +1004,17 @@ void InspectorPanel::paintRateEnvelope(Canvas &c, int op) {
     }
 }
 
-// A breakpoint's readout while it is under the mouse or held: its segment's rate and level, and how long the segment
-// takes from a C4, at the display's top right as the AHDSR's readouts are.
-void InspectorPanel::paintRateReadout(Canvas &c, const Widget &w) {
-    const int op = w.a, k = w.b;
+// A segment's readout while its breakpoint or one of its knobs is under the mouse or held: its rate and level, and how
+// long it takes from a C4, at the display's top right as the AHDSR's readouts are.
+void InspectorPanel::paintRateReadout(Canvas &c, int op, int k) {
     char rate[32], level[32], time[32];
     formatParam(rateParam(op, k), value(rateParam(op, k)), rate, sizeof(rate));
-    formatParam(w.param, value(w.param), level, sizeof(level));
+    formatParam(rateLevelParam(op, k), value(rateLevelParam(op, k)), level, sizeof(level));
     const double seconds = rateShape(op).seconds[k];
     std::snprintf(time, sizeof(time), seconds < 1.0 ? "%.0f ms" : seconds < 10.0 ? "%.2f s" : "%.1f s",
                   seconds < 1.0 ? seconds * 1000.0 : seconds);
     const std::string text = trf(Str::CaptionRatePoint, {std::to_string(k + 1), rate, level, time});
-    const Rect r = kOpEnvRect;
+    const Rect r = kOpRateDisplay;
     const float right = r.right() - 8.0f, width = c.textWidth(text, kTextLabel);
     c.fillRect({right - width - 5.0f, r.y + 2.0f, width + 10.0f, 14.0f}, kDisplayColor.alpha(0.85f), kRadiusMark);
     c.text({r.x, r.y + 2.0f, right - r.x, 14.0f}, text, kTextLabel, kText, Align::Right);
@@ -1295,20 +1333,11 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         c.fillRect(ioThumb(controller().layout().selectedNode), lit ? kDim : kFaint, kRadiusMark);
         break;
     }
-    case Kind::RateSegment: { // as the scope's cycles
-        const bool selected = rateSegment_ == w.b;
-        host_.paintButtonFace(c, w, selected, hovered, kAccent, 0.22f, kRadiusControl);
-        c.text(w.rect, std::to_string(w.b + 1), kTextLabel, selected ? litInk(kText) : (hovered ? kText : kDim),
-               Align::Center, selected);
+    case Kind::RateArea: // lit under the mouse by paintRateEnvelope()
         break;
-    }
-    case Kind::RateArea: // lit faintly under the mouse, as the picked segment is (see paintRateEnvelope())
-        if (hovered && rateSegment_ != w.b)
-            c.fillRect({w.rect.x, w.rect.y + 4.0f, w.rect.w, w.rect.h - 8.0f}, kAccent.alpha(0.04f), kRadiusMark);
-        break;
-    case Kind::RatePoint: { // as an envelope's points are; the picked segment's filled
+    case Kind::RatePoint: { // as an envelope's points are; the lit segment's filled
         const Point center = w.rect.center();
-        const bool focused = hovered || active, picked = rateSegment_ == w.b;
+        const bool focused = hovered || active, picked = rateLit_ == w.b;
         const float radius = focused ? 5.5f : 4.0f;
         c.fillCircle(center, radius, focused || picked ? kAccent : kPanel);
         c.strokeCircle(center, radius, kAccent, 1.8f);
@@ -1337,15 +1366,20 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
 
 // The name tag of a hovered wave button, painted after every widget so the ones below don't cover it.
 void InspectorPanel::paintOverWidgets(Canvas &c) {
-    // A keyboard scaling handle's readout, over the other handles, while it is under the mouse or held.
+    // A keyboard scaling handle's readout, over the other handles, while it is under the mouse or held; a Rate/Level
+    // segment's while its breakpoint or one of its knobs is (not the display between its breakpoints).
     if (!covered()) {
         std::vector<Widget> own;
         widgets(own);
+        int rateOp = -1;
         for (const Widget &k : own)
             if (k.kind == Kind::KeyPoint && (host_.isHovered(k) || host_.isActive(k)))
                 paintKeyReadout(c, k);
-            else if (k.kind == Kind::RatePoint && (host_.isHovered(k) || host_.isActive(k)))
-                paintRateReadout(c, k);
+            else if (k.kind == Kind::RatePoint)
+                rateOp = k.a;
+        bool byArea = false;
+        if (const int k = rateOp >= 0 ? rateFocus(rateOp, &byArea) : -1; k >= 0 && !byArea)
+            paintRateReadout(c, rateOp, k);
     }
     const std::optional<Widget> &w = host_.hovered();
     if (!w || (w->kind != Kind::WaveButton && w->kind != Kind::WaveMore) || waveMenu_ >= 0 || !host_.isHovered(*w) ||
@@ -1415,8 +1449,6 @@ std::optional<CursorKind> InspectorPanel::cursor(const Widget &w) const {
         return w.b == 0 ? CursorKind::Horizontal : CursorKind::Vertical;
     if (w.kind == Kind::RatePoint) // its level up and down, its rate across
         return CursorKind::Move;
-    if (w.kind == Kind::RateArea)
-        return CursorKind::Hand;
     return std::nullopt;
 }
 
@@ -1511,13 +1543,8 @@ bool InspectorPanel::press(const Widget &w, Point p, Modifiers) {
         }
         break;
     }
-    case Kind::RateSegment:
-    case Kind::RateArea:
-        rateSegment_ = w.b;
-        break;
-    case Kind::RatePoint: // picks its segment; its level and rate in one gesture
-        rateSegment_ = w.b;
-        drag_ = {DragKind::RatePoint, w, static_cast<float>(value(rateParam(w.a, w.b))),
+    case Kind::RatePoint: // its level and rate in one gesture
+        drag_ ={DragKind::RatePoint, w, static_cast<float>(value(rateParam(w.a, w.b))),
                  static_cast<float>(value(w.param))};
         controller().beginEdit(rateParam(w.a, w.b));
         controller().beginEdit(w.param);

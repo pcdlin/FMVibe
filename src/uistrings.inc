@@ -831,7 +831,8 @@ STR(LabelSmooth, "Smooth")
 STR(LabelChaos, "Chaos")
 STR(LabelPhase, "Phase")
 STR(LabelSlew, "Slew")
-STR(LabelLevel, "Level") // a Rate/Level envelope's knobs, the segment picked by 1 | 2 | 3 | 4
+STR(LabelRateRow, "R") // a Rate/Level envelope's row of rates, left of their knobs
+STR(LabelLevelRow, "L") // and its row of levels
 STR(LabelOut, "Out")
 
 STR(LabelRateScale, "Rate Scaling") // its Rate Scaling

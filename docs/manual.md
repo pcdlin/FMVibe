@@ -305,7 +305,8 @@ A Rate/Level envelope emulates the DX7's multi-stage envelopes.
   Level 3 while the key is down.
 - When you let go of the key, it goes to Level 4 at Rate 4.
 - Drag a point up or down to set its level, and left or right to set its rate.
-- **1**, **2**, **3** and **4** pick the segment that the **Rate** and **Level** knobs beside them set.
+- Under the display, each segment has a column of two knobs, numbered 1 to 4: its rate in the top row (**R**) and
+  its level in the bottom row (**L**).
 - **Out** (Output Level) sets the operator's level on the DX7's scale (0 to 99). It also sets the envelope's timing:
   a quieter operator's attack is shorter. A velocity source assigned to it (as the DX7 import does) makes velocity
   move the level.

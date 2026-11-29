@@ -258,22 +258,36 @@ inline Rect inputsDepth(float y) { return {kOpWell.right() - 12.0f - 48.0f, y, 4
 // Envelope: the curve on the whole display; in the row under the well, at its left, ADSR over Curve over Rate/Level
 // (their icons, one pill), then the AHDSR's five knobs, or for a drawn envelope One-Shot | Sustain, its sync switch,
 // its Length and, at the right, the pencil that opens its full-size editor, with its Slew between them, or for a
-// Rate/Level envelope 1 | 2 | 3 | 4, which picks the segment, then that segment's rate and level (its Rate Scaling
-// is on the KEYS tab, as keyboard scaling).
+// Rate/Level envelope its four rates over its four levels, then its Output Level and Amp Mod (its Rate Scaling is on
+// the KEYS tab, as keyboard scaling).
 constexpr Rect kOpEnvRect = kOpDisplay;
 inline Rect opEnvModeButton(int mode) { // 0 ADSR, over 1 Curve, over 2 Rate/Level, in the same place for each
     return {kOpDisplay.x, kOpDisplay.y + kOpDisplay.h + 4.0f + mode * 18.0f, 26.0f, 18.0f};
 }
-inline Rect rateSegmentButton(int segment) { // one pill, right of the modes
-    return {kOpDisplay.x + 36.0f + static_cast<float>(segment) * 22.0f, kOpControlsY - 11.0f, 22.0f, 22.0f};
+// A Rate/Level envelope's display and well, shorter than the other tabs' for the two rows of knobs under them: its
+// rates (R) over its levels (L), a column a segment under its number, bare knobs (their values in the display's
+// readout), and past a rule its Output Level and Amp Mod between the rows, with their labels.
+constexpr float kOpRateShrink = 22.0f;
+constexpr Rect kOpRateDisplay{kOpDisplay.x, kOpDisplay.y, kOpDisplay.w, kOpDisplay.h - kOpRateShrink};
+constexpr Rect kOpRateWell{kOpWell.x, kOpWell.y, kOpWell.w, kOpWell.h - kOpRateShrink};
+constexpr float kOpRateRowY = kOpRateDisplay.y + kOpRateDisplay.h + 33.0f, kOpRateRowStep = 34.0f;
+inline Point opRateKnob(int segment, int row) { // row 0 the segment's rate, 1 its level
+    return {kOpDisplay.x + 58.0f + static_cast<float>(segment) * 35.0f,
+            kOpRateRowY + static_cast<float>(row) * kOpRateRowStep};
 }
-inline Point opRateKnob(int knob) { // 0 the segment's rate, 1 its level, then its output level and amp mod
-    // Spaced as their labels need: "Amp Mod" is wider than the rest, so its knob sits a little further out.
-    static constexpr float kOffsets[4] = {14.0f, 47.0f, 86.0f, 127.0f};
-    return {kOpDisplay.x + 36.0f + 4.0f * 22.0f + 4.0f + kOffsets[knob], kOpControlsY};
+inline Rect opRateColumnLabel(int segment) { // the segment's number over its column
+    return {opRateKnob(segment, 0).x - 10.0f, kOpRateDisplay.y + kOpRateDisplay.h + 2.0f, 20.0f, 14.0f};
 }
-// A Rate/Level envelope's plot in the display, as the AHDSR's (see rateShapeOf()).
-constexpr Rect kOpRatePlot{kOpDisplay.x + 10.0f, kOpDisplay.y + 14.0f, kOpDisplay.w - 20.0f, kOpDisplay.h - 24.0f};
+inline Rect opRateRowLabel(int row) { // R or L, left of its row, right of the modes
+    return {kOpDisplay.x + 28.0f, opRateKnob(0, row).y - 7.0f, 14.0f, 14.0f};
+}
+constexpr float kOpRateRuleX = kOpDisplay.x + 184.0f; // between the last segment's column and Output Level
+inline Point opRateLevelKnob(int knob) { // 0 Output Level, 1 Amp Mod, between the rows, their labels apart
+    return {kOpDisplay.x + (knob == 0 ? 205.0f : 249.0f), kOpRateRowY + 0.5f * kOpRateRowStep};
+}
+// A Rate/Level envelope's plot in its display, as the AHDSR's (see rateShapeOf()).
+constexpr Rect kOpRatePlot{kOpRateDisplay.x + 10.0f, kOpRateDisplay.y + 14.0f, kOpRateDisplay.w - 20.0f,
+                           kOpRateDisplay.h - 24.0f};
 inline Point opEnvKnob(int knob) { // the AHDSR's: Attack, Hold, Decay, Sustain, Release, right of ADSR | Curve
     constexpr float left = kOpDisplay.x + 32.0f, step = (kOpDisplay.x + kOpDisplay.w - left) / 5.0f;
     return {left + step * (static_cast<float>(knob) + 0.5f), kOpControlsY};

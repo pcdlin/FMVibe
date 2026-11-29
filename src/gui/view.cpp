@@ -5463,7 +5463,9 @@ void View::paintKnob(Canvas &c, const Widget &w) {
     std::string shown = shownValue(w.param, value(w.param));
     if (def.kind == ParamKind::Ratio)
         shown = "\xC3\x97" + shown;
-    if (w.compact) {
+    if (w.bare) {
+        // No label or value under it: its panel shows its value elsewhere.
+    } else if (w.compact) {
         const float textX = compactTextX(w);
         const float textWidth = w.rect.w - textX;
         const float labelY = w.shrunk ? 2.0f : 3.0f, valueY = w.shrunk ? 15.0f : 18.0f;

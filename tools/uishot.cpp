@@ -5773,10 +5773,11 @@ void testCurveLoop(const std::filesystem::path &dir, Renderer &renderer) {
 // value; its loop's bar on the tab's display dragged, one undo step; the newest voice's dot on it (read off the
 // rendered pixels); and the pencil opening its full-size editor, which a view tab closes.
 // An operator's Rate/Level envelope: the ENVELOPE tab's third mode button picking it in one undo step, the wheel over
-// the modes held at their ends, its display drawing it where the AHDSR's was (read off the rendered pixels), 1 | 2 | 3 |
-// 4 picking the segment whose Rate and Level the knobs set (R2's knob dragged, one undo step), a breakpoint dragged
-// setting its level up and down and its rate across in one undo step, and a click on a breakpoint picking its segment
-// for the knobs, changing nothing.
+// the modes held at their ends, its display drawing it where the AHDSR's was (read off the rendered pixels), its rates'
+// and levels' knobs in two rows, a column a segment (R2's lighting segment 2 under the mouse, read off the rendered
+// pixels, and dragged, one undo step; L4's turned), a breakpoint dragged setting its level up and down and its rate
+// across in one undo step, a click on a breakpoint changing nothing, and the display between two breakpoints lighting
+// their segment under the mouse, a click there changing nothing.
 void testOpEnvRates(const std::filesystem::path &dir, Renderer &renderer) {
     FakeController model;
     View view(model);
@@ -5834,12 +5835,24 @@ void testOpEnvRates(const std::filesystem::path &dir, Renderer &renderer) {
         view.poll();
         renderer.save(view, dir / "3h-env-rates.png");
     }
-    // Segment 2 picked: the first knob is R2, dragged down slower, one undo step.
-    click(view, detail::rateSegmentButton(1).center());
-    const Point knob = detail::opRateKnob(0);
+    // A segment lit behind on the display (read off the rendered pixels, low in the segment, under the curve and clear
+    // of the readout at the display's top right).
+    auto litAt = [&](int k) {
+        const float from = k == 0 ? detail::kOpRatePlot.x : shape.points[k - 1].x;
+        return renderer.pixel({std::round(0.5f * (from + shape.points[k].x)),
+                               detail::kOpRateDisplay.y + detail::kOpRateDisplay.h - 6.0f});
+    };
+    const uint32_t unlit2 = litAt(1), unlit3 = litAt(2);
+    // R2's knob, in the rates' row under segment 2's number: under the mouse it lights segment 2; dragged down slower,
+    // one undo step.
+    const Point knob = detail::opRateKnob(1, 0);
+    view.mouseMove(knob, {});
+    renderer.save(view, dir / "3h-env-rates-knob.png");
+    const bool knobLit = litAt(1) != unlit2 && litAt(2) == unlit3;
     drag(view, knob, {knob.x, knob.y + 30.0f});
     const double dragged = model.value(rateOf(1));
-    const bool knobbed = dragged < rates[1] && model.value(rateOf(0)) == rates[0] && model.openEdits == 0;
+    const bool knobbed = knobLit && dragged < rates[1] && model.value(rateOf(0)) == rates[0] &&
+                         model.value(levelOf(1)) == levels[1] && model.openEdits == 0;
     view.undo();
     const bool knobBack = model.value(rateOf(1)) == rates[1];
     // L2's breakpoint dragged down and right: L2 lower, R2 slower, together; one undo step takes both back.
@@ -5854,27 +5867,31 @@ void testOpEnvRates(const std::filesystem::path &dir, Renderer &renderer) {
     const bool pointed = l2Now < levels[1] && r2Now == rates[1] - 10.0 && model.openEdits == 0;
     view.undo();
     const bool pointBack = model.value(levelOf(1)) == levels[1] && model.value(rateOf(1)) == rates[1];
-    // A click on L4's breakpoint picks segment 4, changing nothing: the second knob is then L4.
+    // A click on L4's breakpoint changes nothing; L4's knob, in the levels' row under segment 4, turns it up.
     click(view, shape.points[3]);
     const bool still = model.value(levelOf(3)) == levels[3] && model.value(rateOf(3)) == rates[3];
-    const Point second = detail::opRateKnob(1);
+    const Point second = detail::opRateKnob(3, 1);
     drag(view, second, {second.x, second.y - 30.0f});
-    const bool l4 = model.value(levelOf(3)) > levels[3] && model.value(levelOf(1)) == levels[1];
-    // A click on the display between L2's and L3's breakpoints picks segment 3: the first knob is then Rate 3.
-    click(view, {0.5f * (shape.points[1].x + shape.points[2].x), detail::kOpRatePlot.center().y});
-    const bool between = model.value(rateOf(2)) == rates[2] && model.value(levelOf(2)) == levels[2];
-    drag(view, knob, {knob.x, knob.y + 30.0f});
-    const bool area = between && model.value(rateOf(2)) < rates[2] && model.value(rateOf(1)) == rates[1];
-    view.undo();
-    // Its Output Level and Amp Mod knobs, in the same row: turned, each one undo step.
+    const bool l4 = model.value(levelOf(3)) > levels[3] && model.value(levelOf(1)) == levels[1] &&
+                    model.value(rateOf(3)) == rates[3];
+    // The display between L2's and L3's breakpoints lights segment 3 under the mouse, and a click there changes nothing.
+    const Point middle{std::round(0.5f * (shape.points[1].x + shape.points[2].x)), detail::kOpRatePlot.center().y};
+    view.mouseMove(middle, {});
+    renderer.save(view, dir / "3h-env-rates-area.png");
+    const bool areaLit = litAt(2) != unlit3 && litAt(1) == unlit2;
+    const auto *undoBefore = model.nextUndo();
+    click(view, middle);
+    const bool area = areaLit && model.value(rateOf(2)) == rates[2] && model.value(levelOf(2)) == levels[2] &&
+                      model.nextUndo() == undoBefore;
+    // Its Output Level and Amp Mod knobs, past the rule between the rows: turned, each one undo step.
     const int outParam = paramIndex(0, OpParam::EnvOut), ampParam = paramIndex(0, OpParam::EnvAtten);
-    const Point outKnob = detail::opRateKnob(2);
+    const Point outKnob = detail::opRateLevelKnob(0);
     const double outBefore = model.value(outParam);
     drag(view, outKnob, {outKnob.x, outKnob.y + 30.0f});
     const bool outTurned = model.value(outParam) < outBefore;
     view.undo();
     const bool outBack = model.value(outParam) == outBefore;
-    const Point ampKnob = detail::opRateKnob(3);
+    const Point ampKnob = detail::opRateLevelKnob(1);
     drag(view, ampKnob, {ampKnob.x, ampKnob.y - 30.0f});
     const bool ampTurned = model.value(ampParam) > 0.0;
     view.undo();
@@ -5889,7 +5906,7 @@ void testOpEnvRates(const std::filesystem::path &dir, Renderer &renderer) {
         view.wheel(detail::opEnvModeButton(0).center(), 1.0f, {});
     const bool wheeled = model.value(mode) == static_cast<double>(OpEnvMode::Rates);
     std::printf("      Rate/Level: picked %d, drawn %d, dots %d, R2's knob to %.0f (back %d), L2's point to L %.0f R %.0f (back %d), "
-                "a click on L4's changing nothing %d and its knob turning %d, a click between L2 and L3 picking Rate 3 %d, "
+                "a click on L4's changing nothing %d and its knob turning %d, the display between L2 and L3 lit %d, "
                 "undone %d, Output Level turned %d (back %d), Amp Mod turned %d (back %d), wheeled %d\n",
                 picked, drawn, dots, dragged, knobBack, l2Now, r2Now, pointBack, still, l4, area, outTurned, outBack,
                 ampTurned, ampBack, modeBack, wheeled);
@@ -5908,8 +5925,8 @@ void testOpEnvRates(const std::filesystem::path &dir, Renderer &renderer) {
     check(shot && picked && drawn && dots && knobbed && knobBack && pointed && pointBack && still && l4 && area &&
               outTurned && outBack && ampTurned && ampBack && modeBack && wheeled && scaled,
           "an operator's ENVELOPE tab picks its Rate/Level envelope, drawn on one time scale, a dot on it where the newest "
-          "voice is, its segments picked for its knobs (and by a click between two breakpoints), its Output Level and "
-          "Amp Mod turned, and its breakpoints dragged on its display");
+          "voice is, its rates and levels on knobs a column a segment, lighting their segment (as the display between "
+          "two breakpoints does), its Output Level and Amp Mod turned, and its breakpoints dragged on its display");
 }
 
 void testOpEnvCurve(const std::filesystem::path &dir, Renderer &renderer) {

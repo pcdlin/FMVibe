@@ -147,8 +147,9 @@ private:
     Point keyPoint(int op, int handle) const;
     double keyDepthDragged(int op, int handle, double start, double moved) const;
     void paintKeyScale(Canvas &c, int op);
+    int rateFocus(int op, bool *byArea = nullptr) const;
     void paintRateEnvelope(Canvas &c, int op);
-    void paintRateReadout(Canvas &c, const Widget &w);
+    void paintRateReadout(Canvas &c, int op, int segment);
     // Its Rate/Level envelope as the display draws it (see rateShapeOf()), kept while its settings stay.
     const RateShape &rateShape(int op) const;
     void paintKeyReadout(Canvas &c, const Widget &w);
@@ -167,7 +168,7 @@ private:
     ScopeCache<std::vector<Assignment>> assignments_;
     mutable std::vector<double> rateKey_; // what rateShape_ was traced from
     mutable RateShape rateShape_;
-    int rateSegment_ = 0; // the segment of a Rate/Level envelope its knobs set (0-3)
+    int rateLit_ = -1; // the Rate/Level segment lit as the display was last painted (rateFocus()), or -1
 };
 
 } // namespace fmvibe::gui

@@ -2159,7 +2159,8 @@ what it started goes on.
       Slew in its title row where a Curve's has its clock list, sync, Rate and Slew (it has no Unipolar switch and no
       Phase), the loop's strip and ruler over the plot, Points | Steps, Snap and the grid under it, the point under
       the mouse in numbers, and the point menu's Set as Loop Start and Set as Loop End; Done or a view's tab closes
-      it. With Rate/Level, the display draws the envelope as a C4 plays it (`rateShapeOf()` in
+      it. With Rate/Level, the display, and the well with it, is 22 px shorter (`kOpRateDisplay`), for two rows of
+      knobs under it, and draws the envelope as a C4 plays it (`rateShapeOf()` in
       `src/gui/rateshape.h`, traced by the engine's own `RateEnvelope`), as the AHDSR's is drawn: its levels up the
       display on the DX7's scale (evenly in dB), its rise to L3 and its release to L4 on one time scale, each segment
       as wide as its time (on a log scale past a tenth of a second, so a long one doesn't crowd the others out, and at
@@ -2168,13 +2169,15 @@ what it started goes on.
       curve (`RateEnvelope::progress()` in the telemetry's `opEnvPhase`: its segment and how far along it is, by its
       level, or by its time where it waits, which `RateShape::dotAt()` finds on the curve). Its four breakpoints are handles:
       dragged up and down, a breakpoint sets its level, and across its segment's rate (a step every 2 px, right
-      slower), in one undo step, from where they were, so a click on one picks its segment and changes nothing; under
-      the mouse or held, its rate, level and time read at the display's top right. Right of the modes, **1 | 2 | 3 |
-      4** picks the segment (lit behind it on the display; a breakpoint pressed picks its own, and a click on the display between two
-      breakpoints the segment between them, lit faintly under the mouse), whose rate and
-      level the **Rate** and **Level** knobs after it set. Beside them, **Out** (Output Level) sets the operator's
-      level on the DX7's scale, which its envelope's timing follows, and **Amp Mod** how far an LFO turns it down at
-      its trough, in dB. Its Rate Scaling is on the KEYS tab.
+      slower), in one undo step, from where they were, so a click on one changes nothing. Right of the modes, the
+      rates and levels are knobs, a column a segment under its number (1 to 4), the rates' row (**R**) over the
+      levels' (**L**): bare knobs, with no label or value under them (`Widget::bare`), so the two rows fit. The segment
+      whose breakpoint or one of whose knobs is under the mouse or held is lit behind it on the display, its number
+      lit too and its breakpoint filled, and its rate, level and time read at the display's top right; the display
+      between two breakpoints lights the segment between them under the mouse (and its number), and a click there
+      changes nothing. Past a rule, between the rows, **Out** (Output Level) sets the operator's level on the DX7's
+      scale, which its envelope's timing follows, and **Amp Mod** how far an LFO turns it down at its trough, in dB.
+      Its Rate Scaling is on the KEYS tab.
     - **Unison**: a display of where the copies sit (left/right by spread, up/down by detune, each drawn as large
       and as strong as Blend leaves it; a Random mode as one note might spread them), with a row of buttons along
       its bottom, each an icon named in its tooltip: the four Unison Curves (five copies' pitches as ticks), then,
