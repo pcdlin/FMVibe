@@ -393,8 +393,9 @@ public:
 
     // The files `patterns` matches (apart by spaces), as `kinds` names them: presets, to begin with. The dialogs'
     // patterns heed case where the loaders don't, so each goes in upper case too (a FOO.SCL listed with foo.scl).
+    // With `multiple`, several files may be picked: `then` gets their paths a line each.
     void openFile(const std::string &title, const std::string &folder, Then then, const std::string &kinds = {},
-                  const std::string &lowerPatterns = "*.fmv") {
+                  const std::string &lowerPatterns = "*.fmv", bool multiple = false) {
         std::string patterns = lowerPatterns;
         for (size_t at = 0; at < lowerPatterns.size();) {
             const size_t end = std::min(lowerPatterns.find(' ', at), lowerPatterns.size());
@@ -407,15 +408,21 @@ public:
         }
         auto answer = pathThen(std::move(then));
         const std::string filter = (kinds.empty() ? std::string(tr(Str::DialogPresetFiles)) : kinds) + " | " + patterns;
-        if (which() == DialogTool::Zenity)
-            start({"zenity", "--file-selection", "--title=" + title, "--file-filter=" + filter,
-                   "--file-filter=All files | *", "--filename=" + startFolder(folder)},
-                  answer);
-        else if (which() == DialogTool::KDialog)
-            start({"kdialog", "--title", title, "--getopenfilename", startFolder(folder), patterns + "|" + filter},
-                  answer);
-        else
+        if (which() == DialogTool::Zenity) {
+            std::vector<std::string> args{"zenity", "--file-selection", "--title=" + title, "--file-filter=" + filter,
+                                          "--file-filter=All files | *", "--filename=" + startFolder(folder)};
+            if (multiple)
+                args.insert(args.end(), {"--multiple", "--separator=\n"});
+            start(args, answer);
+        } else if (which() == DialogTool::KDialog) {
+            std::vector<std::string> args{"kdialog", "--title", title, "--getopenfilename", startFolder(folder),
+                                          patterns + "|" + filter};
+            if (multiple)
+                args.insert(args.end(), {"--multiple", "--separate-output"});
+            start(args, answer);
+        } else {
             noTool();
+        }
     }
 
     void saveFile(const std::string &title, const std::string &folder, const std::string &name, Then then) {
@@ -982,20 +989,33 @@ void Editor::startPresetDialog(PresetDialog what) {
         if (path.empty() || !dialogs_)
             return;
         PresetStore &store = controller_.presetStore();
-        if (save) {
+        if (sysex) { // the files picked, a line each
+            std::vector<std::wstring> paths;
+            for (size_t at = 0; at < path.size();) {
+                const size_t end = std::min(path.find('\n', at), path.size());
+                const std::string line = trimmed(path.substr(at, end - at));
+                if (!line.empty())
+                    paths.push_back(widePath(line));
+                at = end + 1;
+            }
+            // Into a folder an earlier import made: the editor's confirm dialog asks first, and imports them.
+            if (!paths.empty() && !view_.askImportOverwrite(paths)) {
+                const std::string said = View::importDx7Said(store.importDx7(paths), paths.size());
+                if (!said.empty())
+                    dialogs_->message("FMVibe", said, true, false);
+            }
+        } else if (save) {
             if (!store.savePreset(widePath(path)))
                 dialogs_->message("FMVibe", tr(Str::DialogWriteFailed), true, false);
-        } else if (sysex && view_.askImportOverwrite(widePath(path))) {
-            // into a folder an earlier import made: the editor's confirm dialog asks first, and imports it
-        } else if (sysex ? !store.importDx7(widePath(path)) : !store.loadPreset(widePath(path))) {
-            dialogs_->message("FMVibe", tr(sysex ? Str::DialogNotDx7 : Str::DialogNotPreset), true, false);
+        } else if (!store.loadPreset(widePath(path))) {
+            dialogs_->message("FMVibe", tr(Str::DialogNotPreset), true, false);
         }
         invalidate();
     };
     if (save)
         dialogs_->saveFile(title, folder, name, then);
     else if (sysex)
-        dialogs_->openFile(title, folder, then, tr(Str::DialogDx7Files), "*.syx");
+        dialogs_->openFile(title, folder, then, tr(Str::DialogDx7Files), "*.syx", true);
     else
         dialogs_->openFile(title, folder, then);
 }

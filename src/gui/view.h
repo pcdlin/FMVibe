@@ -177,9 +177,13 @@ public:
     // target menu lists every target.
     std::vector<int> cascadeOffers() const { return modsPanel_.cascadeOffers(); }
 
-    // The sysex file picked in Import sysex's dialog: where its presets' folder exists already, asks in the confirm
-    // dialog before importing it over the folder's files, and says true; else false, for the editor to import it.
-    bool askImportOverwrite(const std::wstring &path);
+    // The sysex files picked in Import sysex's dialog: where a folder of their presets exists already, asks in the
+    // confirm dialog before importing them over the folders' files, and says true; else false, for the editor to import
+    // them.
+    bool askImportOverwrite(const std::vector<std::wstring> &paths);
+    // What an import of `picked` sysex files says, `imported` of them saved (see PresetStore::importDx7()): none saved,
+    // or some left out; empty where every one was.
+    static std::string importDx7Said(int imported, size_t picked);
 
 private:
     using Kind = WidgetKind;
@@ -187,7 +191,7 @@ private:
     // Save writes the patch over its preset's file (asking first), and is only on while a preset with a file has
     // changed; Save As picks a file in the dialog, and is off for Init until it changes.
     // ImportDx7 (the overflow menu's Import sysex, whose first voice replaces the patch as Load's file does), and
-    // ImportOverwrite (the sysex file picked, into the folder an earlier import of it made: see askImportOverwrite()),
+    // ImportOverwrite (the sysex files picked, into the folders earlier imports of them made: see askImportOverwrite()),
     // numbered past the panels' questions, which the confirm dialog tells apart from these (see confirm_).
     enum class PresetAction { Init, Load, Save, SaveAs, ImportDx7 = 11, ImportOverwrite = 12 };
     // Init, Load, Save, Save As or Import DX7 pressed, on the title bar or in the overflow menu: does nothing while it is greyed
@@ -896,8 +900,9 @@ private:
     // (FxPanel::kConfirmFxClear and on), the SEQ view's 7 and 10 (SeqPanel::kConfirmClear and kConfirmOverwrite), and
     // the View's Import DX7 11 and Import overwrite 12.
     int confirm_ = -1;
-    std::wstring importPath_;  // the sysex file ImportOverwrite asks about
-    std::string importFolder_; // and the folder it overwrites (such as "Syx/rom1a")
+    std::vector<std::wstring> importPaths_; // the sysex files ImportOverwrite asks about
+    std::string importFolder_;              // and the folder they overwrite (such as "Syx/rom1a"), where one
+    int importFolders_ = 0;                 // how many they overwrite
     bool seqTabPressedShown_ = false; // the SEQ view showed as a view tab was last pressed (see doubleClick())
     Panel *confirmFrom_ = nullptr; // the panel that asked (see askConfirm()), or none for the View's own questions
     static_assert(FxPanel::kConfirmFxClear > static_cast<int>(PresetAction::SaveAs) &&

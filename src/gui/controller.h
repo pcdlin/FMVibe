@@ -331,8 +331,9 @@ public:
     virtual bool savePreset(const std::wstring &path) = 0;
     // Asks the host window for a file dialog; the result comes back through loadPreset(), savePreset() or importDx7().
     virtual void choosePreset(PresetDialog dialog) = 0;
-    // Imports a DX7 sysex file: its voices saved as presets and the first loaded. False where none could be.
-    virtual bool importDx7(const std::wstring &) { return false; }
+    // Imports DX7 sysex files: each one's voices saved as presets, and the first voice saved loaded. How many of the
+    // files had their voices saved (0 where none could be).
+    virtual int importDx7(const std::vector<std::wstring> &) { return 0; }
     // The folder importDx7() would save a sysex file's presets into (such as "Syx/rom1a"), where it exists
     // already, so the import overwrites what it holds; else empty.
     virtual std::string existingDx7Folder(const std::wstring &) const { return {}; }

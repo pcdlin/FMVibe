@@ -260,22 +260,42 @@ void View::runPreset(PresetAction action) {
         else
             presetStore().choosePreset(PresetDialog::Save);
         break;
-    case PresetAction::ImportDx7: // a sysex file, whose first voice replaces the patch
+    case PresetAction::ImportDx7: // sysex files, whose first voice replaces the patch
         presetStore().choosePreset(PresetDialog::ImportDx7);
         break;
-    case PresetAction::ImportOverwrite: // the sysex file picked, over the folder an earlier import made
-        if (!presetStore().importDx7(importPath_))
-            flash(tr(Str::DialogNotDx7));
+    case PresetAction::ImportOverwrite: { // the sysex files picked, over the folders earlier imports made
+        const std::string said = importDx7Said(presetStore().importDx7(importPaths_), importPaths_.size());
+        if (!said.empty())
+            flash(said);
         break;
+    }
     }
 }
 
-bool View::askImportOverwrite(const std::wstring &path) {
-    std::string folder = presetStore().existingDx7Folder(path);
-    if (folder.empty())
+std::string View::importDx7Said(int imported, size_t picked) {
+    if (imported <= 0)
+        return tr(picked > 1 ? Str::DialogNotDx7Files : Str::DialogNotDx7);
+    if (static_cast<size_t>(imported) < picked)
+        return trf(Str::DialogDx7Skipped,
+                   {std::to_string(picked - static_cast<size_t>(imported)), std::to_string(picked)});
+    return {};
+}
+
+bool View::askImportOverwrite(const std::vector<std::wstring> &paths) {
+    std::string folder;
+    int folders = 0;
+    for (const std::wstring &path : paths) {
+        std::string existing = presetStore().existingDx7Folder(path);
+        if (existing.empty())
+            continue;
+        if (folders++ == 0)
+            folder = std::move(existing);
+    }
+    if (folders == 0)
         return false;
-    importPath_ = path;
+    importPaths_ = paths;
     importFolder_ = std::move(folder);
+    importFolders_ = folders;
     confirm_ = static_cast<int>(PresetAction::ImportOverwrite);
     confirmFrom_ = nullptr;
     hover_.reset();
@@ -294,7 +314,7 @@ std::string View::confirmWhat() const {
     if (confirm_ == static_cast<int>(PresetAction::Save))
         return tr(Str::ConfirmOverwrite);
     if (confirm_ == static_cast<int>(PresetAction::ImportOverwrite))
-        return tr(Str::ConfirmImportExists);
+        return tr(importFolders_ > 1 ? Str::ConfirmImportFoldersExist : Str::ConfirmImportExists);
     return std::string();
 }
 
@@ -688,7 +708,8 @@ void View::paintConfirm(Canvas &c) {
     c.text({panel.x + 24.0f, panel.y + 18.0f, panel.w - 48.0f, 22.0f},
            words       ? words->title
            : overwrite ? trf(Str::ConfirmOverwriteTitle, {presetStore().presetName()})
-           : import    ? trf(Str::ConfirmOverwriteTitle, {importFolder_})
+           : import    ? (importFolders_ > 1 ? trf(Str::ConfirmImportFoldersTitle, {std::to_string(importFolders_)})
+                                             : trf(Str::ConfirmOverwriteTitle, {importFolder_}))
                        : std::string(tr(Str::ConfirmTitle)),
            kTextHeading, kText, Align::Left, true);
     float y = panel.y + 48.0f;
@@ -697,8 +718,9 @@ void View::paintConfirm(Canvas &c) {
         y += kConfirmLine;
     }
     if (import) // the patch was asked about before the file was picked
-        c.text({panel.x + 24.0f, y, panel.w - 48.0f, 16.0f}, tr(Str::ConfirmImportOverwrite), kTextLabel, kDim,
-               Align::Left);
+        c.text({panel.x + 24.0f, y, panel.w - 48.0f, 16.0f},
+               tr(importFolders_ > 1 ? Str::ConfirmImportFoldersOverwrite : Str::ConfirmImportOverwrite), kTextLabel,
+               kDim, Align::Left);
     else if (!overwrite && !clear) // nothing is thrown away by overwriting but the file, nor by clearing (undo has it)
         c.text({panel.x + 24.0f, y, panel.w - 48.0f, 16.0f}, tr(Str::ConfirmSaveFirst), kTextLabel, kDim, Align::Left);
     for (const Widget &w : confirmWidgets())

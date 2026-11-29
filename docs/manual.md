@@ -1590,13 +1590,15 @@ does not contain the instance settings (oversampling, MPE and the MTS-ESP settin
 
 FMVibe can play voices made for the Yamaha DX7.
 
-1. Choose **Import sysex...** in the **...** menu and pick a DX7 sysex file (`.syx`): a bank of 32 voices or
-   a single voice.
-2. FMVibe saves each voice as a preset in the **Syx** folder of your preset folder, in a folder named after the
+1. Choose **Import sysex...** in the **...** menu and pick one or more DX7 sysex files (`.syx`), each a bank of 32
+   voices or a single voice. Hold Ctrl or Shift to pick several.
+2. FMVibe saves each voice as a preset in the **Syx** folder of your preset folder, in a folder named after its
    file. The presets are numbered and named after their voices, such as "07 E.PIANO 1".
-3. The first voice loads. Use the preset bar's arrows to step through the others, or find them in the browser.
+3. The first voice of the first file, in name order, loads. Use the preset bar's arrows to step through the others,
+   or find them in the browser.
 
-If the folder for the file already exists, FMVibe asks before overwriting the files in it.
+If a folder for one of the files already exists, FMVibe asks once before overwriting the files in those folders.
+Files that hold no DX7 voices are skipped, and FMVibe says how many were skipped.
 
 An imported voice uses the DX7's algorithm, with operators A to F as its operators 1 to 6. Each operator plays its
 DX7 envelope as a Rate/Level envelope, with its **Output Level** and **Amp Mod** knobs, so velocity, keyboard scaling

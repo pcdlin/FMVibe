@@ -110,9 +110,17 @@ public:
     PresetStore &presetStore() override { return *this; }
     void resetPreset() override { ++resets; }
     bool loadPreset(const std::wstring &) override { return false; }
-    // Import sysex: every file's folder exists already, from an earlier import.
-    bool importDx7(const std::wstring &) override { return ++sysexImports > 0; }
-    std::string existingDx7Folder(const std::wstring &) const override { return "Syx/rom1a"; }
+    // Import sysex: every file's folder exists already, from an earlier import, but for one named new.syx.
+    int importDx7(const std::vector<std::wstring> &paths) override {
+        sysexImports += static_cast<int>(paths.size());
+        return static_cast<int>(paths.size());
+    }
+    std::string existingDx7Folder(const std::wstring &path) const override {
+        std::string bank; // the tests' names are ASCII
+        for (wchar_t c : path.substr(0, path.find(L'.')))
+            bank += static_cast<char>(c);
+        return path == L"new.syx" ? std::string() : "Syx/" + bank;
+    }
     int sysexImports = 0; // files imported (imports counts the dialogs asked for)
     // As the plugin does: a preset saved is the patch's preset, unchanged. Unless writing is to fail.
     bool savePreset(const std::wstring &path) override {
@@ -1940,11 +1948,27 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     click(view, {confirmPanel.right() - 64.0f, confirmPanel.bottom() - 38.0f});
     // A sysex file into the folder an earlier import made: asked first in the confirm dialog, Overwrite imports it.
     {
-        const bool asked = view.askImportOverwrite(L"rom1a.syx") && view.confirmShown() && model.sysexImports == 0;
+        const bool asked = view.askImportOverwrite({L"rom1a.syx"}) && view.confirmShown() && model.sysexImports == 0;
         check(asked && renderer.save(view, dir / "22-import-overwrite.png"),
               "importing into an existing folder asks first");
         click(view, {confirmPanel.right() - 64.0f, confirmPanel.bottom() - 38.0f});
         check(!view.confirmShown() && model.sysexImports == 1, "Overwrite imports the file");
+        // Several files: asked once, naming the folder where one of them exists and counting them where more do;
+        // Overwrite imports every file picked, those whose folders are new too. None existing, nothing is asked.
+        const bool none = !view.askImportOverwrite({L"new.syx"}) && !view.confirmShown();
+        const bool one = view.askImportOverwrite({L"new.syx", L"rom1b.syx"}) && view.confirmShown();
+        renderer.save(view, dir / "22-import-overwrite-one.png");
+        click(view, {confirmPanel.right() - 64.0f, confirmPanel.bottom() - 38.0f});
+        const bool many = view.askImportOverwrite({L"rom1a.syx", L"new.syx", L"rom1b.syx"}) && view.confirmShown() &&
+                          model.sysexImports == 3;
+        check(none && one && many && renderer.save(view, dir / "22-import-overwrite-folders.png"),
+              "importing several files asks once where any of their folders exists");
+        click(view, {confirmPanel.right() - 64.0f, confirmPanel.bottom() - 38.0f});
+        check(!view.confirmShown() && model.sysexImports == 6, "Overwrite imports every file picked");
+        check(View::importDx7Said(2, 2).empty() && View::importDx7Said(0, 1) == tr(Str::DialogNotDx7) &&
+                  View::importDx7Said(0, 3) == tr(Str::DialogNotDx7Files) &&
+                  View::importDx7Said(2, 3) == trf(Str::DialogDx7Skipped, {"1", "3"}),
+              "an import of several files says which of them held no voices");
     }
     click(view, nextPreset);
     const bool stepped = model.presetIndex() == 1;

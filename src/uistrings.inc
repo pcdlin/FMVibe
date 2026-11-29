@@ -1062,6 +1062,9 @@ STR(ConfirmOverwriteTitle, "Overwrite \"{1}\"?")
 STR(ConfirmOverwrite, "Replaces the preset file with the current patch.")
 STR(ConfirmImportExists, "The folder already exists.") // Import sysex into the folder an earlier import made, titled ConfirmOverwriteTitle with the folder
 STR(ConfirmImportOverwrite, "Importing will overwrite all files in it.")
+STR(ConfirmImportFoldersTitle, "Overwrite {1} folders?") // Import sysex of several files, into the folders earlier imports made: how many
+STR(ConfirmImportFoldersExist, "The folders already exist.")
+STR(ConfirmImportFoldersOverwrite, "Importing will overwrite all files in them.")
 STR(ConfirmFxClearTitle, "Really remove all FX?")
 STR(ConfirmFxClear, "All effects are removed.")
 STR(ConfirmSeqClearTitle, "Clear pattern {1}?")
@@ -1489,6 +1492,8 @@ STR(DialogAllFiles, "All files (*.*)")
 STR(DialogWriteFailed, "Could not save the preset.")
 STR(DialogNotPreset, "Not an FMVibe preset.")
 STR(DialogNotDx7, "No voices in this file, or they could not be saved into the preset folder.")
+STR(DialogNotDx7Files, "No voices in these files, or they could not be saved into the preset folder.")
+STR(DialogDx7Skipped, "{1} of {2} files held no voices, or they could not be saved.") // the files left out of an import of several, and how many were picked
 STR(DialogLoadTuning, "Load tuning")
 STR(DialogLoadMapping, "Load keyboard mapping")
 STR(DialogTuningFiles, "Tuning files (*.scl, *.ascl, *.tun)")

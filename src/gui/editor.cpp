@@ -1003,10 +1003,12 @@ namespace {
 // folder gives way to the folder the host's last file dialog was left in, whatever plugin opened it.) It lists the files
 // `pattern` matches (`*.fmv`, or several apart by semicolons), as `kinds` names them, or all. The path picked, empty if the
 // user cancels; nullopt where the dialog can't run on this thread (COM set up for another apartment, say), for the older
-// one instead.
-std::optional<std::wstring> shellFileDialog(HWND owner, bool save, const std::wstring &folder, const std::wstring &name,
-                                            const std::wstring &title, const std::wstring &kinds,
-                                            const std::wstring &pattern, const std::wstring &all) {
+// one instead. With `multiple`, an open dialog takes several files, every one picked coming back.
+std::optional<std::vector<std::wstring>> shellFileDialog(HWND owner, bool save, const std::wstring &folder,
+                                                         const std::wstring &name, const std::wstring &title,
+                                                         const std::wstring &kinds, const std::wstring &pattern,
+                                                         const std::wstring &all, bool multiple = false) {
+    multiple = multiple && !save;
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     if (FAILED(com))
         return std::nullopt;
@@ -1025,7 +1027,7 @@ std::optional<std::wstring> shellFileDialog(HWND owner, bool save, const std::ws
     FILEOPENDIALOGOPTIONS options = 0;
     dialog->GetOptions(&options);
     options |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR |
-               (save ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST);
+               (save ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST) | (multiple ? FOS_ALLOWMULTISELECT : 0);
     dialog->SetOptions(options);
     if (!folder.empty()) {
         IShellItem *start = nullptr;
@@ -1036,20 +1038,41 @@ std::optional<std::wstring> shellFileDialog(HWND owner, bool save, const std::ws
     }
     if (!name.empty())
         dialog->SetFileName(name.c_str());
-    std::wstring path;
-    if (SUCCEEDED(dialog->Show(owner))) {
-        IShellItem *result = nullptr;
-        if (SUCCEEDED(dialog->GetResult(&result))) {
-            PWSTR picked = nullptr;
-            if (SUCCEEDED(result->GetDisplayName(SIGDN_FILESYSPATH, &picked))) {
-                path = picked;
-                CoTaskMemFree(picked);
-            }
-            result->Release();
+    std::vector<std::wstring> paths;
+    auto take = [&](IShellItem *item) {
+        PWSTR picked = nullptr;
+        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &picked))) {
+            paths.emplace_back(picked);
+            CoTaskMemFree(picked);
         }
+    };
+    if (SUCCEEDED(dialog->Show(owner))) {
+        IFileOpenDialog *open = nullptr;
+        IShellItemArray *results = nullptr;
+        if (multiple && SUCCEEDED(dialog->QueryInterface(IID_PPV_ARGS(&open))) &&
+            SUCCEEDED(open->GetResults(&results))) {
+            DWORD count = 0;
+            results->GetCount(&count);
+            for (DWORD n = 0; n < count; ++n) {
+                IShellItem *item = nullptr;
+                if (SUCCEEDED(results->GetItemAt(n, &item))) {
+                    take(item);
+                    item->Release();
+                }
+            }
+            results->Release();
+        } else {
+            IShellItem *result = nullptr;
+            if (SUCCEEDED(dialog->GetResult(&result))) {
+                take(result);
+                result->Release();
+            }
+        }
+        if (open)
+            open->Release();
     }
     dialog->Release();
-    return path;
+    return paths;
 }
 
 } // namespace
@@ -1067,44 +1090,59 @@ void Editor::browsePreset(PresetDialog what) {
     // A preset's file, or a DX7 sysex file to import (see PluginCore::importDx7()); then any file.
     const std::wstring kinds = widen(tr(sysex ? Str::DialogDx7Files : Str::DialogPresetFiles));
     const std::wstring all = widen(tr(Str::DialogAllFiles));
-    std::optional<std::wstring> picked =
-        shellFileDialog(hwnd_, save, folder, name, title, kinds, sysex ? L"*.syx" : L"*.fmv", all);
+    // Sysex files are imported several at a time.
+    std::optional<std::vector<std::wstring>> picked =
+        shellFileDialog(hwnd_, save, folder, name, title, kinds, sysex ? L"*.syx" : L"*.fmv", all, sysex);
     if (!guard.alive())
         return;
     if (!picked) { // the older dialog, which starts there unless the host's last dialog was left elsewhere
         // Filter pairs are NUL-separated, and the list ends with a double NUL (the last one the string's own).
         const std::wstring filter =
             kinds + L'\0' + (sysex ? L"*.syx" : L"*.fmv") + L'\0' + all + L'\0' + L"*.*" + L'\0';
-        wchar_t path[MAX_PATH] = L"";
-        wcsncpy_s(path, name.c_str(), _TRUNCATE);
+        // Room for many files' names: several come back as their folder and then each name, NUL after each and a
+        // second NUL at the end; one as its path.
+        std::vector<wchar_t> path(sysex ? 32768 : MAX_PATH, L'\0');
+        wcsncpy_s(path.data(), path.size(), name.c_str(), _TRUNCATE);
         OPENFILENAMEW dialog{};
         dialog.lStructSize = sizeof(dialog);
         dialog.hwndOwner = hwnd_;
         dialog.lpstrFilter = filter.c_str();
-        dialog.lpstrFile = path;
-        dialog.nMaxFile = MAX_PATH;
+        dialog.lpstrFile = path.data();
+        dialog.nMaxFile = static_cast<DWORD>(path.size());
         dialog.lpstrInitialDir = folder.empty() ? nullptr : folder.c_str();
         dialog.lpstrDefExt = sysex ? L"syx" : L"fmv";
         dialog.lpstrTitle = title.c_str();
-        dialog.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+        dialog.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST) |
+                       (sysex ? OFN_ALLOWMULTISELECT | OFN_EXPLORER : 0);
         const bool ok = save ? GetSaveFileNameW(&dialog) : GetOpenFileNameW(&dialog);
         if (!guard.alive())
             return;
-        picked = ok ? std::wstring(path) : std::wstring();
+        picked.emplace();
+        if (ok) {
+            const std::wstring first(path.data());
+            std::vector<std::wstring> names;
+            for (const wchar_t *at = path.data() + first.size() + 1; sysex && *at; at += wcslen(at) + 1)
+                names.emplace_back(at);
+            if (names.empty())
+                picked->push_back(first);
+            for (const std::wstring &file : names)
+                picked->push_back(first + (first.ends_with(L'\\') ? L"" : L"\\") + file); // a drive's root ends in one
+        }
     }
-    if (picked->empty())
+    if (picked->empty() || picked->front().empty())
         return;
-    // Into a folder an earlier import made: the editor's confirm dialog asks first, and imports it.
-    if (sysex && view_.askImportOverwrite(*picked)) {
-        invalidate();
-        return;
-    }
-    if (save) {
-        if (!store.savePreset(*picked))
+    if (sysex) {
+        // Into a folder an earlier import made: the editor's confirm dialog asks first, and imports them.
+        if (!view_.askImportOverwrite(*picked)) {
+            const std::string said = View::importDx7Said(store.importDx7(*picked), picked->size());
+            if (!said.empty() && guard.alive())
+                MessageBoxW(hwnd_, widen(said).c_str(), L"FMVibe", MB_ICONWARNING);
+        }
+    } else if (save) {
+        if (!store.savePreset(picked->front()))
             MessageBoxW(hwnd_, widen(tr(Str::DialogWriteFailed)).c_str(), L"FMVibe", MB_ICONWARNING);
-    } else if (sysex ? !store.importDx7(*picked) : !store.loadPreset(*picked)) {
-        MessageBoxW(hwnd_, widen(tr(sysex ? Str::DialogNotDx7 : Str::DialogNotPreset)).c_str(), L"FMVibe",
-                    MB_ICONWARNING);
+    } else if (!store.loadPreset(picked->front())) {
+        MessageBoxW(hwnd_, widen(tr(Str::DialogNotPreset)).c_str(), L"FMVibe", MB_ICONWARNING);
     }
     if (guard.alive())
         invalidate();
@@ -1117,7 +1155,9 @@ void Editor::browseTuning(bool mapping) {
     const std::wstring kinds = widen(tr(mapping ? Str::DialogMappingFiles : Str::DialogTuningFiles));
     const std::wstring pattern = mapping ? L"*.kbm" : L"*.scl;*.ascl;*.tun";
     const std::wstring all = widen(tr(Str::DialogAllFiles));
-    std::optional<std::wstring> picked = shellFileDialog(hwnd_, false, {}, {}, title, kinds, pattern, all);
+    std::optional<std::wstring> picked;
+    if (std::optional<std::vector<std::wstring>> shell = shellFileDialog(hwnd_, false, {}, {}, title, kinds, pattern, all))
+        picked = shell->empty() ? std::wstring() : shell->front();
     if (!guard.alive())
         return;
     if (!picked) { // the older dialog

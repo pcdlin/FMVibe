@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -779,11 +780,13 @@ std::string PluginCore::existingDx7Folder(const std::wstring &path) const {
     return !file.empty() && std::filesystem::is_directory(pathOf(file).parent_path(), error) ? folder : std::string();
 }
 
-bool PluginCore::importDx7(const std::wstring &path) {
+// The presets of the voices in the sysex file at `path`, saved into its folder (see dx7Folder()): the first one's file,
+// or empty where none was saved.
+std::wstring PluginCore::saveDx7Presets(const std::wstring &path) {
     namespace fs = std::filesystem;
     FILE *file = openPath(path, "rb");
     if (!file)
-        return false;
+        return {};
     std::vector<unsigned char> bytes;
     unsigned char chunk[4096];
     for (size_t got; (got = std::fread(chunk, 1, sizeof(chunk), file)) > 0 && bytes.size() < (16u << 20);)
@@ -812,10 +815,36 @@ bool PluginCore::importDx7(const std::wstring &path) {
         if (first.empty())
             first = target;
     }
+    return first;
+}
+
+int PluginCore::importDx7(const std::vector<std::wstring> &paths) {
+    // In their names' order, as a file manager lists them, whatever order the dialog hands them in.
+    auto key = [](const std::wstring &path) {
+        std::wstring name = wideOf(pathOf(path).filename());
+        for (wchar_t &c : name)
+            c = static_cast<wchar_t>(std::towlower(static_cast<wint_t>(c)));
+        return name;
+    };
+    std::vector<std::pair<std::wstring, std::wstring>> sorted; // each file's name in lower case, and its path
+    for (const std::wstring &path : paths)
+        sorted.emplace_back(key(path), path);
+    std::stable_sort(sorted.begin(), sorted.end(),
+                     [](const auto &a, const auto &b) { return a.first < b.first; });
+    int imported = 0;
+    std::wstring first;
+    for (const auto &[name, path] : sorted) {
+        const std::wstring saved = saveDx7Presets(path);
+        if (saved.empty())
+            continue;
+        ++imported;
+        if (first.empty())
+            first = saved;
+    }
     if (first.empty())
-        return false;
+        return 0;
     rescanPresets(); // so the library lists them
-    return loadPreset(first);
+    return loadPreset(first) ? imported : 0;
 }
 
 bool PluginCore::loadPresetFrom(const clap_istream_t *stream, const std::wstring &path) {
