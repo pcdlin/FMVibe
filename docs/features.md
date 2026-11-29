@@ -1863,7 +1863,8 @@ what it started goes on.
       every target by category: Global (but the mod wheel, which is played rather than set); Operators, each with
       its params in two columns, under PITCH, LEVEL, PHASE (with Warp Amount) and UNISON, and beside them ENVELOPE
       (the fields its envelope mode plays: the AHDSR's times, sustain and curves, the drawn envelope's Envelope Length
-      and Envelope Slew, or the Rate/Level envelope's Rate 1 to 4, Level 1 to 4 and Rate Scaling), NOISE and KEYS;
+      and Envelope Slew, or the Rate/Level envelope's Rate 1 to 4, Level 1 to 4, Rate Scaling, Output Level and Amp
+      Mod), NOISE and KEYS;
       the Matrix, by the node a route comes from (into each other node it can feed, out, and its feedback last);
       Filters, each with Cutoff, Resonance, Key Track, Drive and Mix, and Vowel while it is a Formant or Morph while it
       is a Morph; Shapers; Effects,

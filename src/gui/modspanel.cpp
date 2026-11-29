@@ -385,7 +385,7 @@ ModsPanel::MenuNode ModsPanel::cascadeCategories() const {
              {OpParam::Attack, OpParam::Hold, OpParam::Decay, OpParam::Sustain, OpParam::Release, OpParam::AttackCurve,
               OpParam::DecayCurve, OpParam::ReleaseCurve, OpParam::EnvLength, OpParam::EnvSlew, OpParam::EnvRate1,
               OpParam::EnvRate2, OpParam::EnvRate3, OpParam::EnvRate4, OpParam::EnvLevel1, OpParam::EnvLevel2,
-              OpParam::EnvLevel3, OpParam::EnvLevel4, OpParam::EnvRateScale}},
+              OpParam::EnvLevel3, OpParam::EnvLevel4, OpParam::EnvRateScale, OpParam::EnvOut, OpParam::EnvAtten}},
             {Str::CascadeNoise, {OpParam::NoiseSlope}},
             {Str::CascadeKeys, {OpParam::KeyBreak, OpParam::KeyLeftDepth, OpParam::KeyRightDepth}}};
         for (const auto &[title, fields] : sections) {

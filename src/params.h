@@ -3372,9 +3372,9 @@ void forEachMacroMod(const Get &get, const MacroKnobs &knobs, const Add &add) {
 // Whether param `index` does anything with the current settings: an effect
 // slot's fields only count while the slot holds their type, and a source's
 // likewise; an operator's envelope fields only while its envelope mode plays them
-// (the AHDSR's, the drawn envelope's or the Rate/Level envelope's), and a voice
-// filter's Vowel and Morph while it is of their type. The MODS view's target
-// menu leaves the others out. `get(index)` returns a param value.
+// (the AHDSR's, the drawn envelope's or the Rate/Level envelope's, its Output
+// Level and Amp Mod with it), and a voice filter's Vowel and Morph while it is of
+// their type. The MODS view's target menu leaves the others out. `get(index)` returns a param value.
 template <class Get>
 bool fieldInUse(const Get &get, int index) {
     if (index >= kOpBase && index < kMatrixBase) {
@@ -3400,7 +3400,9 @@ bool fieldInUse(const Get &get, int index) {
         case OpParam::EnvLevel2:
         case OpParam::EnvLevel3:
         case OpParam::EnvLevel4:
-        case OpParam::EnvRateScale: return mode == OpEnvMode::Rates;
+        case OpParam::EnvRateScale:
+        case OpParam::EnvOut:
+        case OpParam::EnvAtten: return mode == OpEnvMode::Rates;
         default: return true;
         }
     }
