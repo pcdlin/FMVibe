@@ -664,6 +664,8 @@ public:
     // Whether the patch is a preset file (not Init), and whether it changed since (see UndoHistory::patchEdited()).
     bool presetHasFile() const { return !history_.presetFile().empty(); }
     bool patchEdited() const { return history_.patchEdited(); }
+    // That file, for telling whether the patch became another preset (see UndoHistory::presetFile()).
+    const std::wstring &patchFile() const { return history_.presetFile(); }
     // Whether the current preset is a factory preset, built in (its info can't be changed, nor its file shown).
     bool presetFactory() { return presetHasFile() && !presetStore().presetWritable(); }
     // Writes the patch over its preset's file, as Save does.

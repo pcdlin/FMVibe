@@ -14500,6 +14500,41 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
               "the browser's list keeps its scrollbar's thumb in sight with thousands of presets, and its Close is in "
               "the accent (read off the rendered pixels)");
     }
+    {
+        // What the browser open on a folder of 16,000 presets (a few favorites, categories and authors among them)
+        // costs: a whole paint, a part beside it (where a source card's display repaints as its LFO moves), a mouse
+        // move over its rows and a poll, in ms (printed).
+        FakeController big;
+        big.library.clear();
+        const char *kinds[] = {"Bass", "Lead", "Pad", "Keys", ""};
+        for (int i = 0; i < 16000; ++i)
+            big.library.push_back(
+                {"Preset " + std::to_string(i), "Big", false, PresetInfo{"Alex", kinds[i % 5], "A line about it."}});
+        big.folders = {"Big"};
+        for (int i = 0; i < 16000; i += 97)
+            big.favorites.push_back(i);
+        big.browserPlace = "folder:Big";
+        View bigView(big);
+        click(bigView, detail::kPresetName.center());
+        renderer.save(bigView, dir / "23f-browser-big.png");
+        auto ms = [](auto &&work, int times) {
+            const auto start = std::chrono::steady_clock::now();
+            for (int i = 0; i < times; ++i)
+                work(i);
+            return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / times;
+        };
+        const double whole = ms([&](int) { renderer.repaint(bigView, bigView.wholeArea()); }, 10);
+        const double part = ms([&](int) { renderer.repaint(bigView, {30.0f, 600.0f, 170.0f, 120.0f}); }, 10);
+        const double move = ms([&](int i) { bigView.mouseMove({620.0f, 150.0f + (i % 10) * 28.0f}, {}); }, 20);
+        const double polled = ms([&](int) { bigView.poll(); }, 20);
+        const bool listedAll = bigView.browserListed().size() == 16000;
+        click(bigView, load); // Close, for what the part costs without it
+        const double closedPart = ms([&](int) { renderer.repaint(bigView, {30.0f, 600.0f, 170.0f, 120.0f}); }, 10);
+        std::printf("      the browser on 16000 presets: a whole paint %.2f ms, a part beside it %.2f ms (%.2f ms with "
+                    "it closed), a mouse move %.2f ms, a poll %.2f ms\n",
+                    whole, part, closedPart, move, polled);
+        check(listedAll && !bigView.browserShown(), "the browser lists a folder of 16000 presets");
+    }
 
     // The folder's parts lead back up; the file's button shows the preset's file in Explorer, and none for a factory
     // preset.

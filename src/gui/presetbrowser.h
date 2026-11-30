@@ -186,7 +186,48 @@ private:
     // A preset's pill: its category's in capitals, on its color; nothing for none. Its width.
     float paintCategoryPill(Canvas &c, Point at, float height, const std::string &category, float textSize);
 
+    // What the browser works out from the whole library, kept from one paint, hit test and poll to the next while
+    // nothing it comes from changes: a library of thousands of presets would otherwise be gone through many times a
+    // frame. Each part is worked out when first asked for. What it comes from is the library itself (the store's entries
+    // and libraryEdits_, which every edit through the store bumps), the preset loaded, and for the rows what the browser
+    // shows (its place, the search, the filters) and for the tree the folders opened in it.
+    struct Memo {
+        unsigned edits = ~0u;
+        const PresetEntry *entries = nullptr;
+        size_t count = 0;
+        std::wstring presetFile;
+        std::optional<std::vector<CategoryRow>> categories;
+        std::optional<std::vector<std::string>> folders;
+        std::optional<std::vector<char>> favorites; // by preset
+        std::optional<int> favoriteCount;
+        std::optional<std::vector<int>> recent;
+        std::optional<int> loaded;
+        std::set<std::string> treeOpen;
+        std::optional<std::vector<TreeRow>> tree;
+        std::optional<bool> treeSubfolders;
+        std::optional<std::vector<int>> treeCounts; // by tree row
+        BrowserScope scope = BrowserScope::Factory;
+        std::string folder, search;
+        bool subfolders = true;
+        std::set<std::string> filters;
+        std::optional<std::vector<int>> rows, rowsAll, categoryCounts;
+    };
+    Memo &memo() const; // the memo, what has changed since taken out of it
+    // The store, for an edit through it, after which the library may differ: what the memo kept of it goes.
+    PresetStore &editStore() {
+        ++libraryEdits_;
+        return presetStore();
+    }
+    bool favorite(int preset) const;
+    int favoriteCount() const;
+    std::vector<int> recentPresets() const;
+    int loadedPreset() const;
+    std::vector<std::string> presetFolders() const;
+    std::vector<int> browserTreeCounts() const; // how many presets each of browserTree()'s rows holds
+
     PanelHost &host_;
+    mutable Memo memo_;
+    unsigned libraryEdits_ = 0;
     std::optional<std::string> menuFolder_;  // the browser's folder the open context menu was opened on
     Rect menuFolderRow_;                     // and where its row is
     std::string confirmFolder_;              // the folder kConfirmFolderDelete asks about, by its parts joined by '/'
