@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <string>
 #include <utility>
 #include <vector>
@@ -50,6 +51,10 @@ void writeUserSettings();
 // UserSettings::zoom and UserSettings::keysCollapsed). Any thread: hosts may create instances on any, and it leaves
 // userSettings alone.
 UserSettings savedUserSettings();
+
+// The folder the settings file is in (FMVIBE_SETTINGS_DIR for the tests), where the plugin keeps its other files of
+// the user's (see PresetLibrary's cache of the presets' info); empty where there is none.
+std::filesystem::path userSettingsFolder();
 
 // Puts the file written at part in target's place, waiting out another process that reads target meanwhile (another
 // instance's process, a virus scanner, the search indexer), which keeps it from being replaced for a moment. If it

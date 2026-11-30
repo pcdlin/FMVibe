@@ -204,7 +204,7 @@ enable_testing()
 add_custom_target(validate) # `--target validate`: every conformance check this build has
 
 add_executable(fmvibe-quality tests/quality.cpp)
-target_link_libraries(fmvibe-quality PRIVATE fmvibe-core)
+target_link_libraries(fmvibe-quality PRIVATE fmvibe-plugin) # the engine, and the preset library's scan
 fmvibe_options(fmvibe-quality)
 # Its checks keep dozens of param sets (and engines holding them) on the stack at once (see the MSVC build's
 # /STACK in CMakeLists.txt), past Linux's usual 8 MB: run with the 64 MB the Windows build links in.

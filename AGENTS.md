@@ -385,6 +385,12 @@ the plain CMake commands and installing into a host are in the [README](README.m
   - a preset's author, category and description reading back as written (UTF-8 too, from a sparse patch and a full
     one, and as the library's scan reads them past the params), as none from a layout before them, and nothing from a
     stream that isn't a state;
+  - the preset library's scan of a folder of its own (`FMVIBE_PRESETS_DIR`, which `PresetLibrary::folderPath()` takes
+    in place of the documents' folder, its cache beside `FMVIBE_SETTINGS_DIR`'s settings): every preset's info read,
+    on several threads, and kept in its cache's file; a new process opening no file whose time and size are as
+    cached (a file written over with another info as long, its time put back, still listing the cached one); a file
+    changed since read again, the others keeping theirs, and one gone left out; and a cache's file that isn't one
+    ignored;
   - the tempo a preset was saved at reading back as written, and as none below 20 BPM or from a layout before it;
   - the mod wheel leaving the FM alone until it is assigned, and the output meter's peaks, fall and clip light;
   - the DC blocker before the effects: a squeezed square coming out with no DC, a Ring route at unison going into
@@ -1555,7 +1561,7 @@ breakpoints in `src/` then hit.
 | `src/vst3iids.cpp` | The ids of the VST3 interfaces the plugin and its test host use |
 | `src/state.cpp` | The state's bytes: the patch (params, then the editor layout chunk, whose fields one list describes for writing and reading), the settings and preset chunks; independent of Windows |
 | `src/remotepages.cpp` | The remote control pages hosts show, built from the patch and the editor's source order |
-| `src/presets.cpp` | The preset library: the factory presets, built in, and the preset folder and its scan |
+| `src/presets.cpp` | The preset library: the factory presets, built in, and the preset folder and its scan, with the presets' info cached beside the user's settings (`presetinfo.cache`) so a scan opens only the files that changed |
 | `src/usersettings.cpp` | The user's settings file in the roaming app data (theme, hue, glow, handle size, line strength, the editor's size, whether the keyboard strip is collapsed, favorite and recent presets, the user's own categories, where the preset browser opens, the author typed into the Save dialog last and the SEQ view's size), which processes share under a lock, each merging its own edits into the file as it is |
 | `src/sharedtelemetry.h` | The telemetry the audio thread hands the editor, in atomics |
 | `src/params.h` | Parameter layout (index ↔ id), slot targets, value mappings |

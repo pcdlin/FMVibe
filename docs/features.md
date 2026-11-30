@@ -2593,7 +2593,12 @@ what it started goes on.
 - **Presets**: the library holds the factory presets, built into the plugin, and the `.fmv` files in
   `Documents\FMVibe\presets` and its subfolders. The factory presets show under **Factory**, as a subfolder's would;
   nothing of them is written into the folder, which FMVibe makes only when a file dialog needs it
-  (empty: it holds the presets saved there). Each factory preset is in one or two categories (see Preset info, below):
+  (empty: it holds the presets saved there). The folder is scanned as the browser, a file dialog or the preset bar's
+  arrows need it, listing its files without opening them: each preset's info (author, category, line) is kept in
+  `presetinfo.cache` beside the settings file, with the file's time and size, and a file is opened and read only once
+  those have changed (or for a file the cache doesn't know), so a large library lists quickly where a virus scanner
+  would hold up opening every file. The instances in a process share it, and those it does read it reads on several
+  threads at once. Each factory preset is in one or two categories (see Preset info, below):
   Bass, Drum, FX, Keys (bells and organs too), Lead (brass too), Pad (moving textures too), Pluck and Seq
   (rhythmic, gated). Up to 0.11 each name began with its category's two letters ("LD Screamer"); a project saved then
   still names the preset that way, and it loads the preset as it is named now. They are Electric Piano, FM Bass, Glass Bell, Warm Pad, Drawbar

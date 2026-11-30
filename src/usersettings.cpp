@@ -445,6 +445,11 @@ void writeUserSettings() {
     asRead = writeFile(file, userSettings) ? userSettings : std::move(theirs);
 }
 
+std::filesystem::path userSettingsFolder() {
+    const std::filesystem::path file = userSettingsFile();
+    return file.empty() ? file : file.parent_path();
+}
+
 UserSettings savedUserSettings() {
     const std::filesystem::path file = userSettingsFile();
     UserSettings settings;

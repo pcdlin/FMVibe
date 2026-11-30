@@ -79,8 +79,13 @@ public:
     // Lists the factory presets and the folder's presets, each with its info, and the folder's subfolders. Of the
     // Factory subfolder versions up to 0.11 wrote the factory presets into, it leaves out the files named as a factory
     // preset (see resolve()), and the subfolder too unless it holds anything else. A file's info is read again only
-    // once the file has changed. The folder isn't made for it.
+    // once the file has changed (its time or size), as the cache of the infos every library in the process shares,
+    // kept in a file beside the user's settings, says: so a scan lists the folders and opens only the files that
+    // changed, each of which a virus scanner may hold up for a while. Those it reads it reads on several threads at
+    // once. The folder isn't made for it.
     void rescan();
+    // Drops what the process keeps of that cache, so the next scan reads it from its file again (for the tests).
+    static void forgetCache();
     // Shows the folder, or its subfolder `folder`, made first if it isn't there yet.
     void openFolder(const std::string &folder = {});
     // Shows the entry's file in Explorer, picked.
@@ -104,13 +109,6 @@ private:
     std::vector<gui::PresetEntry> entries_;
     std::vector<std::wstring> files_;
     std::vector<std::string> folders_;
-    // Each file's info as the last scan read it, with the file's time and size then.
-    struct KnownInfo {
-        std::filesystem::file_time_type time;
-        uintmax_t size = 0;
-        gui::PresetInfo info;
-    };
-    std::map<std::wstring, KnownInfo> known_;
     // The factory presets' infos, read once.
     std::vector<gui::PresetInfo> factoryInfos_;
 };
