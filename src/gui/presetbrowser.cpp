@@ -231,6 +231,18 @@ int indexOfEntry(const std::vector<PresetEntry> &presets, const std::optional<Pr
     return -1;
 }
 
+// A folder as the browser's strip and the Save sheet name it: `top` (the preset folder), then its parts, " / " between
+// them.
+std::string folderPath(const std::string &folder, std::string_view top) {
+    std::string path(top);
+    for (size_t at = 0; !folder.empty() && at <= folder.size();) {
+        const size_t end = std::min(folder.find('/', at), folder.size());
+        path += " / " + folder.substr(at, end - at);
+        at = end + 1;
+    }
+    return path;
+}
+
 } // namespace
 
 PresetBrowser::PresetBrowser(PanelHost &host) : host_(host) {}
@@ -1313,9 +1325,8 @@ void PresetBrowser::paintBrowser(Canvas &c) {
         c.text({sx, strip.y + 10.0f, nameW + 2.0f, 22.0f}, name, kTextValue, kText, Align::Left, true);
         sx += nameW + 10.0f;
         std::string meta = e.info.author.empty() ? std::string() : trf(Str::PresetsBy, {e.info.author});
-        const std::string where = e.factory ? std::string(tr(Str::PresetsFactory))
-                                            : (e.folder.empty() ? std::string(tr(Str::PresetsUser))
-                                                                : std::string(tr(Str::PresetsUser)) + " / " + e.folder);
+        const std::string where =
+            e.factory ? std::string(tr(Str::PresetsFactory)) : folderPath(e.folder, tr(Str::PresetsUser));
         meta += (meta.empty() ? "" : "  \xC2\xB7  ") + where;
         c.text({sx, strip.y + 11.0f, std::max(right - sx, 0.0f), 22.0f}, fitted(c, meta, kTextLabel, false, right - sx),
                kTextLabel, kFaint, Align::Left);
@@ -1353,16 +1364,6 @@ bool fileNameOk(const std::string &name) {
     return !name.empty() && name.back() != '.' && name.find_first_of("\\/:*?\"<>|") == std::string::npos;
 }
 
-// A folder as the sheet names it: `top` (the preset folder), then its parts, " / " between them.
-std::string folderPath(const std::string &folder, std::string_view top) {
-    std::string path(top);
-    for (size_t at = 0; !folder.empty() && at <= folder.size();) {
-        const size_t end = std::min(folder.find('/', at), folder.size());
-        path += " / " + folder.substr(at, end - at);
-        at = end + 1;
-    }
-    return path;
-}
 
 // A padlock about `m`: its body filled, its shackle two legs over it joined by a half circle.
 void paintPadlock(Canvas &c, Point m, Color color) {
