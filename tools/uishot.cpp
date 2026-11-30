@@ -3932,7 +3932,7 @@ void renderNewerControls(const std::filesystem::path &dir, Renderer &renderer) {
     fxScrolled = 0.0f;
 }
 
-// The phase disperser's Key Track and Stretch, the second row's first two knobs: each turned as one undo step, Stretch
+// The phase disperser's Stages, a stepper; and its Key Track and Stretch, the second row's first two knobs: each turned as one undo step, Stretch
 // in whole steps, and its display following them, its peak moving with the note Key Track follows and coming again
 // across the spectrum stretched (read off the rendered pixels: how many pixels of the display change).
 void renderDisperserControls(const std::filesystem::path &dir, Renderer &renderer) {
@@ -3959,6 +3959,56 @@ void renderDisperserControls(const std::filesystem::path &dir, Renderer &rendere
         return n;
     };
     const int keyTrack = paramIndex(0, FxParam::DisperserKeyTrack), stretch = paramIndex(0, FxParam::DisperserStretch);
+    // Stages, the first row's middle, is a stepper: its field found by the cursor (up and down over its number, a
+    // hand over its - and +), its + and - stepping it, an undo step each, and its number dragged up running more
+    // stages, whole ones, undoably.
+    {
+        const int stages = paramIndex(0, FxParam::DisperserStages);
+        const Point knob = fxKnob(model, 0, 1, 3, 210.0f); // the first row's, over Key Track's at 266
+        float numberY = -1.0f;
+        for (float y = knob.y - 20.0f; y <= knob.y + 24.0f && numberY < 0.0f; y += 1.0f) {
+            view.mouseMove({knob.x, y}, {});
+            if (view.cursor() == CursorKind::Vertical)
+                numberY = y + 3.0f; // a little into the field
+        }
+        float plusX = -1.0f, minusX = -1.0f;
+        for (float x = knob.x; x < knob.x + 60.0f && plusX < 0.0f; x += 1.0f) {
+            view.mouseMove({x, numberY}, {});
+            if (view.cursor() == CursorKind::Hand)
+                plusX = x + 4.0f;
+        }
+        for (float x = knob.x; x > knob.x - 60.0f && minusX < 0.0f; x -= 1.0f) {
+            view.mouseMove({x, numberY}, {});
+            if (view.cursor() == CursorKind::Hand)
+                minusX = x - 4.0f;
+        }
+        const bool found = numberY >= 0.0f && plusX >= 0.0f && minusX >= 0.0f;
+        const double start = model.value(stages);
+        click(view, {plusX, numberY});
+        const bool up = model.value(stages) == start + 1.0;
+        view.mouseMove({plusX, numberY + 300.0f}, {}); // away, so the next click isn't a double-click
+        click(view, {minusX, numberY});
+        view.mouseMove({minusX, numberY + 300.0f}, {});
+        click(view, {minusX, numberY});
+        const bool down = model.value(stages) == start - 1.0;
+        view.undo();
+        view.undo();
+        const bool undoneDown = model.value(stages) == start + 1.0;
+        view.undo();
+        const bool undoneUp = model.value(stages) == start;
+        drag(view, {knob.x, numberY}, {knob.x, numberY - 60.0f});
+        const double dragged = model.value(stages);
+        view.mouseMove({plusX, numberY}, {});
+        const bool shot = renderer.save(view, dir / "27g-disperser-stages.png");
+        view.undo();
+        const bool undone = model.value(stages) == start;
+        std::printf("      stages: %.0f, + to %s, - twice to %s, dragged up to %.0f\n", start, up ? "one more" : "?",
+                    down ? "one less" : "?", dragged);
+        check(found && up && down && undoneDown && undoneUp,
+              "the phase disperser's Stages is a stepper, its - and + an undo step a click");
+        check(dragged > start && dragged == std::round(dragged) && shot && undone,
+              "the phase disperser's Stages stepper, dragged up, runs more stages, whole ones, undoably");
+    }
     // Key Track turned all the way up, then a C6 taking the peak two octaves up from where a C4 puts it.
     const Point trackKnob = fxKnob(model, 0, 0, 3, 266.0f);
     drag(view, trackKnob, {trackKnob.x, trackKnob.y - 200.0f});

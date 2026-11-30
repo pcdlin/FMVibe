@@ -1383,13 +1383,14 @@ bool View::isRatioTarget(int param) {
 }
 
 bool View::isStepperParam(int param) {
-    // The voice limit, an operator's unison count and fixed Mult, a shaper's Stack (a voice's and an effect's), a
-    // MIDI source's controller number, and the sequencer's Speed, patterns' Length, Octave and Transpose; every other
-    // stepped value stays a knob.
+    // The voice limit, an operator's unison count and fixed Mult, a shaper's Stack (a voice's and an effect's), the
+    // phase disperser's Stages, a MIDI source's controller number, and the sequencer's Speed, patterns' Length, Octave
+    // and Transpose; every other stepped value stays a knob.
     if (param < 0)
         return false;
     if (param == paramIndex(GlobalParam::Voices) || opOfField(param, OpParam::Unison) >= 0 ||
         opOfField(param, OpParam::FixedMult) >= 0 || fxFieldOf(param) == FxParam::ShaperStack ||
+        fxFieldOf(param) == FxParam::DisperserStages ||
         param == paramIndex(SeqParam::Rate) || param == paramIndex(SeqParam::Octave) ||
         param == paramIndex(SeqParam::Transpose))
         return true;

@@ -1717,7 +1717,8 @@ Double-click a slider to reset it. Enter or Escape closes the dialog.
 
 ### Steppers
 
-**Voices**, an operator's **Unison** and fixed **Mult**, and a MIDI source's **CC** are steppers: a number with
+**Voices**, an operator's **Unison** and fixed **Mult**, the phase disperser's **Stages** and a MIDI source's
+**CC** are steppers: a number with
 **−** and **+** at its ends. Click − and + to step, drag the number up or down, use the wheel, or double-click the
 label to type.
 

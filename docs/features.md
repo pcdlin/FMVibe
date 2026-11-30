@@ -876,7 +876,7 @@ What the plugin does and how its editor works, in full. Building and installing 
     one). A new Stretch can't take over from the old one without a jump, so the effect fades out to what goes in over
     5 ms and back in at the new length over 4 ms a step of it (20 ms to a quarter of a second): a stretched chain
     starting from silence buzzes for a moment at the copies' spacing, as it does on any note, which the slow fade keeps
-    down. Its card has two rows: Freq, Stages and Pinch over Key Track, Stretch and Mix.
+    down. Its card has two rows: Freq, Stages (a stepper) and Pinch over Key Track, Stretch and Mix.
   - **Widener** (a dimension expander): the sound above **Cutoff** (a high-pass, 20 Hz–2 kHz, 150 Hz to begin with, 12 dB
     per octave), summed to mono, goes through four short delays, each swept slowly by an LFO of its own
     (0.29–0.53 Hz, 12 % of its delay either way). **Size** sets how long they are: 2–5 ms at 0, a tight doubling,
@@ -2447,7 +2447,7 @@ what it started goes on.
     modulation's range, a tick where the amount is set and a white dot where it is now, and its label each
     modulation's range just above it, clear of its solid fill.
 - **Steppers**: the header's Voices, an operator's Unison and Mult (fixed), a shaper's Stack (a voice's and an
-  effect's, without a label), a MIDI source's CC and the Seq card's Speed, Length, Octave and Transpose show as steppers
+  effect's, without a label), the phase disperser's Stages, a MIDI source's CC and the Seq card's Speed, Length, Octave and Transpose show as steppers
   rather than knobs: the number in a field, − and + at the field's ends and its steps along the field's foot, a tick
   each where they fit 2.5 px apart or more (the one set lit), else a track filled to the value (from its middle where
   the range has 0 there), with no line across it. Every other

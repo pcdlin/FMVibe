@@ -902,7 +902,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
     pixels); the shaper's oversampling picked in its title's menu (2x to 8x, the one in force checked, undoably), its
     Tone, the delay's Duck, the compressor's SC HP, the reverb's Diffusion (its second row), Low Cut and High Cut (its third) and the
     phaser's Spread turning, the reverb's Mix at its card's bottom right, the flanger's TZF switching, and the Lo-Fi added from the list of effects, its knobs
-    turning and its display following Bits (read off the rendered pixels); and the disperser's Key Track and Stretch
+    turning and its display following Bits (read off the rendered pixels); the disperser's Stages a stepper, its - and +
+    and a drag each one undo step; and the disperser's Key Track and Stretch
     knobs turning, each one undo step, Stretch in whole steps, its
     display's peak moving with the note Key Track follows and its copies drawn stretched (read off the rendered
     pixels);
