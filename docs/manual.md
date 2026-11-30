@@ -1549,7 +1549,7 @@ its **author**. A dot after the name means the patch has changed since it was lo
 
 ### The preset browser
 
-The browser opens where you left it.
+The browser opens where you left it, with the same category filters, **Subfolders** setting and open folders.
 
 - **Search** (top row): click it and type to find presets by name, folder, author, category and description. Up and
   Down choose a preset, Enter loads it, Escape empties the search and then closes the browser. **Subfolders**

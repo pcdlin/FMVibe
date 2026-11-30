@@ -2711,7 +2711,10 @@ what it started goes on.
     list, then a strip with the preset picked. It opens
     where it was left, on the sidebar's entry picked last (kept in the user's settings; **Factory** to begin with, and
     when the folder picked has gone), the folder tree opened down to it, with the preset loaded picked; **Show in
-    Browser** opens it on the preset's folder.
+    Browser** opens it on the preset's folder. Its category filters, its **Subfolders** switch and the folders opened
+    in its tree are kept in the user's settings too, so it opens filtered and opened as it was left (a filter by a
+    category it no longer lists dropped); Show in Browser takes the filters off where they would leave its preset out.
+    The browser demo, which has no settings file, keeps them while the page is open.
     - The **sidebar**: **All**, **Favorites** and **Recent** (the presets loaded last, the last first), then
       **FOLDERS**, a tree of **Factory** and **User** (the preset folder) with every subfolder at any depth, each
       opened and closed by its chevron and with how many presets it holds, and its **+**, which makes a new folder in
@@ -2732,6 +2735,8 @@ what it started goes on.
     - The **list** shows the folder's presets, and with **Subfolders** on (the switch in the search row, on to begin
       with, greyed out for All, Favorites, Recent and Factory) its subfolders' too, each then with its folder's name before it; the folder's path over it leads back up,
       a click on a part showing that folder, and the category filters show beside it as chips, a click taking one off.
+      With more presets than fit, a scrollbar at its right shows where the list is, its thumb never shorter than the
+      sidebar's (24 px), however many it lists.
       Each row has the name (in a light grey near the text's color, standing out from the grey author, and in the text's
       color under the mouse and picked), its description in faint text in the room the name leaves, the category's
       pill (right-aligned in a column as wide as the widest listed), a star (a favorite, or not) and the author; the preset loaded has a
@@ -2740,9 +2745,9 @@ what it started goes on.
       patch has changed (over the browser, which stays open when the load is called off).
     - The **strip** shows the preset picked: its pill, name, author and folder over its description, then a button
       that shows its file in Explorer, picked (greyed out while nothing is picked, and for a factory preset, which has
-      none), and **Close**, which closes the browser as a click around it does. While the sidebar shows **User** or a
-      folder in it, **Save Here…** sits beside Close: it opens the Save dialog (see Save As below) with that folder
-      picked, and is greyed out when Save As is. Factory, All, Favorites and Recent, which nothing can be saved in,
+      none), and **Close**, the way ahead in the accent, which closes the browser as a click around it does. While the
+      sidebar shows **User** or a folder in it, **Save Here…**, a plain button, sits beside Close: it opens the Save
+      dialog (see Save As below) with that folder picked, and is greyed out when Save As is. Factory, All, Favorites and Recent, which nothing can be saved in,
       don't show it, nor does the browser demo, which has no files. A preset's info is edited from the info card, for
       the preset loaded.
     - Favorites and the recent presets are kept in the user's settings, which every instance shares: what one instance

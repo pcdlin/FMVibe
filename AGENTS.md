@@ -966,7 +966,10 @@ the plain CMake commands and installing into a host are in the [README](README.m
     folder, listing its subfolders' presets unless Subfolders is off, its names standing
     out from their authors in every theme (read off the rendered pixels), a click loading a preset and leaving it open, a
     double-click loading one and closing it, and Close closing it; its sidebar's All, Favorites and Recent, its tree's folders opening and closing and its categories
-    filtering (two at once, Clear taking them off); the folder's path leading back up and the file's button
+    filtering (two at once, Clear taking them off); a new editor's browser opening with the filters, Subfolders and
+    the tree's folders it was left with, Show in Browser taking off filters that leave its preset out; with thousands of
+    presets the list's scrollbar thumb still showing, at the top and scrolled to the end, and Close in the accent (read
+    off the rendered pixels); the folder's path leading back up and the file's button
     showing the preset's file (none for a factory preset); its search finding presets by
     name, category, author and description; its + by FOLDERS making a folder and the Save dialog's + New a category;
     the x on one of the user's categories removing it after asking, its presets keeping it, listed in grey;
