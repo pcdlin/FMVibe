@@ -390,7 +390,8 @@ handle near each end of the curve up or down to set that side's depth.
 - four buttons for the route's **mode** (Phase, Linear FM, Exp FM, Ring), with the active one lit;
 - the route's depth, which you can drag, type and modulate like a wire label in the graph.
 
-The operator's feedback comes last and is always Phase.
+The operator's feedback comes last. Its two buttons set the [feedback mode](#feedback-and-loops), Smooth or
+Classic.
 
 **Outputs** has one row for every node the operator is routed into, set the same way. A route into a filter or a
 shaper has no mode, so its row shows the node's name instead of the buttons. The last row is the operator's line to
@@ -503,7 +504,8 @@ is always Phase. Route amounts give finer control at low settings, and **FM Amou
 Feedback (a node into itself) and loops between nodes are allowed everywhere: operators, filters and shapers alike.
 Loops can get loud but never grow without limit, and they fade out after a note is released.
 
-An operator's feedback has two modes. Hover its label in the graph and click the mode part at the label's left:
+An operator's feedback has two modes. Hover its label in the graph and click the mode part at the label's left, or
+use the buttons on the feedback's row in the operator's I/O tab:
 
 - **Smooth** (the default) is FMVibe's own feedback.
 - **Classic** works like the DX7's: high feedback breaks up into noise. Imported DX7 voices use it.

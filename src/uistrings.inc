@@ -1225,6 +1225,8 @@ STR(TipRoutePhase, "Phase: adds to where the wave is read")
 STR(TipRouteLinearFm, "Linear FM: adds to the frequency, through zero")
 STR(TipRouteExpFm, "Exp FM: moves the pitch by octaves")
 STR(TipRouteRing, "Ring: multiplies the output, 50 % is AM")
+STR(TipFeedbackSmooth, "Smooth feedback") // the I/O tab's feedback row's buttons
+STR(TipFeedbackDx7, "Classic feedback")
 STR(TipPort, "Drag to a node or OUT to connect")
 STR(TipFxInsert, "Add an effect or a split here") // the arrow between two effect cards on the main line
 STR(TipSplitGrip, "Drag to move the split with its bands") // a split's container's title row
@@ -1277,7 +1279,6 @@ STR(TipSettingsGrid, "Strength of the sequencer's grid lines. Double-click reset
 STR(TipBypassed, "Bypassed. Click to resume")
 STR(InputsNone, "No inputs") // a node's I/O list (an operator's I/O tab) with no route into it
 STR(OutputsNone, "No outputs") // a node's I/O list with no route out of it
-STR(InputsFeedback, "{1} feedback  ·  phase only")
 STR(InputsFeedbackBox, "{1} feedback") // a filter's or a shaper's own route into itself
 STR(TipBypass, "Bypass modulation")
 STR(TipSourceUnipolar, "Unipolar: one way. Click for bipolar") // a MODS row's switch

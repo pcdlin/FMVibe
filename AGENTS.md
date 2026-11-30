@@ -733,7 +733,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
     resting, a label showing a mode other than Phase (read off the rendered pixels); the mode also picked
     from its label's and its matrix cell's
     right-click menus (the cell's corner showing the glyph, read off the rendered pixels) and from the operator
-    page's I/O tab, whose label sets the depth, each an undo step, and on it, under OUTPUTS, an operator's line to
+    page's I/O tab, whose label sets the depth, each an undo step, its feedback's row picking the feedback's mode
+    (Classic's button lit, read off the rendered pixels), undoably, and on it, under OUTPUTS, an operator's line to
     OUT setting its output and its route into another operator (a click on its name showing that one, which says
     nothing goes into it) picking its mode and depth, undoably; a route moved onto another operator keeping
     its mode, and one disconnected starting as Phase again;

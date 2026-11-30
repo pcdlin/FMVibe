@@ -11733,6 +11733,39 @@ void testRouteModes(const std::filesystem::path &dir, Renderer &renderer) {
     check(tab && ringPicked && inputsShot && deeper && undoneTwice && model.value(mode) == 3.0,
           "the I/O tab lists the routes into an operator, its buttons picking a route's mode and its label the depth");
 
+    // A's feedback's row, after B's: its two buttons pick the feedback's mode (FeedbackMode), undoably, its Classic
+    // button's glyph lit once picked (read off the rendered pixels).
+    {
+        const float fbRow = row + detail::kInputsStep;
+        const int fbMode = feedbackModeIndex(0);
+        const Rect classic = detail::inputsMode(fbRow, static_cast<int>(FeedbackMode::Dx7));
+        auto buttonPixels = [&] {
+            std::vector<uint32_t> pixels;
+            for (float y = classic.y + 2.0f; y < classic.bottom() - 2.0f; y += 1.0f)
+                for (float x = classic.x + 2.0f; x < classic.right() - 2.0f; x += 1.0f)
+                    pixels.push_back(renderer.pixel({x, y}));
+            return pixels;
+        };
+        view.mouseMove({600.0f, 468.0f}, {});
+        renderer.save(view, dir / "5k-op-inputs-feedback-smooth.png");
+        const std::vector<uint32_t> unlit = buttonPixels();
+        click(view, classic.center());
+        const bool fbPicked = model.value(fbMode) == static_cast<double>(FeedbackMode::Dx7);
+        view.mouseMove({600.0f, 468.0f}, {});
+        const bool fbShot = renderer.save(view, dir / "5k-op-inputs-feedback-classic.png");
+        const bool lit = buttonPixels() != unlit;
+        click(view, detail::inputsMode(fbRow, static_cast<int>(FeedbackMode::Smooth)).center());
+        const bool smoothAgain = model.value(fbMode) == static_cast<double>(FeedbackMode::Smooth);
+        view.undo();
+        const bool fbUndone = model.value(fbMode) == static_cast<double>(FeedbackMode::Dx7);
+        view.undo();
+        std::printf("      I/O tab's feedback row: Classic picked %d, lit %d, Smooth picked %d, undone %d and %d\n",
+                    fbPicked, lit, smoothAgain, fbUndone, model.value(fbMode) == 0.0);
+        check(fbPicked && fbShot && lit && smoothAgain && fbUndone &&
+                  model.value(fbMode) == static_cast<double>(FeedbackMode::Smooth) && model.value(mode) == 3.0,
+              "the I/O tab's feedback row picks an operator's feedback mode, undoably");
+    }
+
     // Under OUTPUTS, past B's and the feedback's rows, A's line to OUT, its label setting A's output. B's tab, shown by
     // a click on B's name, says nothing goes into B and lists B -> A as an output, its buttons picking its mode and
     // its label its depth, each undoably; A's name there shows A again.

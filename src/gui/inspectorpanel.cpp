@@ -161,6 +161,12 @@ void InspectorPanel::widgets(std::vector<Widget> &list) const {
                 break;
             }
             case IoRow::Kind::Feedback:
+                if (at < kOps) { // an operator's feedback's modes (FeedbackMode), as a route's
+                    const size_t buttons = list.size();
+                    for (int m = 0; m < static_cast<int>(FeedbackMode::Count); ++m)
+                        add(Kind::Choice, inputsMode(y, m), feedbackModeIndex(at), at, m);
+                    merge(buttons);
+                }
                 add(Kind::WireLabel, inputsDepth(y), routeParam(at, at), at, at);
                 break;
             case IoRow::Kind::Bus: // as the OUT label in the graph
@@ -805,8 +811,11 @@ void InspectorPanel::paintIo(Canvas &c, int node) {
         }
         case K::Feedback:
             c.text(inputsName(y), kNodeNames[node], kTextBody, nodeColor(node), Align::Left, true);
-            c.text(rest, trf(node < kOps ? Str::InputsFeedback : Str::InputsFeedbackBox, {kNodeNames[node]}),
-                   kTextLabel, kDim, Align::Left);
+            if (node < kOps) // its mode's name, after its buttons
+                c.text(inputsModeName(y), feedbackModeName(feedbackMode(value(feedbackModeIndex(node)))), kTextLabel,
+                       kDim, Align::Left);
+            else
+                c.text(rest, trf(Str::InputsFeedbackBox, {kNodeNames[node]}), kTextLabel, kDim, Align::Left);
             break;
         case K::Bus:
             c.text({left, y, inputsDepth(y).x - left - 6.0f, 18.0f}, tr(Str::BusOut), kTextBody, kDim, Align::Left,
@@ -1409,6 +1418,11 @@ std::string InspectorPanel::tooltip(const Widget &w) const {
     }
     if (w.kind != Kind::Choice && w.kind != Kind::Toggle)
         return {};
+    if (isFeedbackModeParam(param)) { // an operator's feedback's row's buttons
+        const Str tips[] = {Str::TipFeedbackSmooth, Str::TipFeedbackDx7};
+        static_assert(std::size(tips) == static_cast<size_t>(FeedbackMode::Count));
+        return tr(tips[std::clamp(w.b, 0, static_cast<int>(FeedbackMode::Count) - 1)]);
+    }
     if (routeModeFrom(param) >= 0) { // an I/O row's buttons
         const Str tips[] = {Str::TipRoutePhase, Str::TipRouteLinearFm, Str::TipRouteExpFm, Str::TipRouteRing};
         static_assert(std::size(tips) == static_cast<size_t>(RouteMode::Count));

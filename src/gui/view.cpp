@@ -4433,6 +4433,9 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         else if (notchSwitch)
             filterIcon(c, {w.rect.center().x - 11.0f, w.rect.center().y - 5.0f, 22.0f, 10.0f}, FilterType::Notch,
                        on ? litInk(color) : (hovered ? kText : kDim));
+        else if (modeChoice && isFeedbackModeParam(w.param)) // a feedback's, as its label's list
+            feedbackModeIcon(c, w.rect.center(), static_cast<FeedbackMode>(w.b),
+                             on ? litInk(color) : (hovered ? kText : kDim));
         else if (modeChoice)
             routeModeIcon(c, w.rect.center(), static_cast<RouteMode>(w.b), on ? litInk(color) : (hovered ? kText : kDim));
         else if (opOfField(w.param, OpParam::Warp) >= 0) // a sine as the warp reads it

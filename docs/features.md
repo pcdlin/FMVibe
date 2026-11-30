@@ -200,7 +200,7 @@ What the plugin does and how its editor works, in full. Building and installing 
   Like Phase, Linear and Exp FM take their amounts squared, and all four are scaled by FM Amount. An operator's
   feedback is always Phase, and has a mode of its own instead (`FeedbackMode`, held in its route's mode param, hidden
   from hosts and the editor's alone, as that was), picked from its label's pill as a route's mode is (its list, or the
-  wheel over it, each pick an undo step; resting, a label in Classic shows its glyph, a wave in steps): **Smooth** (to begin
+  wheel over it, each pick an undo step; or the buttons on its row of the operator's I/O tab; resting, a label in Classic shows its glyph, a wave in steps): **Smooth** (to begin
   with, as feedback always played) hears the average of its last two samples at the voices' oversampled rate; **Classic**
   hears the average of its last two at the DX7's rate, 49,096 Hz, held between them, so its loop runs as the DX7's does
   whatever the voices' rate (its harmonics within 0.1 dB at 2x and 4x), and high feedback breaks up into noise as it does
@@ -2217,7 +2217,9 @@ what it started goes on.
       row per node routed into the operator (the nodes that are on, in the
       graph's order): its name, which shows it in the inspector as a tab does; four buttons with the modes' glyphs,
       the one in force lit, each naming its mode on hover; the mode's name; and the route's depth as a label,
-      dragged, typed and modulated as a wire's. Its feedback comes last, with its depth and "phase only". Under an
+      dragged, typed and modulated as a wire's. Its feedback comes last, with two buttons for its mode's glyphs (Smooth
+      and Classic, `FeedbackMode`), each naming its mode on hover and a click an undo step, the mode's name and its
+      depth. Under an
       OUTPUTS heading, a row per node the operator is routed into, likewise: an operator's with the route's mode
       buttons and name, a filter's or a shaper's with its title in their place (a route into one takes no mode);
       then its line to OUT, with its output's depth as the graph's OUT label. A section with no route has a line
