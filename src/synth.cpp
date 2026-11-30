@@ -3122,9 +3122,7 @@ FMVIBE_NOINLINE void Synth::followRates(Voice &v, int op, const double *p, const
     // velocity source's curve) added after it, as the chip works them out. The base is the voice's value before its
     // slots, so velocity's own lift is not held at the ceiling.
     const int outIndex = paramIndex(op, OpParam::EnvOut);
-    const double base = dx7OutBase(v, outIndex);
-    const double delta = p[outIndex] - base;
-    s.out = std::max(0.0, std::min(127.0, base + klsDb / 0.75) * 32.0 + delta * 32.0);
+    s.out = dx7OutLevel(v, outIndex, p[outIndex], klsDb) * 32.0;
     rates.prepare(s, rate_, env.level());
     env.follow(rates);
 }
@@ -3170,7 +3168,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             const double host = raw(i);
             if (host < paramMin_[i] || host > paramMax_[i])
                 value = std::clamp(host, paramMin_[i], paramMax_[i]) + (value - host);
-            return std::clamp(value, paramMin_[i], paramMax_[i] + 8.0);
+            return std::clamp(value, paramMin_[i], paramMax_[i] + kDx7OutLift);
         }
         return std::clamp(value, paramMin_[i], paramMax_[i]);
     };
@@ -3631,9 +3629,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
         // units, then amp modulation's dB.
         const int outIndex = paramIndex(i, OpParam::EnvOut);
         if (envMode == OpEnvMode::Rates || op.env.followingRates()) {
-            const double base = dx7OutBase(v, outIndex);
-            const double delta = p[outIndex] - base;
-            const double units = (std::min(127.0, base + klsDb / 0.75) - 127.0) * 32.0 + delta * 32.0;
+            const double units = (dx7OutLevel(v, outIndex, p[outIndex], klsDb) - 127.0) * 32.0;
             v.keyTo[i] = std::exp2(units / 256.0) * std::pow(10.0, -p[paramIndex(i, OpParam::EnvAtten)] / 20.0);
         } else {
             v.keyTo[i] = keyScaleGain(klsDb);

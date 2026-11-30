@@ -34,7 +34,10 @@
 #include <vector>
 
 #ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
 #include <process.h>
+#include <share.h>
 #else
 #include <unistd.h>
 #endif
@@ -6620,6 +6623,38 @@ void presetCacheChecks() {
     second.rescan();
     check(changed && authorsOf(second) == expected(0, "Xuthor 0", 1),
           "a file changed since has its info read again, and a file gone is left out");
+    // Preset 2 written anew while another program holds it, so the scan can't open it: listed without its info, which
+    // the next scan reads (a new process's too) rather than the cache keeping it as a file without one.
+    write(fileOf(2), "Author 2");
+    fs::last_write_time(fileOf(2), time + std::chrono::seconds(20), error);
+    bool heldRight = false; // listed without its info while held
+    {
+#ifdef _WIN32
+        int fd = -1;
+        const bool held = _wsopen_s(&fd, fileOf(2).c_str(), _O_RDONLY, _SH_DENYRW, 0) == 0;
+#else
+        fs::permissions(fileOf(2), fs::perms::none, error);
+        FILE *opened = error ? nullptr : std::fopen(fileOf(2).c_str(), "rb");
+        const bool held = !error && !opened; // not as root, which opens it anyway: then only what follows is checked
+        if (opened)
+            std::fclose(opened);
+#endif
+        second.rescan();
+        const bool missing = authorsOf(second)[2].empty();
+#ifdef _WIN32
+        if (held)
+            _close(fd);
+        heldRight = held && missing;
+#else
+        fs::permissions(fileOf(2), fs::perms::owner_read | fs::perms::owner_write, error);
+        heldRight = !held || missing;
+#endif
+    }
+    PresetLibrary::forgetCache();
+    PresetLibrary afterHeld;
+    afterHeld.rescan();
+    check(heldRight && authorsOf(afterHeld) == expected(0, "Xuthor 0", 1),
+          "a file the scan couldn't open has its info read by the next scan, the cache keeping none for it");
     std::ofstream(cacheFile, std::ios::binary | std::ios::trunc) << "not a cache";
     PresetLibrary::forgetCache();
     PresetLibrary third;
@@ -6832,6 +6867,22 @@ void keyScaleChecks() {
 void dx7Checks() {
     namespace dx7 = gui::dx7;
     std::printf("DX7 import:\n");
+    // An operator's Output Level reading as the DX7's output level, 0 to 99, each typed back onto the scaled level it
+    // stands for: those under 20 (the steep curve) among them.
+    {
+        const int index = paramIndex(0, OpParam::EnvOut);
+        int wrong = -1;
+        for (int level = 0; level <= 99 && wrong < 0; ++level) {
+            char text[64];
+            double typed = -1.0;
+            const double scaled = RateEnvelope::scaledLevel(level);
+            if (!formatParam(index, scaled, text, sizeof(text)) || std::to_string(level) != text ||
+                !parseParam(index, text, &typed) || std::abs(typed - scaled) > 1e-9)
+                wrong = level;
+        }
+        std::printf("      output levels 0 to 99 read back: %s\n", wrong < 0 ? "all" : std::to_string(wrong).c_str());
+        check(wrong < 0, "a DX7 output level reads as its level and types back onto it, under 20 too");
+    }
     // A voice with a little of everything, to read back as written.
     dx7::Voice voice = dx7::initVoice();
     for (int i = 0; i < dx7::kVoiceFields; ++i)
@@ -7411,6 +7462,36 @@ void dx7Checks() {
         const double top = soft(127.0), past = soft(157.0);
         std::printf("      velocity 64, output level past its top: %+.2f dB against at it\n", past - top);
         check(std::abs(past - top) < 0.01, "a DX7 output level past its top is held there before velocity moves it");
+
+        // Keyboard scaling taking an output level of 100 to the chip's ceiling, and a slot of the voice's (the note
+        // source's, all of it at an A4) lifting it far past: no further past the top than the slot's lift alone takes it
+        // there, rather than the lift going on top of the ceiling (where the envelope's attack would stall short of L1
+        // and play 20 dB up).
+        auto lifted = [&](double keyDepthDb) {
+            Engine e(2);
+            gui::UiLayout layout;
+            dx7::toPatch(v, e.p, layout);
+            const int out = paramIndex(0, OpParam::EnvOut);
+            e.p[out] = 100.0;
+            e.p[paramIndex(0, OpParam::KeyBreak)] = 48.0;
+            e.p[paramIndex(0, OpParam::KeyRightDepth)] = keyDepthDb;
+            e.p[paramIndex(NoteParam::Low)] = 0.0;
+            e.p[paramIndex(NoteParam::High)] = 60.0;
+            for (int k = 0; k < kSlots; ++k)
+                if (slotTarget(e.p[slotTargetIndex(kNoteSource, k)]) < 0) {
+                    e.p[slotTargetIndex(kNoteSource, k)] = slotTargetValue(out);
+                    e.p[slotAmountIndex(kNoteSource, k)] = 0.5;
+                    break;
+                }
+            e.synth().noteOn({-1, 0, 0, 69}, 1.0);
+            e.render(9600);
+            return at(e.render(kFftSize), 440.0);
+        };
+        const double alone = lifted(0.0), scaled = lifted(24.0);
+        std::printf("      keyboard scaling to the top, a slot's lift past it: %+.2f dB against the lift alone\n",
+                    scaled - alone);
+        check(std::abs(scaled - alone) < 0.1,
+              "a DX7 operator's lift past its top is held to the slots' own, with keyboard scaling taking it there");
     }
 
     // Waits at the level an envelope then holds (L1, L2 and L3 alike, rates 2 and 3 at 0: 40 s each on the DX7) leave

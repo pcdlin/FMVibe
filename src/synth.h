@@ -715,6 +715,16 @@ private:
     double dx7OutBase(const Voice &v, int index) const {
         return std::clamp(voiceBase_[index] + v.mod[index], paramMin_[index], paramMax_[index]);
     }
+    // How far the slots' lift may take a DX7 operator's output level past its top: velocity's, at most about 7.6 levels.
+    // Past it, a Rate/Level envelope's L99 would stand where its attack no longer rises (see RateEnvelope::tick()).
+    static constexpr double kDx7OutLift = 8.0;
+    // Its scaled level as the chip plays it: as set (`p`, the voice's value with its slots) with the keyboard scaling's
+    // `klsDb` added before the chip's ceiling and the slots' lift after it, no further than kDx7OutLift past the top.
+    double dx7OutLevel(const Voice &v, int index, double p, double klsDb) const {
+        const double base = dx7OutBase(v, index);
+        const double level = std::min(paramMax_[index], base + klsDb / 0.75) + (p - base);
+        return std::clamp(level, 0.0, paramMax_[index] + kDx7OutLift);
+    }
     // Moves the free and anchored LFOs' shared clocks on by `frames`, which end `end` frames into this render(); with
     // no frames, only the anchored ones go to where the transport stands `end` frames in. Their params are what is
     // set with the host's, the macros' and the newest voice's modulation.

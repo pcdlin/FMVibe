@@ -213,6 +213,9 @@ public:
     }
     std::vector<int> recent;
     std::vector<int> recentPresets() const override { return recent; }
+    // Moved, as another instance's edits and scans move the plugin's, for what the browser keeps of the library.
+    uint64_t revision = 0;
+    uint64_t presetsRevision() const override { return revision; }
     std::vector<PresetCategory> categories;
     std::vector<PresetCategory> userCategories() const override { return categories; }
     void addUserCategory(const PresetCategory &category) override { categories.push_back(category); }
@@ -15040,6 +15043,35 @@ void testImportFolder(const std::filesystem::path &dir, Renderer &renderer) {
               picked && savedIn,
           "the Import folder shows beside User in the browser's tree, listing its own presets, with no Rename or "
           "Delete, and the Save sheet saves into it and its folders");
+    {
+        // Left on the Import folder, which is then taken away outside the plugin: opened again with no preset loaded,
+        // the browser shows Factory rather than an empty Import, as for a folder of User's taken away. And a favorite
+        // another instance marks (the store's revision moving, as the user's settings it shares move the plugin's)
+        // showing in the open browser's Favorites.
+        FakeController gone;
+        gone.library = {{"Bell", "", true, {}}, {"Strings", std::string(kImportFolder), false, {}}};
+        gone.folders = {std::string(kImportFolder)};
+        View goneView(gone);
+        click(goneView, detail::kPresetName.center()); // Factory: Factory, User and Import in the tree
+        click(goneView, treeRow(2));                    // Import
+        const bool onImport = goneView.browserListed() == std::vector<int>{1};
+        const float goneBottom = 42.0f + std::min(600.0f, goneView.height() - 54.0f);
+        click(goneView, {948.0f, goneBottom - 62.0f + 31.0f}); // Close
+        const bool closed = !goneView.browserShown();
+        gone.folders.clear();
+        gone.library.pop_back();
+        ++gone.revision;
+        click(goneView, detail::kPresetName.center());
+        const bool onFactory = goneView.browserShown() && goneView.browserListed() == std::vector<int>{0};
+        click(goneView, {300.0f, 142.0f}); // Favorites, none yet
+        const bool none = goneView.browserListed().empty();
+        gone.favorites = {0};
+        ++gone.revision;
+        const bool marked = goneView.browserListed() == std::vector<int>{0};
+        check(onImport && closed && onFactory && none && marked,
+              "the browser opens on Factory once the Import folder it was left on is gone, and shows a favorite "
+              "another instance marks");
+    }
 }
 
 // The preset library's parts in every theme: the bar (and its tooltip), the info card of the user's preset and of a

@@ -581,13 +581,16 @@ void writeInfoCache(const std::map<std::wstring, KnownInfo> &files) {
 }
 
 // Reads the infos of `files` into `infos`, on several threads at once where there are many: a virus scanner holds each
-// file up as it opens, which threads of their own wait out together.
-void readInfos(const std::vector<std::wstring> &files, std::vector<gui::PresetInfo> &infos) {
+// file up as it opens, which threads of their own wait out together. `opened` says which files could be opened (one
+// that couldn't, held by another program or not yet on the disk, is read again next time).
+void readInfos(const std::vector<std::wstring> &files, std::vector<gui::PresetInfo> &infos, std::vector<char> &opened) {
     infos.assign(files.size(), {});
+    opened.assign(files.size(), 0);
     std::atomic<size_t> next{0};
     auto work = [&] {
         for (size_t k = next++; k < files.size(); k = next++)
             if (FILE *in = openPath(files[k], "rb")) {
+                opened[k] = 1;
                 readPresetInfo(in, infos[k]);
                 std::fclose(in);
             }
@@ -617,6 +620,7 @@ void PresetLibrary::forgetCache() {
 
 void PresetLibrary::rescan() {
     namespace fs = std::filesystem;
+    ++scans_;
     entries_.clear();
     files_.clear();
     folders_.clear();
@@ -725,12 +729,17 @@ void PresetLibrary::rescan() {
         for (size_t k : unread)
             files.push_back(found[k].file);
         std::vector<gui::PresetInfo> infos;
-        readInfos(files, infos);
+        std::vector<char> opened;
+        readInfos(files, infos, opened);
         for (size_t k = 0; k < unread.size(); ++k) {
             Found &f = found[unread[k]];
             f.entry.info = std::move(infos[k]);
-            if (const auto entry = known.find(f.file); entry != known.end())
-                entry->second.info = f.entry.info;
+            if (const auto entry = known.find(f.file); entry != known.end()) {
+                if (opened[k])
+                    entry->second.info = f.entry.info;
+                else // not kept, so the next scan opens it again rather than taking it as a file without info
+                    known.erase(entry);
+            }
         }
         const bool changed = !unread.empty() || known.size() != cache.files.size();
         cache.files = std::move(known);

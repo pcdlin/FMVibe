@@ -1467,10 +1467,10 @@ const HostList &hostList() {
     return *list;
 }
 
-// The DX7's output level (0-99) for one of its scaled levels (0-127): 28 below the scaled level from 28 up, and the
-// steep curve under it back (see RateEnvelope::scaledLevel()).
+// The DX7's output level (0-99) for one of its scaled levels (0-127): 28 below the scaled level from 48 (level 20) up,
+// and the steep curve under it back (see RateEnvelope::scaledLevel()).
 double dx7OutputLevel(double scaled) {
-    if (scaled >= 28.0)
+    if (scaled >= 48.0)
         return std::min(scaled - 28.0, 99.0);
     if (scaled <= 0.0)
         return 0.0;

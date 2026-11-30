@@ -127,6 +127,8 @@ public:
     bool presetFavorite(int index) const override;
     void setPresetFavorite(int index, bool on) override;
     std::vector<int> recentPresets() const override;
+    // Both rise only, so their sum changes whenever either does.
+    uint64_t presetsRevision() const override { return presets_.scans() + userSettingsRevision(); }
     std::vector<gui::PresetCategory> userCategories() const override;
     void addUserCategory(const gui::PresetCategory &category) override;
     void removeUserCategory(const std::string &name) override;

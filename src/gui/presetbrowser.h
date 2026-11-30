@@ -190,10 +190,12 @@ private:
     // What the browser works out from the whole library, kept from one paint, hit test and poll to the next while
     // nothing it comes from changes: a library of thousands of presets would otherwise be gone through many times a
     // frame. Each part is worked out when first asked for. What it comes from is the library itself (the store's entries
-    // and libraryEdits_, which every edit through the store bumps), the preset loaded, and for the rows what the browser
+    // and libraryEdits_, which every edit through the store bumps, and its revision, which another instance's edits and
+    // scans move), the preset loaded, and for the rows what the browser
     // shows (its place, the search, the filters) and for the tree the folders opened in it.
     struct Memo {
         unsigned edits = ~0u;
+        uint64_t revision = ~uint64_t{0}; // the store's (see PresetStore::presetsRevision())
         const PresetEntry *entries = nullptr;
         size_t count = 0;
         std::wstring presetFile;

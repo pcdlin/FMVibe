@@ -461,7 +461,7 @@ void PresetBrowser::openBrowser(int preset) {
         const PresetEntry &entry = presets[index];
         browserScope_ = entry.factory ? BrowserScope::Factory : BrowserScope::Folder;
         browserFolder_ = entry.folder;
-    } else if (browserScope_ == BrowserScope::Folder && !rootFolder(browserFolder_)) { // a folder since taken away
+    } else if (browserScope_ == BrowserScope::Folder && !browserFolder_.empty()) { // a folder since taken away (Import too)
         const std::vector<std::string> folders = presetStore().presetFolders();
         if (std::find(folders.begin(), folders.end(), browserFolder_) == folders.end())
             browserScope_ = BrowserScope::Factory;
@@ -541,10 +541,12 @@ std::vector<int> PresetBrowser::browserRows(bool byCategory) const {
 PresetBrowser::Memo &PresetBrowser::memo() const {
     const std::vector<PresetEntry> &presets = presetStore().presets();
     const std::wstring &file = controller().patchFile();
-    if (memo_.edits != libraryEdits_ || memo_.entries != presets.data() || memo_.count != presets.size() ||
-        memo_.presetFile != file) {
+    const uint64_t revision = presetStore().presetsRevision();
+    if (memo_.edits != libraryEdits_ || memo_.revision != revision || memo_.entries != presets.data() ||
+        memo_.count != presets.size() || memo_.presetFile != file) {
         memo_ = Memo{};
         memo_.edits = libraryEdits_;
+        memo_.revision = revision;
         memo_.entries = presets.data();
         memo_.count = presets.size();
         memo_.presetFile = file;

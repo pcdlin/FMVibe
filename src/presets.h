@@ -108,6 +108,8 @@ public:
     const std::vector<std::wstring> &files() const { return files_; }
     // The subfolders, then the Import folder and its subfolders, each after the one it is in, by name.
     const std::vector<std::string> &folders() const { return folders_; }
+    // How many scans the library has made: what it lists may have changed since another number.
+    unsigned scans() const { return scans_; }
     // The entry whose file `file` is, or -1 for "" or a file from elsewhere.
     int indexOf(const std::wstring &file) const;
 
@@ -115,6 +117,7 @@ private:
     std::vector<gui::PresetEntry> entries_;
     std::vector<std::wstring> files_;
     std::vector<std::string> folders_;
+    unsigned scans_ = 0;
     // The factory presets' infos, read once.
     std::vector<gui::PresetInfo> factoryInfos_;
 };

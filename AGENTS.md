@@ -389,8 +389,9 @@ the plain CMake commands and installing into a host are in the [README](README.m
     in place of the documents' folder, its cache beside `FMVIBE_SETTINGS_DIR`'s settings): every preset's info read,
     on several threads, and kept in its cache's file; a new process opening no file whose time and size are as
     cached (a file written over with another info as long, its time put back, still listing the cached one); a file
-    changed since read again, the others keeping theirs, and one gone left out; a cache's file that isn't one
-    ignored; and the Import folder beside it listed after it, its presets and folders named from Import;
+    changed since read again, the others keeping theirs, and one gone left out; a file another program held as it was
+    scanned, listed without its info, read by the next scan (the cache keeping none for it); a cache's file that isn't
+    one ignored; and the Import folder beside it listed after it, its presets and folders named from Import;
   - the tempo a preset was saved at reading back as written, and as none below 20 BPM or from a layout before it;
   - the mod wheel leaving the FM alone until it is assigned, and the output meter's peaks, fall and clip light;
   - the DC blocker before the effects: a squeezed square coming out with no DC, a Ring route at unison going into
@@ -544,7 +545,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
     first (within 0.1 dB), held at its -96 dB floor; on a modulator taking its index down; off (no depth) leaving the
     sound bit for bit as it was wherever its breakpoint is, in host blocks and single frames; and its params' text
     reading back as written;
-  - DX7 voices (`src/gui/dx7.h`): a bank dump, a single voice, both in one file and a bank without its header read
+  - DX7 voices (`src/gui/dx7.h`): an operator's Output Level reading as the DX7's output level, 0 to 99 (those under
+    20 too), and typed back onto it; a bank dump, a single voice, both in one file and a bank without its header read
     back as written and packed as the DX7 packs them, junk giving none; and a voice played: INIT VOICE a sine at the
     note and an octave up transposed, its attack ramping in over the DX7's envelope step rather than clicking, a modulator at output levels 60 and 75 putting its first sidebands as far under
     the carrier as J1 against J0 at the DX7's index (within 1 dB), feedback 5's 2nd harmonic where feedback FM puts it,
@@ -552,7 +554,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
     0.62 s, velocity sensitivity 7 taking a note at 64 16 dB under one at
     127, keyboard level scaling at depth 99 (-LIN an octave out, -EXP two and three) within 1 dB of the DX7's and +LIN
     on an operator at full level lifting nothing, the pitch envelope at 74 playing 9 semitones up, velocity sensitivity
-    7 still lifting a carrier at full output level about 6 dB from 100 to 127, waits at the level an envelope holds
+    7 still lifting a carrier at full output level about 6 dB from 100 to 127 (and a slot's lift, with keyboard scaling
+    taking it to the top, taking it past no further than without), waits at the level an envelope holds
     (rates 2 and 3 at 0) leaving its release at rate 60 40 dB down in the DX7's 0.21 s, a decay to silence ending at
     0.67 of a full-level operator's time at OL 60, the tremolo's depth in dB at sensitivities 1, 2 and 3 (2.3, 6 and 9
     at half depth), the detune about 2.6 cents a step at A0, 1.2 at C4 and 0.37 at C8, a fixed operator taking the
@@ -1008,7 +1011,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
   - the Import folder (where Import sysex saves DX7 voices) beside User in the browser's tree, after User's folders,
     listing its own presets and its folders' and none of User's (as User lists none of its), its first crumb showing
     it, its menu offering no Rename or Delete, Save Here saving into it, and the Save dialog's list of folders offering
-    it and its folders after User's;
+    it and its folders after User's; the browser left on it opening on Factory once it is gone, and showing a favorite
+    another instance marks;
   - drawing a Custom wave's partials, at 16 and 64 of them too (the wheel stepping through the counts), the ones a lower count hides kept as they were, the
     edit button (a pencil) by the keyboard switch opening the partial editor and closing it, as another node's tab
     in the inspector does (read off the rendered pixels), and the full-size shape editor hiding the inspector;

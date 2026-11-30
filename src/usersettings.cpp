@@ -392,12 +392,16 @@ UserSettings merged(const UserSettings &base, const UserSettings &mine, const Us
 // The file as this process last read or wrote it: what userSettings differs from it by, this process changed and has
 // yet to write.
 UserSettings asRead;
+uint64_t revision = 0;
 
 } // namespace
 
 UserSettings userSettings;
 
+uint64_t userSettingsRevision() { return revision; }
+
 void readUserSettings() {
+    ++revision;
     const std::filesystem::path file = userSettingsFile();
     if (file.empty())
         return;
@@ -410,6 +414,7 @@ void readUserSettings() {
 }
 
 void writeUserSettings() {
+    ++revision; // what the caller changed, written or not
     const std::filesystem::path file = userSettingsFile();
     if (file.empty())
         return;

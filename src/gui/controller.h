@@ -410,6 +410,9 @@ public:
     virtual bool presetFavorite(int) const { return false; }
     virtual void setPresetFavorite(int, bool) {}
     virtual std::vector<int> recentPresets() const { return {}; }
+    // A number that changes whenever the presets listed, the favorite and recent ones or the user's categories may have
+    // changed, another instance's edits among them: what the editor keeps of them is worked out again then.
+    virtual uint64_t presetsRevision() const { return 0; }
     // The user's own categories, kept in their settings after the built-in ones (see kPresetCategories).
     virtual std::vector<PresetCategory> userCategories() const { return {}; }
     virtual void addUserCategory(const PresetCategory &) {}

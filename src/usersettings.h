@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <utility>
@@ -40,6 +41,10 @@ void readUserSettings();
 // changed the rest, a favorite or a category of theirs among them; userSettings then holds what was written. If the
 // file can't be read or replaced just now, the change stays in userSettings, to go with the next read or write.
 void writeUserSettings();
+
+// A number that rises whenever userSettings may have changed: with each read and write, which every change this process
+// makes goes through, and which take up another process's. Main thread only.
+uint64_t userSettingsRevision();
 
 // What the file says new instances open with: the editor's size and whether the keyboard panel is collapsed (see
 // UserSettings::zoom and UserSettings::keysCollapsed). Any thread: hosts may create instances on any, and it leaves
