@@ -6004,10 +6004,16 @@ void testOpEnvCurve(const std::filesystem::path &dir, Renderer &renderer) {
     const bool holdOff = model.value(paramIndex(0, OpParam::Hold)) == 0.0;
     const double column = std::max(0.25 * (0.1 + 0.3 + 0.4), 0.05);
     const double total = 0.1 + 0.3 + column + 0.4;
+    // Its points on the grid's eighths (each segment at least one), its loop's ends with them.
+    auto onColumn = [](double x) { return std::round(x * 8.0) / 8.0; };
     const int count = static_cast<int>(model.value(shape));
-    const bool filled = holdOff && model.value(mode) == 1.0 && model.value(sustain) == 1.0 && count == 5 &&
+    bool columns = true;
+    for (int i = 0; i < count; ++i)
+        columns = columns && point(i, PointField::X) == onColumn(point(i, PointField::X)) &&
+                  (i == 0 || point(i, PointField::X) > point(i - 1, PointField::X));
+    const bool filled = holdOff && columns && model.value(mode) == 1.0 && model.value(sustain) == 1.0 && count == 5 &&
                         std::abs(timeFromNorm(model.value(length)) - 1.0) < 1e-6 &&
-                        std::abs(point(1, PointField::X) - 0.1 / total) < 1e-9 && point(1, PointField::Y) == 1.0 &&
+                        point(1, PointField::X) == onColumn(0.1 / total) && point(1, PointField::Y) == 1.0 &&
                         point(count - 3, PointField::X) == model.value(loopStart) &&
                         point(count - 2, PointField::X) == model.value(loopEnd) &&
                         point(count - 3, PointField::Y) == 0.0 && point(count - 2, PointField::Y) == 0.0 &&
@@ -6038,7 +6044,7 @@ void testOpEnvCurve(const std::filesystem::path &dir, Renderer &renderer) {
         wheeled.poll();
         wheeled.wheel(detail::opEnvModeButton(1).center(), 1.0f, {});
         const bool up = fresh.value(mode) == 1.0 && static_cast<int>(fresh.value(shape)) == count &&
-                        std::abs(fresh.value(shapeFieldIndex(shape, 1, PointField::X)) - 0.1 / total) < 1e-9;
+                        fresh.value(shapeFieldIndex(shape, 1, PointField::X)) == onColumn(0.1 / total);
         wheeled.wheel(detail::opEnvModeButton(0).center(), -1.0f, {});
         const bool down = fresh.value(mode) == 0.0;
         check(up && down, "the wheel over an operator's ADSR | Curve switches it as a click does, its Curve drawn from "
@@ -6058,8 +6064,8 @@ void testOpEnvCurve(const std::filesystem::path &dir, Renderer &renderer) {
         click(holding, detail::opEnvModeButton(1).center());
         const double heldColumn = 0.25 * (0.1 + 0.2 + 0.3 + 0.4), heldTotal = 0.1 + 0.2 + 0.3 + heldColumn + 0.4;
         auto at = [&](int i, PointField field) { return held.value(shapeFieldIndex(shape, i, field)); };
-        check(static_cast<int>(held.value(shape)) == 6 && std::abs(at(1, PointField::X) - 0.1 / heldTotal) < 1e-9 &&
-                  std::abs(at(2, PointField::X) - 0.3 / heldTotal) < 1e-9 && at(1, PointField::Y) == 1.0 &&
+        check(static_cast<int>(held.value(shape)) == 6 && at(1, PointField::X) == onColumn(0.1 / heldTotal) &&
+                  at(2, PointField::X) == onColumn(0.3 / heldTotal) && at(1, PointField::Y) == 1.0 &&
                   at(2, PointField::Y) == 1.0,
               "an operator's AHDSR with a hold is drawn with its top held as long, and one with Hold Off without");
     }
@@ -6102,6 +6108,41 @@ void testOpEnvCurve(const std::filesystem::path &dir, Renderer &renderer) {
     const bool loopUndone = model.value(loopEnd) == endWas;
     check(shortened && loopUndone, "a drawn envelope's loop's end, dragged on its ENVELOPE tab, snaps to the grid in one "
                                    "undo step");
+    // A loop off the grid's eighths (0.4 to 0.6, as Set as Loop Start and End leave one): moved, both its ends land on
+    // them, as nearly as long as it was; its start dragged left lands on one, the end left where it was; and its start
+    // dragged right up to the end stops on the last column a column before it.
+    {
+        const double startOn = model.value(loopStart), endOn = model.value(loopEnd);
+        const double startWas = 0.4, endWas = 0.6;
+        model.set(loopStart, startWas);
+        model.set(loopEnd, endWas);
+        view.poll();
+        auto onGrid = [](double x) { return std::abs(x * 8.0 - std::round(x * 8.0)) < 1e-9; };
+        const float y = plot.y - 3.0f;
+        const Point middle{plot.x + static_cast<float>(0.5 * (startWas + endWas)) * plot.w, y};
+        drag(view, middle, {middle.x + 0.13f * plot.w, y});
+        const double movedStart = model.value(loopStart), movedEnd = model.value(loopEnd);
+        const bool moved = onGrid(movedStart) && onGrid(movedEnd) && movedStart > startWas &&
+                           std::abs((movedEnd - movedStart) - 0.25) < 1e-9;
+        view.undo();
+        const Point startAt{plot.x + static_cast<float>(startWas) * plot.w, y};
+        drag(view, startAt, {startAt.x - 0.1f * plot.w, y});
+        const bool started = onGrid(model.value(loopStart)) && model.value(loopStart) < startWas &&
+                             model.value(loopEnd) == endWas;
+        view.undo();
+        drag(view, startAt, {plot.x + static_cast<float>(endWas) * plot.w, y});
+        const double stoppedAt = model.value(loopStart);
+        const bool stopped = stoppedAt == 0.375 && model.value(loopEnd) == endWas;
+        view.undo();
+        std::printf("      a loop off the grid: moved to %.4f-%.4f, its start dragged left %d, right up to its end %.4f\n",
+                    movedStart, movedEnd, started, stoppedAt);
+        check(moved && started && stopped && model.value(loopStart) == startWas,
+              "a drawn envelope's loop off the grid, moved or its start dragged on its ENVELOPE tab, lands on the grid's "
+              "columns");
+        model.set(loopStart, startOn);
+        model.set(loopEnd, endOn);
+        view.poll();
+    }
 
     // The newest voice in its loop: a dot on the shape there (and the line across at its level).
     const Point dot{plot.x + static_cast<float>(0.5 * (startWas + endWas)) * plot.w, plot.center().y};

@@ -1046,9 +1046,9 @@ the plain CMake commands and installing into a host are in the [README](README.m
     Sustain, its dot keeping to its curve while a dashed line across moves to the level it puts out (read off the
     rendered pixels);
   - an operator's ENVELOPE tab's ADSR | Curve switching to its drawn envelope in one undo step, drawn from its AHDSR
-    the first time (its points, loop and Length; by the wheel too) and kept as drawn after; One-Shot | Sustain and its sync switch, its
+    the first time (its points, loop and Length, the points on the grid's columns; by the wheel too) and kept as drawn after; One-Shot | Sustain and its sync switch, its
     Length knob setting its length or, synced, its note value, and its Slew knob its slew, Off to begin with; its loop's end dragged on the tab's display onto the
-    grid, one undo step; the newest voice's dot on it (read off the rendered pixels); and its pencil opening its
+    grid, one undo step, and a loop off the grid moved and its start dragged landing on it; the newest voice's dot on it (read off the rendered pixels); and its pencil opening its
     full-size editor in the panel a Curve's takes (as wide as the routing panel, in the row's middle), laid out as a Curve's, its One-Shot | Sustain a list
     there, picked from undoably, the newest voice moving along it repainting the whole of it, its done button and a
     view tab closing it;

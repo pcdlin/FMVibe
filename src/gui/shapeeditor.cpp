@@ -1856,12 +1856,25 @@ void ShapeEditor::drawEnvelope(int op) {
         points.push_back({at * scale, 1.0, bend(OpParam::DecayCurve)});
         at += decay;
         const double level = 2.0 * sustain - 1.0;
-        const double loopStart = at * scale;
-        points.push_back({loopStart, level, 0.0});
+        points.push_back({at * scale, level, 0.0});
         at += column;
-        const double loopEnd = at * scale;
-        points.push_back({loopEnd, level, bend(OpParam::ReleaseCurve)});
+        points.push_back({at * scale, level, bend(OpParam::ReleaseCurve)});
         points.push_back({1.0, -1.0, 0.0});
+        // Its points on the grid's columns, as near their proportions as they go: each segment a column at least while
+        // there are columns enough, else the loop's alone (the others then may jump straight up or down).
+        const int columns = std::max(controller().layout().shapeGridX, 1);
+        const int last = static_cast<int>(points.size()) - 1, loopPoint = last - 2; // the loop's start
+        const bool roomy = last <= columns;
+        auto least = [&](int i) { return roomy || i == loopPoint + 1 ? 1 : 0; }; // the segment ending at point i
+        std::vector<int> col(points.size());
+        for (int i = 1; i < last; ++i)
+            col[i] = std::max(static_cast<int>(std::lround(points[i].x * columns)), col[i - 1] + least(i));
+        col[last] = columns;
+        for (int i = last - 1; i > 0; --i)
+            col[i] = std::max(std::min(col[i], col[i + 1] - least(i + 1)), 0);
+        for (int i = 1; i < last; ++i)
+            points[i].x = static_cast<double>(col[i]) / columns;
+        const double loopStart = points[loopPoint].x, loopEnd = points[loopPoint + 1].x;
         changes.push_back({base, static_cast<double>(points.size())});
         for (int i = 0; i < static_cast<int>(points.size()); ++i) {
             changes.push_back({shapeFieldIndex(base, i, PointField::X), points[i].x});
@@ -2464,36 +2477,56 @@ void ShapeEditor::moveTo(Point p, bool ctrl) {
         break;
     }
     case DragKind::Loop: {
-        // As the SEQ view's loop, on the grid's columns: a new one at least a column long, moved as long as it was and
-        // within the curve, or an end, a column at least from the other. With Shift or Ctrl held, off them, where the
-        // mouse is, its ends still kLoopApart apart. One undo step (see press()).
+        // As the SEQ view's loop, on the grid's columns: a new one at least a column long, moved within the curve, or an
+        // end, a column at least from the other. A loop off the columns (drawn from an AHDSR, or set at a point) lands
+        // on them, both its ends, moved as nearly as long as it was. With Shift or Ctrl held, off them, where the mouse
+        // is, its ends still kLoopApart apart. One undo step (see press()).
         const int shape = w.a;
         const bool free = drag_.loopFree;
-        const double column = 1.0 / controller().layout().shapeGridX;
-        const double apart = free ? kLoopApart : column;
+        const int columns = std::max(controller().layout().shapeGridX, 1);
         auto along = [&](Point at) { return std::clamp(shapeXAt(shape, at), 0.0, 1.0); };
+        auto onColumn = [&](long long k) { return static_cast<double>(k) / columns; }; // as loopColumn() puts them
         const double at = free ? along(p) : loopColumn(shape, p);
         const double from = free ? along(drag_.start) : drag_.loopFrom;
         LfoLoop loop = drag_.loopWas;
         switch (drag_.loopGrab) {
         case LoopGrab::New:
             loop = {std::min(from, at), std::max(from, at)};
-            if (loop.end - loop.start < apart - 1e-9)
+            if (loop.end - loop.start < (free ? kLoopApart : 1.0 / columns) - 1e-9)
                 return;
             break;
         case LoopGrab::Move: {
             const double length = drag_.loopWas.end - drag_.loopWas.start;
             const double moved = shapeXAt(shape, p) - shapeXAt(shape, drag_.start);
-            const double by = free ? moved : std::round(moved / column) * column;
-            loop.start = std::clamp(drag_.loopWas.start + by, 0.0, 1.0 - length);
-            loop.end = loop.start + length;
+            if (free) {
+                loop.start = std::clamp(drag_.loopWas.start + moved, 0.0, 1.0 - length);
+                loop.end = loop.start + length;
+                break;
+            }
+            const long long span = std::max(std::llround(length * columns), 1LL);
+            const long long first = std::clamp(std::llround((drag_.loopWas.start + moved) * columns), 0LL,
+                                               static_cast<long long>(columns) - span);
+            loop = {onColumn(first), onColumn(first + span)};
             break;
         }
         case LoopGrab::Start:
-            loop.start = std::max(std::min(at, loop.end - apart), 0.0);
+            if (free) {
+                loop.start = std::max(std::min(at, loop.end - kLoopApart), 0.0);
+                break;
+            }
+            // The last column a column at least before the end, wherever the end is.
+            loop.start = onColumn(std::max(std::min(std::llround(at * columns),
+                                                    static_cast<long long>(std::floor(loop.end * columns + 1e-9)) - 1),
+                                           0LL));
             break;
         case LoopGrab::End:
-            loop.end = std::min(std::max(at, loop.start + apart), 1.0);
+            if (free) {
+                loop.end = std::min(std::max(at, loop.start + kLoopApart), 1.0);
+                break;
+            }
+            loop.end = onColumn(std::min(std::max(std::llround(at * columns),
+                                                  static_cast<long long>(std::ceil(loop.start * columns - 1e-9)) + 1),
+                                         static_cast<long long>(columns)));
             break;
         }
         const auto [start, end] = loopParams(shape);
