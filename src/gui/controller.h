@@ -304,13 +304,38 @@ inline double clampTempo(double bpm) {
 // Where the user manual is online, the released version's (as the README links it).
 inline constexpr const char *kManualUrl = "https://pcdlin.github.io/FMVibe/manual.html";
 
-// A preset in the library: a factory preset, built in, or a .fmv file in the preset folder or one of its subfolders.
+// A preset in the library: a factory preset, built in, or a .fmv file in the preset folder (User) or the Import folder
+// beside it, or one of their subfolders.
 struct PresetEntry {
     std::string name;   // the file's name without .fmv, or the factory preset's
-    std::string folder; // the subfolder it is in, its parts joined by '/', "" at the top (and for a factory preset)
+    std::string folder; // the folder it is in (see kImportFolder), "" at the preset folder's top (and for a factory preset)
     bool factory = false;
     PresetInfo info;    // as its file has it
 };
+
+// A folder of the library is named by its parts joined by '/', from the preset folder (User, "" itself). The Import
+// folder, beside the preset folder (where Import sysex saves the presets of DX7 voices, see PluginCore::importDx7()), is
+// named kImportFolder, and its subfolders with that as their first part (":import/rom1a"). No folder of the preset folder
+// has that name: a name can't hold ':' (see PresetLibrary::validName()).
+inline constexpr std::string_view kImportFolder = ":import";
+// Whether `folder` is the Import folder or one of its subfolders.
+inline bool importFolder(std::string_view folder) {
+    return folder.starts_with(kImportFolder) &&
+           (folder.size() == kImportFolder.size() || folder[kImportFolder.size()] == '/');
+}
+// Whether `folder` is one at the top of the library's tree, which can't be renamed or deleted: User or Import.
+inline bool rootFolder(std::string_view folder) { return folder.empty() || folder == kImportFolder; }
+// Whether the folder `f` is `folder` or in it: the preset folder ("") holds its own subfolders, not Import's.
+inline bool folderHolds(std::string_view folder, std::string_view f) {
+    if (folder.empty())
+        return !importFolder(f);
+    return f.starts_with(folder) && (f.size() == folder.size() || f[folder.size()] == '/');
+}
+// A folder as it sorts: each folder right after the one it is in, by name whatever the case, and Import's after all of
+// the preset folder's.
+std::string folderSortKey(const std::string &folder);
+// A folder as the editor names it in full: User or Import, then its parts, " / " between them.
+std::string folderLabel(const std::string &folder);
 
 // The file dialogs a host window opens for the presets: Load's and Save's (a preset's file), and the overflow menu's
 // Import sysex (a DX7 sysex file, see PluginCore::importDx7()).
@@ -334,7 +359,7 @@ public:
     // Imports DX7 sysex files: each one's voices saved as presets, and the first voice saved loaded. How many of the
     // files had their voices saved (0 where none could be).
     virtual int importDx7(const std::vector<std::wstring> &) { return 0; }
-    // The folder importDx7() would save a sysex file's presets into (such as "Syx/rom1a"), where it exists
+    // The folder importDx7() would save a sysex file's presets into (such as ":import/rom1a"), where it exists
     // already, so the import overwrites what it holds; else empty.
     virtual std::string existingDx7Folder(const std::wstring &) const { return {}; }
     // Whether presets are files that can be written (not in the browser demo, whose dialog only says so).
@@ -354,12 +379,12 @@ public:
     virtual std::string presetName() const = 0;
     virtual bool loadPresetAt(int index) = 0;
     virtual std::wstring presetFolder() const = 0;
-    // Shows the preset folder's subfolder `folder` (its parts joined by '/', "" the preset folder) in Explorer.
+    // Shows the library's folder `folder` (see kImportFolder: "" the preset folder) in Explorer.
     virtual void openPresetFolder(const std::string &) {}
     // Shows the preset's file in Explorer, picked: not a factory preset's, which has none.
     virtual void showPresetFile(int) {}
-    // The preset folder's subfolders, as the last scan found them, empty ones too: each its parts joined by '/', every
-    // folder after the one it is in, by name.
+    // The preset folder's subfolders, then the Import folder (kImportFolder) and its subfolders where it is there, as
+    // the last scan found them, empty ones too: every folder after the one it is in, by name (see folderSortKey()).
     virtual std::vector<std::string> presetFolders() const { return {}; }
     // Makes the subfolder `folder` (its parts joined by '/') and scans again; false if it can't be made.
     virtual bool makePresetFolder(const std::string &) { return false; }

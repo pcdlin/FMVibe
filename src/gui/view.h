@@ -901,7 +901,7 @@ private:
     // the View's Import DX7 11 and Import overwrite 12.
     int confirm_ = -1;
     std::vector<std::wstring> importPaths_; // the sysex files ImportOverwrite asks about
-    std::string importFolder_;              // and the folder they overwrite (such as "Syx/rom1a"), where one
+    std::string importFolder_;              // and the folder they overwrite (such as ":import/rom1a", see kImportFolder), where one
     int importFolders_ = 0;                 // how many they overwrite
     bool seqTabPressedShown_ = false; // the SEQ view showed as a view tab was last pressed (see doubleClick())
     Panel *confirmFrom_ = nullptr; // the panel that asked (see askConfirm()), or none for the View's own questions

@@ -709,7 +709,7 @@ void View::paintConfirm(Canvas &c) {
            words       ? words->title
            : overwrite ? trf(Str::ConfirmOverwriteTitle, {presetStore().presetName()})
            : import    ? (importFolders_ > 1 ? trf(Str::ConfirmImportFoldersTitle, {std::to_string(importFolders_)})
-                                             : trf(Str::ConfirmOverwriteTitle, {importFolder_}))
+                                             : trf(Str::ConfirmOverwriteTitle, {folderLabel(importFolder_)}))
                        : std::string(tr(Str::ConfirmTitle)),
            kTextHeading, kText, Align::Left, true);
     float y = panel.y + 48.0f;

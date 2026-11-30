@@ -126,7 +126,7 @@ frame — would let the rest be measured rather than listened to, and is worth b
 ## 6. Importer experience left
 
 - **Category**: guessed from the voice's name, else from the carriers' envelopes (no sustain: Pluck; slow attack: Pad;
-  else Lead or Keys). Not done: every import lands in the `Syx` folder unsorted.
+  else Lead or Keys). Not done: every import lands in the Import folder unsorted.
 - **File limits**: refuse files over 1 MB and read at most 1024 voices. Today up to 16 MB and no cap.
 - **Names**: repeated spaces collapsed. Today they are kept.
 - **Re-importing a bank**: the decision was a new folder each time; what shipped asks before overwriting the old one.

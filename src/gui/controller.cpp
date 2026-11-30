@@ -1,9 +1,29 @@
 #include "controller.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 namespace fmvibe::gui {
+
+std::string folderSortKey(const std::string &folder) {
+    std::string key(1, importFolder(folder) ? '\x02' : '\x01');
+    for (char ch : folder)
+        key += ch == '/' ? '\x01' : static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return key;
+}
+
+std::string folderLabel(const std::string &folder) {
+    const bool imported = importFolder(folder);
+    std::string label(tr(imported ? Str::PresetsImport : Str::PresetsUser));
+    for (size_t at = imported ? kImportFolder.size() + 1 : 0; at <= folder.size() && !folder.empty();) {
+        const size_t end = std::min(folder.find('/', at), folder.size());
+        if (end > at)
+            label += " / " + folder.substr(at, end - at);
+        at = end + 1;
+    }
+    return label;
+}
 
 namespace {
 

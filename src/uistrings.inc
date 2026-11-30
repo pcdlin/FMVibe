@@ -627,7 +627,6 @@ STR(SourceNameOp, "Op {1}") // an operator's output as a modulation source
 STR(MacroDefaultName, "Macro {1}") // until it is given a name of its own
 STR(PresetInit, "- Init -") // the preset bar, with no preset loaded
 STR(PresetDx7Voice, "Voice {1} from {2}") // an imported voice's description: its place in the file, the file
-STR(PresetsDx7Folder, "Syx") // the folder of the preset folder imported DX7 files go into
 
 STR(ThemeMidnight, "Midnight")
 STR(ThemeLight, "Light")
@@ -971,6 +970,7 @@ STR(PresetsFolders, "FOLDERS")
 STR(PresetsCategories, "CATEGORIES")
 STR(PresetsFactory, "Factory") // the factory presets' folder in the browser's tree
 STR(PresetsUser, "User") // the preset folder itself, atop its subfolders in the tree
+STR(PresetsImport, "Import") // the folder beside the preset folder that imported DX7 voices go into, after User in the tree
 STR(PresetsSubfolders, "Subfolders") // the switch: a folder lists its subfolders' presets too
 STR(PresetsClear, "Clear") // takes the category filters off
 STR(PresetsNoneCategory, "None") // presets without a category

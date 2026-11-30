@@ -2591,7 +2591,9 @@ what it started goes on.
   brings back the straight line. Its right-click menu, and its handle's, make it unipolar or bipolar, as the note
   source's do.
 - **Presets**: the library holds the factory presets, built into the plugin, and the `.fmv` files in
-  `Documents\FMVibe\presets` and its subfolders. The factory presets show under **Factory**, as a subfolder's would;
+  `Documents\FMVibe\presets` and its subfolders, and in the **Import** folder beside it, `Documents\FMVibe\import`,
+  where Import sysex saves DX7 voices (see DX7 import, below), and its subfolders. The factory presets show under
+  **Factory**, as a subfolder's would;
   nothing of them is written into the folder, which FMVibe makes only when a file dialog needs it
   (empty: it holds the presets saved there). Each factory preset is in one or two categories (see Preset info, below):
   Bass, Drum, FX, Keys (bells and organs too), Lead (brass too), Pad (moving textures too), Pluck and Seq
@@ -2713,10 +2715,12 @@ what it started goes on.
     when the folder picked has gone), the folder tree opened down to it, with the preset loaded picked; **Show in
     Browser** opens it on the preset's folder.
     - The **sidebar**: **All**, **Favorites** and **Recent** (the presets loaded last, the last first), then
-      **FOLDERS**, a tree of **Factory** and **User** (the preset folder) with every subfolder at any depth, each
+      **FOLDERS**, a tree of **Factory**, **User** (the preset folder) and, once it is there, **Import** (the
+      folder beside it, after User's subfolders; User lists none of its presets, as Import lists none of User's) with
+      every subfolder at any depth, each
       opened and closed by its chevron and with how many presets it holds, and its **+**, which makes a new folder in
       the folder shown; a folder's right-click menu (none on Factory) offers **New Folder** (one in it, the browser
-      showing the folder it makes one in) and **Open in Explorer**, and on a subfolder **Rename…** (a form holding its
+      showing the folder it makes one in) and **Open in Explorer**, and on a subfolder (not User or Import themselves) **Rename…** (a form holding its
       name; a name another folder there has is refused, and the presets in it, the favorites and recent presets among
       them, go with it) and **Delete…** (asking first, with how many presets go with it, then moving it to the Recycle
       Bin; they leave the favorites and recent presets, and a patch that was one of them stays as it sounds, as an
@@ -2778,11 +2782,12 @@ what it started goes on.
     characters are used) and **Folder**. The author is the preset's (a factory preset's copy's FMVibe); for a preset
     without one, it is the author the user typed into the dialog last (kept in the user's settings, which every
     instance shares, once a preset is saved with an author typed in; empty until then). The folder is a list button
-    naming it from User down ("User / Live Set / Act 1"): the preset's own folder to begin with, for a preset of the
+    naming it from User or Import down ("User / Live Set / Act 1"): the preset's own folder to begin with, for a preset of the
     user's; else the folder the browser was left on, if it was left on one; else User (Save Here… picks the folder
     the browser shows). Its list opens under it (over
     it where the editor ends), eight rows at most, scrolling under the wheel: Factory, locked, then User and every
-    subfolder, the one picked marked, then **New Folder** under a line, which makes a folder in the one picked and
+    subfolder, then Import and its subfolders once it is there, the one picked marked, then **New Folder** under a
+    line, which makes a folder in the one picked and
     picks it. A click on a folder picks it and closes the list; Escape or a click around the list closes it alone.
     Folders are renamed and deleted in the browser. A name the folder already has says so, and the button reads
     **Replace**. Tab moves on to the next text field (Name, Author, Description, then round to Name) and Shift+Tab back
@@ -2804,9 +2809,10 @@ what it started goes on.
     in the preset folder, titled Import sysex, which takes several files at once (on Linux, zenity's and kdialog's
     `--multiple`). It reads every 32-voice bank dump and single-voice dump in each file picked (or a bank's 4096
     bytes without their header; checksums aren't required, as many
-    banks in circulation have wrong ones), saves each voice as a sparse preset into the preset folder's **Syx**
-    folder, in a folder named as its file (where such folders exist already, from earlier imports, the confirm dialog
-    asks once first that the import will overwrite all files in them, naming the folder where there is one and
+    banks in circulation have wrong ones), saves each voice as a sparse preset into the **Import** folder beside
+    the preset folder (`Documents\FMVibe\import`, `gui::kImportFolder`, which the browser and the Save dialog show
+    beside User), in a folder named as its file (where such folders exist already, from earlier imports, the confirm
+    dialog asks once first that the import will overwrite all files in them, naming the folder ("Import / rom1a") where there is one and
     counting them where there are more; `PresetStore::existingDx7Folder()`), named by its place in the
     file and its name ("07 E.PIANO 1"), its description "Voice 07 from <file>", and loads the first voice of the
     first file in their names' order, so the preset bar's arrows step through the rest. Files without voices, or
@@ -3035,7 +3041,8 @@ of the host's drawn through Cairo (XWayland included; no Wayland and no GTK is l
   host, never inside it. While one is open the editor dims under a veil that says where it went ("A dialog is open",
   "Alt+Tab to show it, Esc to close it"); Escape closes it. With neither tool installed the editor says so for a moment
   ("install zenity or kdialog for file dialogs") and nothing opens; the preset browser's own Save dialog still works.
-- **The preset folder** is `$XDG_DATA_HOME/FMVibe/presets` (else `~/.local/share/FMVibe/presets`) and the **settings**
+- **The preset folder** is `$XDG_DATA_HOME/FMVibe/presets` (else `~/.local/share/FMVibe/presets`), the Import
+  folder `import` beside it, and the **settings**
   are `$XDG_CONFIG_HOME/FMVibe/settings.txt` (else `~/.config/FMVibe/settings.txt`). Deleting a preset folder moves it
   to the freedesktop Trash where there is one for it, else deletes it.
 - **The editor's clock** is the host's: CLAP's timer-support, VST3's `Linux::IRunLoop` (a 16 ms timer), with a fallback

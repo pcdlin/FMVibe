@@ -56,6 +56,9 @@ public:
 
     // The preset folder, or "" when Windows doesn't say where the documents are.
     static std::wstring folderPath();
+    // The Import folder beside it (Documents\FMVibe\import), where imported DX7 voices' presets go (see
+    // gui::kImportFolder), or "" with no preset folder.
+    static std::wstring importPath();
     // Makes the preset folder if it isn't there yet (empty: the factory presets aren't written into it).
     static void makeFolder();
     // The "file" of the factory preset named `name`.
@@ -66,8 +69,8 @@ public:
     // versions up to 0.11 wrote them out: projects saved then name it.
     static std::wstring resolve(const std::wstring &file);
 
-    // The file of the preset `name` in the subfolder `folder` (its parts joined by '/'), or "" for a name or a folder
-    // that can't be a file's (see validName()).
+    // The file of the preset `name` in the library's folder `folder` (see gui::kImportFolder), or "" for a name or a
+    // folder that can't be a file's (see validName()).
     static std::wstring presetFile(const std::string &folder, const std::string &name);
     // Whether `name` can be a file's or a folder's name: not empty, none of the characters Windows refuses in one,
     // nor a name it keeps for itself.
@@ -76,26 +79,29 @@ public:
     // is made or renamed to that, since the library takes the files named as a factory preset in it for the built-in ones.
     static bool oldFactorySubfolder(const std::string &folder);
 
-    // Lists the factory presets and the folder's presets, each with its info, and the folder's subfolders. Of the
+    // Lists the factory presets, the folder's presets and the Import folder's, each with its info, and the folders'
+    // subfolders (the Import folder too, where it is there). Of the
     // Factory subfolder versions up to 0.11 wrote the factory presets into, it leaves out the files named as a factory
     // preset (see resolve()), and the subfolder too unless it holds anything else. A file's info is read again only
     // once the file has changed. The folder isn't made for it.
     void rescan();
-    // Shows the folder, or its subfolder `folder`, made first if it isn't there yet.
+    // Shows the library's folder `folder` ("" the preset folder), made first if it isn't there yet.
     void openFolder(const std::string &folder = {});
     // Shows the entry's file in Explorer, picked.
     void showFile(int index) const;
     // Makes the subfolder `folder` and scans again.
     bool makeFolder(const std::string &folder);
-    // Renames the subfolder `from` to `to`, and moves one into the Recycle Bin with all it holds; each scans again.
+    // Renames the subfolder `from` to `to`, and moves one into the Recycle Bin with all it holds; each scans again. Not
+    // the preset folder or the Import folder themselves.
     bool renameFolder(const std::string &from, const std::string &to);
     bool deleteFolder(const std::string &folder);
-    // The subfolder `folder`'s path ("" the preset folder's), or "" for a name that can't be one.
+    // The library's folder `folder`'s path ("" the preset folder's), or "" for a name that can't be one.
     static std::wstring subfolderPath(const std::string &folder);
-    // The factory presets first, then the top folder's presets, then each subfolder's, each by name.
+    // The factory presets first, then the top folder's presets, then each subfolder's, then the Import folder's, each by
+    // name.
     const std::vector<gui::PresetEntry> &entries() const { return entries_; }
     const std::vector<std::wstring> &files() const { return files_; }
-    // The subfolders, each after the one it is in, by name.
+    // The subfolders, then the Import folder and its subfolders, each after the one it is in, by name.
     const std::vector<std::string> &folders() const { return folders_; }
     // The entry whose file `file` is, or -1 for "" or a file from elsewhere.
     int indexOf(const std::wstring &file) const;
@@ -114,9 +120,5 @@ private:
     // The factory presets' infos, read once.
     std::vector<gui::PresetInfo> factoryInfos_;
 };
-
-// A folder's path (its parts joined by '/') as it sorts: each folder right after the one it is in, by name whatever
-// the case.
-std::string folderSortKey(const std::string &folder);
 
 } // namespace fmvibe

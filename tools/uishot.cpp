@@ -119,7 +119,7 @@ public:
         std::string bank; // the tests' names are ASCII
         for (wchar_t c : path.substr(0, path.find(L'.')))
             bank += static_cast<char>(c);
-        return path == L"new.syx" ? std::string() : "Syx/" + bank;
+        return path == L"new.syx" ? std::string() : std::string(kImportFolder) + "/" + bank;
     }
     int sysexImports = 0; // files imported (imports counts the dialogs asked for)
     // As the plugin does: a preset saved is the patch's preset, unchanged. Unless writing is to fail.
@@ -173,9 +173,14 @@ public:
     // The library's folders, favorites, recent presets and the user's categories and name, as the plugin keeps them.
     std::vector<std::string> folders;
     std::vector<std::string> presetFolders() const override { return folders; }
+    // As the plugin sorts them: the preset folder's, then Import's.
+    void sortFolders() {
+        std::sort(folders.begin(), folders.end(),
+                  [](const std::string &a, const std::string &b) { return folderSortKey(a) < folderSortKey(b); });
+    }
     bool makePresetFolder(const std::string &folder) override {
         folders.push_back(folder);
-        std::sort(folders.begin(), folders.end());
+        sortFolders();
         return true;
     }
     static bool inFolder(const std::string &f, const std::string &folder) {
@@ -188,7 +193,7 @@ public:
         for (PresetEntry &e : library)
             if (!e.factory && inFolder(e.folder, from))
                 e.folder = to + e.folder.substr(from.size());
-        std::sort(folders.begin(), folders.end());
+        sortFolders();
         return true;
     }
     bool deletePresetFolder(const std::string &folder) override {
@@ -14806,6 +14811,84 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
           "deletes folders, asking first, Factory having none");
 }
 
+// The Import folder, where Import sysex saves DX7 voices' presets: beside User in the browser's tree (after User's own
+// folders), listing its presets and its folders' and none of User's, as User lists none of its; its crumbs, its tree
+// menu offering no Rename or Delete for it (as for User); and the Save sheet's list of folders offering it and its
+// folders after User's, a preset saved there going into it, as Save Here on it does.
+void testImportFolder(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    model.library = {{"Bell", "", true, {}},
+                     {"Grain", "", false, {}},
+                     {"Sub", "Zeta", false, {}},
+                     {"Strings", std::string(kImportFolder), false, {}},
+                     {"Brass 1", std::string(kImportFolder) + "/rom1a", false, {}},
+                     {"E.Piano 1", std::string(kImportFolder) + "/rom1a", false, {}}};
+    model.folders = {std::string(kImportFolder) + "/rom1a", "Zeta", std::string(kImportFolder)};
+    model.sortFolders();
+    const bool sorted = model.folders == std::vector<std::string>{"Zeta", std::string(kImportFolder),
+                                                                  std::string(kImportFolder) + "/rom1a"};
+    const bool labelled = folderLabel(std::string(kImportFolder) + "/rom1a") ==
+                              std::string(tr(Str::PresetsImport)) + " / rom1a" &&
+                          folderLabel("Zeta") == std::string(tr(Str::PresetsUser)) + " / Zeta" &&
+                          importFolder(":import/rom1a") && !importFolder(":imports") && !importFolder("import") &&
+                          folderHolds("", "Zeta") && !folderHolds("", ":import/rom1a") &&
+                          folderHolds(":import", ":import/rom1a") && !folderHolds("Zeta", "Zetas");
+    check(sorted && labelled, "the Import folder's folders sort after User's, and are named from Import");
+
+    View view(model);
+    const Point away{600.0f, 960.0f};
+    auto treeRow = [&](int row) { return Point{300.0f, 215.0f + row * 26.0f + 13.0f}; };
+    auto listed = [&](std::initializer_list<const char *> names) {
+        std::vector<int> want;
+        for (const char *name : names)
+            want.push_back(libraryIndex(model, name));
+        return view.browserListed() == want;
+    };
+    click(view, detail::kPresetName.center()); // the browser, on Factory: Factory, User and Import in the tree
+    click(view, treeRow(1));                   // User, opened: Zeta under it, Import after
+    const bool userOnly = listed({"Grain", "Sub"});
+    click(view, treeRow(3)); // Import, opened: rom1a under it
+    const bool importAll = listed({"Strings", "Brass 1", "E.Piano 1"});
+    view.mouseMove(away, {});
+    const bool shot = renderer.save(view, dir / "23n-browser-import.png");
+    const std::vector<MenuItem> importMenu = view.contextMenu(treeRow(3));
+    const bool rootMenu = importMenu.size() == 2; // New Folder and Show in Explorer, no Rename or Delete
+    const std::vector<MenuItem> bankMenu = view.contextMenu(treeRow(4));
+    const bool subMenu = bankMenu.size() == 5;
+    click(view, treeRow(4)); // rom1a
+    const bool bank = listed({"Brass 1", "E.Piano 1"}) &&
+                      model.browserPlace == "folder:" + std::string(kImportFolder) + "/rom1a";
+    // Its first crumb, Import (where the paint put it), back to the Import folder.
+    view.mouseMove(away, {});
+    renderer.save(view, dir / "23n-browser-import-bank.png");
+    click(view, {424.0f + 12.0f, 42.0f + 52.0f + 18.0f});
+    const bool crumb = listed({"Strings", "Brass 1", "E.Piano 1"});
+    // Save Here on it: into the Import folder.
+    model.loadPresetAt(libraryIndex(model, "Grain"));
+    click(view, treeRow(3));
+    const float bottom = 42.0f + std::min(600.0f, view.height() - 54.0f);
+    click(view, {849.0f, bottom - 62.0f + 31.0f}); // Save Here
+    const bool sheet = view.saveShown();
+    type(view, "Sketch");
+    view.typeKey(View::Key::Enter);
+    const bool savedHere = model.savedIn == kImportFolder;
+    // The Save sheet's list: Factory's, User's, Zeta's, Import's and rom1a's rows; rom1a picked, saved there.
+    clickMenu(view, kMenuSaveAs);
+    const SaveSheetAt at = saveSheet(2);
+    click(view, at.folder().center());
+    view.mouseMove(away, {});
+    const bool listShot = renderer.save(view, dir / "23n-save-folder-import.png");
+    click(view, at.listRow(4));
+    const bool picked = !view.saveFolderListShown() && view.saveShown();
+    type(view, "Sketch 2");
+    view.typeKey(View::Key::Enter);
+    const bool savedIn = model.savedIn == std::string(kImportFolder) + "/rom1a";
+    check(userOnly && importAll && shot && rootMenu && subMenu && bank && crumb && sheet && savedHere && listShot &&
+              picked && savedIn,
+          "the Import folder shows beside User in the browser's tree, listing its own presets, with no Rename or "
+          "Delete, and the Save sheet saves into it and its folders");
+}
+
 // The preset library's parts in every theme: the bar (and its tooltip), the info card of the user's preset and of a
 // factory one, the browser (and filtered by category), the New Folder and New Category forms, the Save sheet (and its
 // list of folders) and Edit Info, into presets-<theme>-<part>.png.
@@ -18504,6 +18587,7 @@ void run(const std::filesystem::path &dir, float scale) {
     testModPill(dir, renderer);
     testRatioDisplay(dir, renderer);
     testPresetLibrary(dir, renderer);
+    testImportFolder(dir, renderer);
     renderPresetThemes(dir, renderer);
     testTempo(dir, renderer);
 }
@@ -18541,6 +18625,7 @@ int main(int argc, char **argv) {
     } else if (argc > 3 && std::strcmp(argv[3], "--library") == 0) { // only the preset library's
         Renderer renderer(scale);
         testPresetLibrary(dir, renderer);
+        testImportFolder(dir, renderer);
         renderPresetThemes(dir, renderer);
     } else {
         run(dir, scale); // COM objects die before CoUninitialize

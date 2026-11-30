@@ -1531,7 +1531,8 @@ to hear the patch's tuning, switch **Tuning (MTS-ESP)** off.
 The preset library holds:
 
 - the **factory presets**, built into the plugin and listed under **Factory**;
-- your own presets: `.fmv` files in `Documents\FMVibe\presets` and its subfolders.
+- your own presets: `.fmv` files in `Documents\FMVibe\presets` and its subfolders, listed under **User**;
+- imported DX7 voices: `.fmv` files in `Documents\FMVibe\import` and its subfolders, listed under **Import**.
 
 Factory presets are read-only. Saving a changed factory preset saves a new preset instead.
 
@@ -1556,8 +1557,9 @@ The browser opens where you left it.
   includes presets in subfolders.
 - **Sidebar**:
   - **All**, **Favorites** and **Recent**.
-  - **FOLDERS**: Factory and User, with every subfolder. The **+** makes a new folder. Right-click a folder to open
-    it in Explorer, make a subfolder, rename it or delete it.
+  - **FOLDERS**: Factory, User and Import (once you have imported DX7 voices), with every subfolder. The **+**
+    makes a new folder. Right-click a folder to open it in Explorer, make a subfolder, rename it or delete it. User
+    and Import themselves can't be renamed or deleted.
   - **CATEGORIES**: click one or more to filter the list; **Clear** removes the filters. Your own categories show
     an **×** under the mouse to remove them.
 - **List**: each preset's name, description, category, favorite star and author. Click to load (the browser stays
@@ -1596,8 +1598,9 @@ FMVibe can play voices made for the Yamaha DX7.
 
 1. Choose **Import sysex...** in the **...** menu and pick one or more DX7 sysex files (`.syx`), each a bank of 32
    voices or a single voice. Hold Ctrl or Shift to pick several.
-2. FMVibe saves each voice as a preset in the **Syx** folder of your preset folder, in a folder named after its
-   file. The presets are numbered and named after their voices, such as "07 E.PIANO 1".
+2. FMVibe saves each voice as a preset in the **Import** folder, in a folder named after its file. The presets
+   are numbered and named after their voices, such as "07 E.PIANO 1". The browser and the Save dialog list Import
+   beside User.
 3. The first voice of the first file, in name order, loads. Use the preset bar's arrows to step through the others,
    or find them in the browser.
 
@@ -1814,9 +1817,10 @@ stops held notes.
 | Projects only | Oversampling, MPE and MTS-ESP settings, the preset the patch came from and whether it changed. |
 | Personal settings file | Theme, hue, glow, lines, grid, handle size, window size, whether the keyboard strip is collapsed, favorites, recent presets, your categories, where the browser opens. |
 
-On Windows the preset folder is `Documents\FMVibe\presets` and the settings file `%APPDATA%\FMVibe\settings.txt`. On
-Linux they are `~/.local/share/FMVibe/presets` and `~/.config/FMVibe/settings.txt` (or `$XDG_DATA_HOME` /
-`$XDG_CONFIG_HOME` where set).
+On Windows the preset folder is `Documents\FMVibe\presets`, the Import folder `Documents\FMVibe\import` and the
+settings file `%APPDATA%\FMVibe\settings.txt`. On Linux they are `~/.local/share/FMVibe/presets`,
+`~/.local/share/FMVibe/import` and `~/.config/FMVibe/settings.txt` (or `$XDG_DATA_HOME` / `$XDG_CONFIG_HOME` where
+set).
 
 ### CPU
 

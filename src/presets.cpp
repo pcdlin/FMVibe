@@ -357,6 +357,11 @@ std::wstring PresetLibrary::folderPath() {
 #endif
 }
 
+std::wstring PresetLibrary::importPath() {
+    const std::wstring presets = folderPath();
+    return presets.empty() ? std::wstring() : wideOf(pathOf(presets).parent_path() / "import");
+}
+
 void PresetLibrary::makeFolder() {
     const std::wstring folder = folderPath();
     std::error_code error;
@@ -399,13 +404,6 @@ std::wstring PresetLibrary::resolve(const std::wstring &file) {
     return file;
 }
 
-std::string folderSortKey(const std::string &folder) {
-    std::string key;
-    for (char ch : folder)
-        key += ch == '/' ? '\x01' : static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    return key;
-}
-
 bool PresetLibrary::validName(const std::string &name) {
     if (name.empty() || name.size() > 120 || name.back() == '.' || name.back() == ' ' || name.front() == ' ')
         return false;
@@ -426,11 +424,13 @@ bool PresetLibrary::oldFactorySubfolder(const std::string &folder) {
 }
 
 std::wstring PresetLibrary::presetFile(const std::string &folder, const std::string &name) {
-    const std::wstring top = folderPath();
+    // The Import folder's first part names it, not a folder of the preset folder.
+    const bool imported = gui::importFolder(folder);
+    const std::wstring top = imported ? importPath() : folderPath();
     if (top.empty() || !validName(name))
         return {};
     std::filesystem::path path(pathOf(top));
-    for (size_t at = 0; at < folder.size();) {
+    for (size_t at = imported ? gui::kImportFolder.size() + 1 : 0; at < folder.size();) {
         const size_t end = std::min(folder.find('/', at), folder.size());
         const std::string part = folder.substr(at, end - at);
         if (!validName(part))
@@ -464,30 +464,34 @@ void PresetLibrary::rescan() {
     for (size_t n = 0; n < factory.size(); ++n)
         found.push_back({{factory[n].name, {}, true, factoryInfos_[n]}, factoryFile(factory[n].name)});
     std::map<std::wstring, KnownInfo> known; // the files found this time, so those gone are forgotten
-    const std::wstring folderName = folderPath();
-    if (!folderName.empty()) {
-        const fs::path folder(pathOf(folderName));
-        const std::wstring oldFactory = wideOf(oldFactoryFolder(folderName));
+    // The presets and subfolders under `top`, each folder named from `root` (see gui::kImportFolder).
+    auto scan = [&](const fs::path &top, const std::string &root, const std::wstring &oldFactory) {
+        auto named = [&](const fs::path &relative) { // a folder's name as the library has it
+            const std::string sub = relative.empty() || relative == L"." ? std::string() : utf8(relative, true);
+            return root.empty() ? sub : sub.empty() ? root : root + "/" + sub;
+        };
         std::error_code error;
-        for (fs::recursive_directory_iterator it(folder, fs::directory_options::skip_permission_denied, error), end;
+        for (fs::recursive_directory_iterator it(top, fs::directory_options::skip_permission_denied, error), end;
              !error && it != end; it.increment(error)) {
             std::error_code fileError;
             if (it->is_directory(fileError)) {
-                const std::string sub = utf8(it->path().lexically_relative(folder), true);
-                if (!sub.empty())
-                    folders_.push_back(sub);
+                const std::string sub = utf8(it->path().lexically_relative(top), true);
+                // A folder named as the Import folder (made by hand, where a name can hold ':') would pass for it.
+                if (root.empty() && gui::importFolder(sub))
+                    it.disable_recursion_pending();
+                else if (!sub.empty())
+                    folders_.push_back(named(it->path().lexically_relative(top)));
                 continue;
             }
             if (!it->is_regular_file(fileError) || lowered(wideOf(it->path().extension())) != L".fmv")
                 continue;
             // A factory preset an earlier version wrote out, whatever has become of it: the list has it built in. The
             // user's own presets beside them are theirs, and listed.
-            if (samePath(wideOf(it->path().parent_path().lexically_normal()), oldFactory) &&
+            if (!oldFactory.empty() && samePath(wideOf(it->path().parent_path().lexically_normal()), oldFactory) &&
                 factoryPresetNamed(utf8(it->path().stem())))
                 continue;
             const std::wstring file = wideOf(it->path().lexically_normal());
-            const fs::path parent = it->path().parent_path().lexically_relative(folder);
-            const std::string sub = parent.empty() || parent == L"." ? std::string() : utf8(parent, true);
+            const std::string sub = named(it->path().parent_path().lexically_relative(top));
             std::string name = utf8(it->path().stem());
             if (name.empty()) // a name with no UTF-8 form can't be shown
                 continue;
@@ -509,6 +513,12 @@ void PresetLibrary::rescan() {
                 known[file] = std::move(now);
             found.push_back(std::move(f));
         }
+    };
+    const std::wstring folderName = folderPath();
+    if (!folderName.empty()) {
+        const fs::path folder(pathOf(folderName));
+        const std::wstring oldFactory = wideOf(oldFactoryFolder(folderName));
+        scan(folder, {}, oldFactory);
         // The old Factory subfolder only while it holds something of the user's: a preset listed, or a folder.
         const std::string oldSub = utf8(fs::path(oldFactory).lexically_relative(folder), true);
         auto under = [&](const std::string &sub) { // whatever the case it has on disk
@@ -521,22 +531,31 @@ void PresetLibrary::rescan() {
                         [&](const std::string &sub) { return sub.size() > oldSub.size() && under(sub); });
         if (!kept)
             std::erase_if(folders_, [&](const std::string &sub) { return under(sub); });
+        // The Import folder beside it, while it is there.
+        std::error_code error;
+        const fs::path imports(pathOf(importPath()));
+        if (fs::is_directory(imports, error)) {
+            folders_.emplace_back(gui::kImportFolder);
+            scan(imports, std::string(gui::kImportFolder), {});
+        }
     }
     known_ = std::move(known);
-    // The factory presets first, then the top folder's presets, then each subfolder's, each by name.
+    // The factory presets first, then the top folder's presets, then each subfolder's, then the Import folder's, each
+    // by name.
     std::stable_sort(found.begin(), found.end(), [](const Found &a, const Found &b) {
         if (a.entry.factory != b.entry.factory)
             return a.entry.factory;
         if (a.entry.folder != b.entry.folder)
-            return folderSortKey(a.entry.folder) < folderSortKey(b.entry.folder);
+            return gui::folderSortKey(a.entry.folder) < gui::folderSortKey(b.entry.folder);
         return lessNoCase(a.entry.name, b.entry.name);
     });
     for (Found &f : found) {
         entries_.push_back(std::move(f.entry));
         files_.push_back(std::move(f.file));
     }
-    std::sort(folders_.begin(), folders_.end(),
-              [](const std::string &a, const std::string &b) { return folderSortKey(a) < folderSortKey(b); });
+    std::sort(folders_.begin(), folders_.end(), [](const std::string &a, const std::string &b) {
+        return gui::folderSortKey(a) < gui::folderSortKey(b);
+    });
 }
 
 int PresetLibrary::indexOf(const std::wstring &file) const {
@@ -552,16 +571,12 @@ int PresetLibrary::indexOf(const std::wstring &file) const {
 
 void PresetLibrary::openFolder(const std::string &sub) {
     PresetLibrary::makeFolder();
-    const std::wstring top = folderPath();
-    if (top.empty())
+    const std::wstring folder = subfolderPath(sub);
+    if (folder.empty())
         return;
-    std::filesystem::path folder(pathOf(top));
-    if (!sub.empty()) {
-        const std::wstring file = presetFile(sub, "x"); // the subfolder's, as a file's would be in it
-        if (!file.empty())
-            folder = pathOf(file).parent_path();
-    }
-    openExternal(wideOf(folder));
+    std::error_code error;
+    std::filesystem::create_directories(pathOf(folder), error);
+    openExternal(folder);
 }
 
 void PresetLibrary::showFile(int index) const {
@@ -589,7 +604,8 @@ std::wstring PresetLibrary::subfolderPath(const std::string &sub) {
 
 bool PresetLibrary::renameFolder(const std::string &from, const std::string &to) {
     const std::wstring a = subfolderPath(from), b = subfolderPath(to);
-    if (from.empty() || to.empty() || a.empty() || b.empty() || (oldFactorySubfolder(to) && !oldFactorySubfolder(from)))
+    if (gui::rootFolder(from) || gui::rootFolder(to) || gui::importFolder(from) != gui::importFolder(to) || a.empty() ||
+        b.empty() || (oldFactorySubfolder(to) && !oldFactorySubfolder(from)))
         return false;
     std::error_code error;
     if (!samePath(a, b) && std::filesystem::exists(pathOf(b), error)) // another of that name; not itself
@@ -603,7 +619,7 @@ bool PresetLibrary::renameFolder(const std::string &from, const std::string &to)
 // brought back. Where there is no Trash for it, the folder is deleted.
 bool PresetLibrary::deleteFolder(const std::string &sub) {
     const std::wstring path = subfolderPath(sub);
-    if (sub.empty() || path.empty())
+    if (gui::rootFolder(sub) || path.empty())
         return false;
     bool done = false;
 #ifdef _WIN32

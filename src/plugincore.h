@@ -101,7 +101,7 @@ public:
     }
     void choosePreset(gui::PresetDialog dialog) override;
     // Imports DX7 sysex files (see gui/dx7.h), in their names' order: each of a file's voices saved as a preset into
-    // the preset folder's Syx folder, in a folder named as the file (over the presets an earlier import of it saved),
+    // the Import folder beside the preset folder, in a folder named as the file (over the presets an earlier import of it saved),
     // and the first voice saved loaded, so the preset bar's arrows step through the rest. How many of the files had
     // voices saved: 0 where none held voices or none could be saved.
     int importDx7(const std::vector<std::wstring> &paths) override;
@@ -328,7 +328,7 @@ protected:
     void startAtHostTempo();
 
 private:
-    // The preset folder's folder a sysex file's presets go into (see importDx7()).
+    // The Import folder's folder a sysex file's presets go into (see importDx7()).
     static std::string dx7Folder(const std::wstring &path);
     std::wstring saveDx7Presets(const std::wstring &path);
     void applyPlayMode();
