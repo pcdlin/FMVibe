@@ -181,6 +181,12 @@ UserSettings parsed(const std::string &text) {
                 settings.categories.push_back({line.substr(9, bar - 9), std::max(std::atoi(line.c_str() + bar + 1), 0)});
         } else if (line.starts_with("browser="))
             settings.browserPlace = line.substr(8);
+        else if (line.starts_with("browserFilter="))
+            settings.browserFilters.push_back(line.substr(14));
+        else if (line.starts_with("browserOpen="))
+            settings.browserOpen.push_back(line.substr(12));
+        else if (line.starts_with("browserSubfolders="))
+            settings.browserSubfolders = std::atoi(line.c_str() + 18) != 0;
         else if (line.starts_with("author="))
             settings.author = line.substr(7);
     }
@@ -282,6 +288,12 @@ bool writeFile(const std::filesystem::path &file, const UserSettings &settings) 
             out << "keysCollapsed=1\n";
         if (!settings.browserPlace.empty())
             out << "browser=" << settings.browserPlace << '\n';
+        for (const std::string &category : settings.browserFilters)
+            out << "browserFilter=" << category << '\n';
+        for (const std::string &folder : settings.browserOpen)
+            out << "browserOpen=" << folder << '\n';
+        if (!settings.browserSubfolders)
+            out << "browserSubfolders=0\n";
         if (!settings.author.empty())
             out << "author=" << settings.author << '\n';
         for (const auto &[name, color] : settings.categories)
@@ -385,6 +397,12 @@ UserSettings merged(const UserSettings &base, const UserSettings &mine, const Us
         out.keysCollapsed = mine.keysCollapsed;
     if (mine.browserPlace != base.browserPlace)
         out.browserPlace = mine.browserPlace;
+    if (mine.browserFilters != base.browserFilters)
+        out.browserFilters = mine.browserFilters;
+    if (mine.browserOpen != base.browserOpen)
+        out.browserOpen = mine.browserOpen;
+    if (mine.browserSubfolders != base.browserSubfolders)
+        out.browserSubfolders = mine.browserSubfolders;
     if (mine.author != base.author)
         out.author = mine.author;
     out.favorites = mergedList(base.favorites, mine.favorites, theirs.favorites, [](const std::string &e) { return e; });
@@ -425,6 +443,11 @@ void writeUserSettings() {
         return; // what this process changed stays to write, with its next read or write
     userSettings = merged(asRead, userSettings, theirs);
     asRead = writeFile(file, userSettings) ? userSettings : std::move(theirs);
+}
+
+std::filesystem::path userSettingsFolder() {
+    const std::filesystem::path file = userSettingsFile();
+    return file.empty() ? file : file.parent_path();
 }
 
 UserSettings savedUserSettings() {

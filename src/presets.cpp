@@ -2,8 +2,10 @@
 
 #include "factory.h"
 #include "state.h"
+#include "usersettings.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
@@ -13,7 +15,11 @@
 #include <cwctype>
 #include <exception>
 #include <fstream>
+#include <iterator>
+#include <map>
+#include <mutex>
 #include <system_error>
+#include <thread>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -341,6 +347,11 @@ void revealPath(const std::wstring &path) {
 
 std::wstring PresetLibrary::folderPath() {
 #ifdef _WIN32
+    // The tests name a folder of their own, so they leave the user's presets alone.
+    wchar_t override_[MAX_PATH];
+    const DWORD length = GetEnvironmentVariableW(L"FMVIBE_PRESETS_DIR", override_, MAX_PATH);
+    if (length > 0 && length < MAX_PATH)
+        return override_;
     PWSTR documents = nullptr;
     std::wstring folder;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &documents)))
@@ -348,6 +359,9 @@ std::wstring PresetLibrary::folderPath() {
     CoTaskMemFree(documents);
     return folder;
 #else
+    // The tests name a folder of their own, so they leave the user's presets alone.
+    if (const char *dir = std::getenv("FMVIBE_PRESETS_DIR"); dir && *dir)
+        return widePath(dir);
     // The user's data, as a file manager's documents folder would be: XDG_DATA_HOME, else ~/.local/share.
     if (const char *data = std::getenv("XDG_DATA_HOME"); data && *data)
         return widePath(std::string(data) + "/FMVibe/presets");
@@ -442,6 +456,165 @@ std::wstring PresetLibrary::presetFile(const std::string &folder, const std::str
     return wideOf(path.lexically_normal());
 }
 
+namespace {
+
+// A preset file's info as a scan read it, with the file's time (in its clock's ticks) and size then: while they are
+// the same, so is the info.
+struct KnownInfo {
+    int64_t time = 0;
+    uint64_t size = 0;
+    gui::PresetInfo info;
+};
+
+// The infos every library in the process shares, by file, and keeps between processes in kInfoCacheFile beside the
+// user's settings: read from it with the process's first scan, and written back after a scan that read a file or
+// found one gone. Its format: kInfoCacheMagic, kInfoCacheVersion and how many files, then each file's path (in UTF-8),
+// time, size, author, category and description, each text its length and its bytes. A change to what a scan reads of
+// a file (the info's fields) raises the version, which leaves a cache from before unread. A process writes its own
+// file and puts it in the cache's place, so another reading it meanwhile finds the old one or the new one, whole.
+constexpr uint32_t kInfoCacheMagic = 0x43564D46; // "FMVC"
+constexpr uint32_t kInfoCacheVersion = 1;
+constexpr const char *kInfoCacheFile = "presetinfo.cache";
+
+struct InfoCache {
+    std::mutex lock; // hosts may scan from instances on several threads
+    bool read = false;
+    std::map<std::wstring, KnownInfo> files;
+};
+
+InfoCache &infoCache() {
+    static InfoCache cache;
+    return cache;
+}
+
+std::filesystem::path infoCachePath() {
+    const std::filesystem::path folder = userSettingsFolder();
+    return folder.empty() ? folder : folder / kInfoCacheFile;
+}
+
+// The cache's file, or none of it if it isn't there, isn't one, is of another version or is cut short.
+std::map<std::wstring, KnownInfo> readInfoCache() {
+    std::map<std::wstring, KnownInfo> files;
+    const std::filesystem::path path = infoCachePath();
+    if (path.empty())
+        return files;
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return files;
+    const std::string bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    size_t at = 0;
+    auto take = [&](void *to, size_t n) {
+        if (bytes.size() - at < n)
+            return false;
+        std::memcpy(to, bytes.data() + at, n);
+        at += n;
+        return true;
+    };
+    auto text = [&](std::string &to) {
+        uint32_t n = 0;
+        if (!take(&n, sizeof(n)) || bytes.size() - at < n)
+            return false;
+        to.assign(bytes, at, n);
+        at += n;
+        return true;
+    };
+    uint32_t head[3] = {};
+    if (!take(head, sizeof(head)) || head[0] != kInfoCacheMagic || head[1] != kInfoCacheVersion)
+        return files;
+    for (uint32_t i = 0; i < head[2]; ++i) {
+        std::string file;
+        KnownInfo known;
+        if (!text(file) || !take(&known.time, sizeof(known.time)) || !take(&known.size, sizeof(known.size)) ||
+            !text(known.info.author) || !text(known.info.category) || !text(known.info.description))
+            return {};
+        if (std::wstring wide = widePath(file); !wide.empty())
+            files[std::move(wide)] = std::move(known);
+    }
+    return files;
+}
+
+void writeInfoCache(const std::map<std::wstring, KnownInfo> &files) {
+    const std::filesystem::path path = infoCachePath();
+    if (path.empty())
+        return;
+    std::string bytes;
+    auto put = [&](const void *from, size_t n) { bytes.append(static_cast<const char *>(from), n); };
+    auto text = [&](const std::string &t) {
+        const uint32_t n = static_cast<uint32_t>(t.size());
+        put(&n, sizeof(n));
+        put(t.data(), n);
+    };
+    uint32_t count = 0;
+    const uint32_t head[3] = {kInfoCacheMagic, kInfoCacheVersion, 0};
+    put(head, sizeof(head));
+    for (const auto &[file, known] : files) {
+        const std::string name = utf8(pathOf(file));
+        if (name.empty())
+            continue;
+        text(name);
+        put(&known.time, sizeof(known.time));
+        put(&known.size, sizeof(known.size));
+        text(known.info.author);
+        text(known.info.category);
+        text(known.info.description);
+        ++count;
+    }
+    std::memcpy(bytes.data() + 2 * sizeof(uint32_t), &count, sizeof(count));
+    std::error_code error;
+    std::filesystem::create_directories(path.parent_path(), error);
+    std::filesystem::path part = path;
+#ifdef _WIN32
+    part += "." + std::to_string(GetCurrentProcessId()) + ".part";
+#else
+    part += "." + std::to_string(::getpid()) + ".part";
+#endif
+    {
+        std::ofstream out(part, std::ios::binary | std::ios::trunc);
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        out.close();
+        if (!out) {
+            std::filesystem::remove(part, error);
+            return;
+        }
+    }
+    replaceFile(wideOf(part), wideOf(path)); // which takes the part away if it can't
+}
+
+// Reads the infos of `files` into `infos`, on several threads at once where there are many: a virus scanner holds each
+// file up as it opens, which threads of their own wait out together.
+void readInfos(const std::vector<std::wstring> &files, std::vector<gui::PresetInfo> &infos) {
+    infos.assign(files.size(), {});
+    std::atomic<size_t> next{0};
+    auto work = [&] {
+        for (size_t k = next++; k < files.size(); k = next++)
+            if (FILE *in = openPath(files[k], "rb")) {
+                readPresetInfo(in, infos[k]);
+                std::fclose(in);
+            }
+    };
+    const size_t threads = std::min<size_t>({8, std::max(1u, std::thread::hardware_concurrency()), files.size() / 16 + 1});
+    std::vector<std::thread> pool;
+    for (size_t t = 1; t < threads; ++t) {
+        try {
+            pool.emplace_back(work);
+        } catch (const std::exception &) { // no more threads to be had: those there are read the rest
+            break;
+        }
+    }
+    work();
+    for (std::thread &thread : pool)
+        thread.join();
+}
+
+} // namespace
+
+void PresetLibrary::forgetCache() {
+    InfoCache &cache = infoCache();
+    const std::lock_guard<std::mutex> hold(cache.lock);
+    cache.read = false;
+    cache.files.clear();
+}
+
 void PresetLibrary::rescan() {
     namespace fs = std::filesystem;
     entries_.clear();
@@ -463,9 +636,17 @@ void PresetLibrary::rescan() {
     }
     for (size_t n = 0; n < factory.size(); ++n)
         found.push_back({{factory[n].name, {}, true, factoryInfos_[n]}, factoryFile(factory[n].name)});
-    std::map<std::wstring, KnownInfo> known; // the files found this time, so those gone are forgotten
     const std::wstring folderName = folderPath();
     if (!folderName.empty()) {
+        InfoCache &cache = infoCache();
+        const std::lock_guard<std::mutex> hold(cache.lock);
+        if (!cache.read) {
+            cache.files = readInfoCache();
+            cache.read = true;
+        }
+        std::map<std::wstring, KnownInfo> known; // the files found this time, so those gone are forgotten
+        std::vector<size_t> unread;              // of found, those whose info is read below
+
         const fs::path folder(pathOf(folderName));
         const std::wstring oldFactory = wideOf(oldFactoryFolder(folderName));
         std::error_code error;
@@ -492,23 +673,39 @@ void PresetLibrary::rescan() {
             if (name.empty()) // a name with no UTF-8 form can't be shown
                 continue;
             Found f{{std::move(name), sub, false, {}}, file};
-            // Its info as read before while the file is as it was, else read again.
-            KnownInfo now{it->last_write_time(fileError), it->file_size(fileError), {}};
-            const auto before = known_.find(file);
-            if (!fileError && before != known_.end() && before->second.time == now.time &&
+            // Its info as read before while the file is as it was (the listing's time and size, which open no file),
+            // else read again below.
+            std::error_code timeError, sizeError;
+            KnownInfo now{static_cast<int64_t>(it->last_write_time(timeError).time_since_epoch().count()),
+                          static_cast<uint64_t>(it->file_size(sizeError)), {}};
+            const bool listed = !timeError && !sizeError;
+            const auto before = cache.files.find(file);
+            if (listed && before != cache.files.end() && before->second.time == now.time &&
                 before->second.size == now.size) {
+                f.entry.info = before->second.info;
                 now.info = before->second.info;
             } else {
-                if (FILE *in = openPath(file, "rb")) {
-                    readPresetInfo(in, now.info);
-                    std::fclose(in);
-                }
+                unread.push_back(found.size()); // its info, kept with it, filled in once read
             }
-            f.entry.info = now.info;
-            if (!fileError)
+            if (listed)
                 known[file] = std::move(now);
             found.push_back(std::move(f));
         }
+        std::vector<std::wstring> files;
+        for (size_t k : unread)
+            files.push_back(found[k].file);
+        std::vector<gui::PresetInfo> infos;
+        readInfos(files, infos);
+        for (size_t k = 0; k < unread.size(); ++k) {
+            Found &f = found[unread[k]];
+            f.entry.info = std::move(infos[k]);
+            if (const auto entry = known.find(f.file); entry != known.end())
+                entry->second.info = f.entry.info;
+        }
+        const bool changed = !unread.empty() || known.size() != cache.files.size();
+        cache.files = std::move(known);
+        if (changed)
+            writeInfoCache(cache.files);
         // The old Factory subfolder only while it holds something of the user's: a preset listed, or a folder.
         const std::string oldSub = utf8(fs::path(oldFactory).lexically_relative(folder), true);
         auto under = [&](const std::string &sub) { // whatever the case it has on disk
@@ -522,7 +719,6 @@ void PresetLibrary::rescan() {
         if (!kept)
             std::erase_if(folders_, [&](const std::string &sub) { return under(sub); });
     }
-    known_ = std::move(known);
     // The factory presets first, then the top folder's presets, then each subfolder's, each by name.
     std::stable_sort(found.begin(), found.end(), [](const Found &a, const Found &b) {
         if (a.entry.factory != b.entry.factory)

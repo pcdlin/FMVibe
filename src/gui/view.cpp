@@ -2105,7 +2105,7 @@ std::vector<View::Widget> View::widgets() const {
         }
         if (modListEnd() > 0.0f) {
             const Rect track = modListScrollTrack(panel);
-            add(Kind::ModListScroll, {track.x - 3.0f, track.y, track.w + 5.0f, track.h});
+            add(Kind::ModListScroll, {track.x - 2.0f, track.y, track.w + 3.0f, track.h});
             list.back().popup = true;
         }
     }
@@ -4539,11 +4539,8 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         // The widget is the track with some room around it, so the thin bar is easy to hit. Away from the mouse it
         // is drawn thinner still.
         const auto area = static_cast<ScrollArea>(w.a);
-        const float thin = hovered || active ? 0.0f : 1.0f;
-        const Rect track = w.rect.inset(4.0f), thumb = scrollThumb(area);
-        c.fillRect({track.x, track.y + thin, track.w, track.h - 2.0f * thin}, kRaised, kRadiusMark - thin);
-        c.fillRect({thumb.x, thumb.y + thin, thumb.w, thumb.h - 2.0f * thin}, hovered || active ? kDim : kFaint,
-                   kRadiusMark - thin);
+        paintScrollbar(c, w.rect.inset(4.0f), scrollThumb(area), kRaised, hovered || active ? kDim : kFaint,
+                       hovered || active);
         break;
     }
     case Kind::SourceGrip:
@@ -5291,11 +5288,10 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         c.line({m.x - 3.0f, m.y + 3.0f}, {m.x + 3.0f, m.y - 3.0f}, color, 1.3f);
         break;
     }
-    case Kind::ModListScroll: { // the track is 3 px in from the widget's left, 4 px wide
+    case Kind::ModListScroll: { // the track is 2 px in from the widget's left, 6 px wide
         const bool lit = hovered || active;
-        const Rect track{w.rect.x + 3.0f, w.rect.y, 4.0f, w.rect.h};
-        c.fillRect(track, kTrack.alpha(0.5f), kRadiusMark);
-        c.fillRect(modListThumb(track), lit ? kDim : kFaint, kRadiusMark);
+        const Rect track{w.rect.x + 2.0f, w.rect.y, 6.0f, w.rect.h};
+        paintScrollbar(c, track, modListThumb(track), kTrack.alpha(0.5f), lit ? kDim : kFaint, lit);
         break;
     }
     case Kind::SlotBypass: {
@@ -6073,7 +6069,7 @@ float View::modListFirst() const {
 
 Rect View::modListScrollTrack(Rect panel) const {
     const float top = panel.y + kModListTitleH;
-    return {panel.right() - kModListPad - 4.0f, top, 4.0f, panel.bottom() - kModListPad + 4.0f - top - 4.0f};
+    return {panel.right() - kModListPad - 5.0f, top, 6.0f, panel.bottom() - kModListPad + 4.0f - top - 4.0f};
 }
 
 Rect View::modListThumb(Rect track) const {
@@ -6609,7 +6605,7 @@ void View::applyDrag(Point p) {
             drag_.panel->drag(drag_);
         break;
     case DragKind::ModListScroll: { // a pill's list's rows follow its thumb
-        const Rect track{w.rect.x + 3.0f, w.rect.y, 4.0f, w.rect.h};
+        const Rect track{w.rect.x + 2.0f, w.rect.y, 6.0f, w.rect.h};
         const float room = track.h - modListThumb(track).h;
         if (room > 0.0f)
             modListScroll_ = std::clamp(
@@ -6778,7 +6774,7 @@ void View::mouseDown(Point p, Modifiers mods) {
         mods_.setAux(w.a, w.b, -1);
         break;
     case Kind::ModListScroll: { // as the MODS view's
-        const Rect track{w.rect.x + 3.0f, w.rect.y, 4.0f, w.rect.h};
+        const Rect track{w.rect.x + 2.0f, w.rect.y, 6.0f, w.rect.h};
         const Rect thumb = modListThumb(track);
         if (p.y < thumb.y || p.y >= thumb.bottom())
             modListScroll_ = std::clamp((p.y - thumb.h * 0.5f - track.y) / std::max(track.h - thumb.h, 1.0f) * modListEnd(),

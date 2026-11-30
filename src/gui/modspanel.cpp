@@ -1085,8 +1085,7 @@ bool ModsPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     case Kind::ModsScroll: {
         const Rect track = modsScrollTrack();
         const bool lit = hovered || active;
-        c.fillRect(track, kTrack.alpha(0.5f), kRadiusMark);
-        c.fillRect(modsThumb(), lit ? kDim : kFaint, kRadiusMark);
+        paintScrollbar(c, track, modsThumb(), kTrack.alpha(0.5f), lit ? kDim : kFaint, lit);
         break;
     }
     case Kind::CascadeMenu:

@@ -2303,7 +2303,8 @@ what it started goes on.
   inside the editor where it would reach past an edge (Envelope, LFO, Curve,
   Random and MIDI, each with a small picture of what it puts out); a pick adds one, and a click elsewhere closes
   the list. With more than fit, the scrollbar under them (thinner while the mouse is away from it, like every
-  scrollbar) or the mouse wheel over the panel scrolls them smoothly, and a drag with the middle button held drags
+  scrollbar in the editor: the effects', the MODS view's, the I/O tab's, a pill's list's, the SEQ view's roll's and
+  the preset browser's and Save dialog's) or the mouse wheel over the panel scrolls them smoothly, and a drag with the middle button held drags
   them along. Sources are numbered by type in the order they show ("LFO 2", "Curve 1", "Env 1", "Random 1",
   "MIDI 1").
   - Drag a card by its title (anywhere in the row but its handle and buttons) to move it along; held at either end of the row, it scrolls the row along that way. A faint image of it follows the mouse anywhere, over the other panels too, and only its outline shows where it would land; the other cards make room only once the mouse is clear of the card's own place, where the mouse is.
@@ -2593,7 +2594,12 @@ what it started goes on.
 - **Presets**: the library holds the factory presets, built into the plugin, and the `.fmv` files in
   `Documents\FMVibe\presets` and its subfolders. The factory presets show under **Factory**, as a subfolder's would;
   nothing of them is written into the folder, which FMVibe makes only when a file dialog needs it
-  (empty: it holds the presets saved there). Each factory preset is in one or two categories (see Preset info, below):
+  (empty: it holds the presets saved there). The folder is scanned as the browser, a file dialog or the preset bar's
+  arrows need it, listing its files without opening them: each preset's info (author, category, line) is kept in
+  `presetinfo.cache` beside the settings file, with the file's time and size, and a file is opened and read only once
+  those have changed (or for a file the cache doesn't know), so a large library lists quickly where a virus scanner
+  would hold up opening every file. The instances in a process share it, and those it does read it reads on several
+  threads at once. Each factory preset is in one or two categories (see Preset info, below):
   Bass, Drum, FX, Keys (bells and organs too), Lead (brass too), Pad (moving textures too), Pluck and Seq
   (rhythmic, gated). Up to 0.11 each name began with its category's two letters ("LD Screamer"); a project saved then
   still names the preset that way, and it loads the preset as it is named now. They are Electric Piano, FM Bass, Glass Bell, Warm Pad, Drawbar
@@ -2711,7 +2717,10 @@ what it started goes on.
     list, then a strip with the preset picked. It opens
     where it was left, on the sidebar's entry picked last (kept in the user's settings; **Factory** to begin with, and
     when the folder picked has gone), the folder tree opened down to it, with the preset loaded picked; **Show in
-    Browser** opens it on the preset's folder.
+    Browser** opens it on the preset's folder. Its category filters, its **Subfolders** switch and the folders opened
+    in its tree are kept in the user's settings too, so it opens filtered and opened as it was left (a filter by a
+    category it no longer lists dropped); Show in Browser takes the filters off where they would leave its preset out.
+    The browser demo, which has no settings file, keeps them while the page is open.
     - The **sidebar**: **All**, **Favorites** and **Recent** (the presets loaded last, the last first), then
       **FOLDERS**, a tree of **Factory** and **User** (the preset folder) with every subfolder at any depth, each
       opened and closed by its chevron and with how many presets it holds, and its **+**, which makes a new folder in
@@ -2732,6 +2741,9 @@ what it started goes on.
     - The **list** shows the folder's presets, and with **Subfolders** on (the switch in the search row, on to begin
       with, greyed out for All, Favorites, Recent and Factory) its subfolders' too, each then with its folder's name before it; the folder's path over it leads back up,
       a click on a part showing that folder, and the category filters show beside it as chips, a click taking one off.
+      With more presets than fit, a scrollbar at its right shows where the list is, its thumb never shorter than the
+      sidebar's (24 px), however many it lists; the thumb dragged scrolls it, a click on the track jumps there (the
+      thumb centered on the click), and the thumb is lit under the mouse and while dragged, as the sidebar's.
       Each row has the name (in a light grey near the text's color, standing out from the grey author, and in the text's
       color under the mouse and picked), its description in faint text in the room the name leaves, the category's
       pill (right-aligned in a column as wide as the widest listed), a star (a favorite, or not) and the author; the preset loaded has a
@@ -2740,9 +2752,9 @@ what it started goes on.
       patch has changed (over the browser, which stays open when the load is called off).
     - The **strip** shows the preset picked: its pill, name, author and folder over its description, then a button
       that shows its file in Explorer, picked (greyed out while nothing is picked, and for a factory preset, which has
-      none), and **Close**, which closes the browser as a click around it does. While the sidebar shows **User** or a
-      folder in it, **Save Here…** sits beside Close: it opens the Save dialog (see Save As below) with that folder
-      picked, and is greyed out when Save As is. Factory, All, Favorites and Recent, which nothing can be saved in,
+      none), and **Close**, the way ahead in the accent, which closes the browser as a click around it does. While the
+      sidebar shows **User** or a folder in it, **Save Here…**, a plain button, sits beside Close: it opens the Save
+      dialog (see Save As below) with that folder picked, and is greyed out when Save As is. Factory, All, Favorites and Recent, which nothing can be saved in,
       don't show it, nor does the browser demo, which has no files. A preset's info is edited from the info card, for
       the preset loaded.
     - Favorites and the recent presets are kept in the user's settings, which every instance shares: what one instance
@@ -2781,7 +2793,8 @@ what it started goes on.
     naming it from User down ("User / Live Set / Act 1"): the preset's own folder to begin with, for a preset of the
     user's; else the folder the browser was left on, if it was left on one; else User (Save Here… picks the folder
     the browser shows). Its list opens under it (over
-    it where the editor ends), eight rows at most, scrolling under the wheel: Factory, locked, then User and every
+    it where the editor ends), eight rows at most, scrolling under the wheel and by the scrollbar at its right, which
+    the rows stop short of: Factory, locked, then User and every
     subfolder, the one picked marked, then **New Folder** under a line, which makes a folder in the one picked and
     picks it. A click on a folder picks it and closes the list; Escape or a click around the list closes it alone.
     Folders are renamed and deleted in the browser. A name the folder already has says so, and the button reads

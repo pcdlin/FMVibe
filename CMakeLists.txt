@@ -296,7 +296,7 @@ add_test(NAME vst3 COMMAND fmvibe-vst3-smoke $<TARGET_FILE:FMVibe-vst3>)
 
 # Measures aliasing, zipper noise, clicks and the cost of oversampling on the engine.
 add_executable(fmvibe-quality tests/quality.cpp)
-target_link_libraries(fmvibe-quality PRIVATE fmvibe-core)
+target_link_libraries(fmvibe-quality PRIVATE fmvibe-plugin) # the engine, and the preset library's scan
 fmvibe_options(fmvibe-quality)
 add_test(NAME quality COMMAND fmvibe-quality)
 

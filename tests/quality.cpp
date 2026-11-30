@@ -6,6 +6,7 @@
 #include "factory.h"
 #include "gui/controller.h"
 #include "gui/dx7.h"
+#include "presets.h"
 #include "state.h"
 #include "synth.h"
 #include "unison.h"
@@ -20,6 +21,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iterator>
 #include <map>
@@ -29,6 +32,12 @@
 #include <string>
 #include <tuple>
 #include <vector>
+
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 using namespace fmvibe;
 
@@ -6527,6 +6536,102 @@ void presetInfoChecks() {
           "a factory preset's name from up to 0.11 (\"LD Screamer\") names the preset as it is now");
 }
 
+// The preset library's scan of a folder of its own (FMVIBE_PRESETS_DIR, its cache beside FMVIBE_SETTINGS_DIR's
+// settings): every preset's info read, on several threads; a new process (the cache forgotten, read from its file)
+// opening no file whose time and size are as cached, a file changed read again, a file gone left out, and a cache
+// file that isn't one ignored.
+void presetCacheChecks() {
+    std::printf("preset library's cache:\n");
+    namespace fs = std::filesystem;
+    std::error_code error;
+    const fs::path root = fs::temp_directory_path() / ("fmvibe-quality-presets-" + std::to_string(
+#ifdef _WIN32
+                                                                                     _getpid()
+#else
+                                                                                     ::getpid()
+#endif
+                                                                                         ));
+    fs::remove_all(root, error);
+    const fs::path settings = root / "settings", folder = root / "presets";
+    fs::create_directories(settings, error);
+    fs::create_directories(folder / "A", error);
+    fs::create_directories(folder / "B" / "C", error);
+    auto setEnv = [](const char *name, const fs::path &value) {
+#ifdef _WIN32
+        _wputenv_s(std::wstring(name, name + std::strlen(name)).c_str(), value.wstring().c_str());
+#else
+        setenv(name, value.string().c_str(), 1);
+#endif
+    };
+    setEnv("FMVIBE_SETTINGS_DIR", settings);
+    setEnv("FMVIBE_PRESETS_DIR", folder);
+    PresetLibrary::forgetCache();
+    auto write = [](const fs::path &file, const std::string &author) {
+        gui::UiLayout ui;
+        ui.presetInfo = {author, "Pad", "A line about " + author + "."};
+        const auto values = std::make_unique<ParamValues>();
+        for (int i = 0; i < kParamCount; ++i)
+            (*values)[i] = paramTable()[i].def;
+        std::vector<unsigned char> bytes;
+        const clap_ostream_t out = memoryOut(bytes);
+        writePatch(&out, *values, ui, true);
+        std::ofstream(file, std::ios::binary | std::ios::trunc)
+            .write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    };
+    constexpr int kPresets = 60;
+    auto fileOf = [&](int k) { return (k < 30 ? folder / "A" : folder / "B" / "C") / ("Preset " + std::to_string(k) + ".fmv"); };
+    for (int k = 0; k < kPresets; ++k)
+        write(fileOf(k), "Author " + std::to_string(k));
+    // The author each preset of the folder's has, by its number; -1 for one the scan doesn't list.
+    auto authorsOf = [&](const PresetLibrary &library) {
+        std::vector<std::string> authors(kPresets, "-");
+        for (const gui::PresetEntry &entry : library.entries())
+            if (!entry.factory && entry.name.starts_with("Preset "))
+                authors[std::stoi(entry.name.substr(7))] = entry.info.author;
+        return authors;
+    };
+    auto expected = [&](int changed, const std::string &author, int gone = -1) {
+        std::vector<std::string> authors;
+        for (int k = 0; k < kPresets; ++k)
+            authors.push_back(k == gone ? "-" : k == changed ? author : "Author " + std::to_string(k));
+        return authors;
+    };
+    PresetLibrary first;
+    first.rescan();
+    const fs::path cacheFile = settings / "presetinfo.cache";
+    check(authorsOf(first) == expected(-1, {}) && fs::file_size(cacheFile, error) > 0 && !error,
+          "the library's scan reads every preset's info, on several threads, and keeps it in its cache's file");
+    // Preset 0's file written over with another author as long, then given its time back: as cached, it isn't read.
+    const fs::file_time_type time = fs::last_write_time(fileOf(0), error);
+    const uintmax_t size = fs::file_size(fileOf(0), error);
+    write(fileOf(0), "Xuthor 0");
+    fs::last_write_time(fileOf(0), time, error);
+    const bool asBefore = !error && fs::file_size(fileOf(0), error) == size;
+    PresetLibrary::forgetCache();
+    PresetLibrary second;
+    second.rescan();
+    check(asBefore && authorsOf(second) == expected(-1, {}),
+          "a new process's scan takes a file's info from the cache's file while its time and size are as cached, "
+          "opening no file");
+    fs::last_write_time(fileOf(0), time + std::chrono::seconds(10), error);
+    second.rescan();
+    const bool changed = authorsOf(second) == expected(0, "Xuthor 0");
+    fs::remove(fileOf(1), error);
+    second.rescan();
+    check(changed && authorsOf(second) == expected(0, "Xuthor 0", 1),
+          "a file changed since has its info read again, and a file gone is left out");
+    std::ofstream(cacheFile, std::ios::binary | std::ios::trunc) << "not a cache";
+    PresetLibrary::forgetCache();
+    PresetLibrary third;
+    third.rescan();
+    check(authorsOf(third) == expected(0, "Xuthor 0", 1) && fs::file_size(cacheFile, error) > 20,
+          "a cache's file that isn't one is ignored, every file read again and the cache written anew");
+    PresetLibrary::forgetCache();
+    setEnv("FMVIBE_PRESETS_DIR", {});
+    setEnv("FMVIBE_SETTINGS_DIR", {});
+    fs::remove_all(root, error);
+}
+
 // The tempo a preset was saved at, which the layout keeps for the hosts that let the editor set the tempo: read back
 // as written, a tempo the editor doesn't offer as none, and a layout from before it (cut short of it) as none too.
 void savedTempoChecks() {
@@ -8506,6 +8611,7 @@ int main() {
     sequencerChecks();
     savedTempoChecks();
     presetInfoChecks();
+    presetCacheChecks();
     globalLfoChecks();
     keyScaleChecks();
     dx7Checks();

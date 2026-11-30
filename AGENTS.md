@@ -385,6 +385,12 @@ the plain CMake commands and installing into a host are in the [README](README.m
   - a preset's author, category and description reading back as written (UTF-8 too, from a sparse patch and a full
     one, and as the library's scan reads them past the params), as none from a layout before them, and nothing from a
     stream that isn't a state;
+  - the preset library's scan of a folder of its own (`FMVIBE_PRESETS_DIR`, which `PresetLibrary::folderPath()` takes
+    in place of the documents' folder, its cache beside `FMVIBE_SETTINGS_DIR`'s settings): every preset's info read,
+    on several threads, and kept in its cache's file; a new process opening no file whose time and size are as
+    cached (a file written over with another info as long, its time put back, still listing the cached one); a file
+    changed since read again, the others keeping theirs, and one gone left out; and a cache's file that isn't one
+    ignored;
   - the tempo a preset was saved at reading back as written, and as none below 20 BPM or from a layout before it;
   - the mod wheel leaving the FM alone until it is assigned, and the output meter's peaks, fall and clip light;
   - the DC blocker before the effects: a squeezed square coming out with no DC, a Ring route at unison going into
@@ -966,7 +972,12 @@ the plain CMake commands and installing into a host are in the [README](README.m
     folder, listing its subfolders' presets unless Subfolders is off, its names standing
     out from their authors in every theme (read off the rendered pixels), a click loading a preset and leaving it open, a
     double-click loading one and closing it, and Close closing it; its sidebar's All, Favorites and Recent, its tree's folders opening and closing and its categories
-    filtering (two at once, Clear taking them off); the folder's path leading back up and the file's button
+    filtering (two at once, Clear taking them off); a new editor's browser opening with the filters, Subfolders and
+    the tree's folders it was left with, Show in Browser taking off filters that leave its preset out; with thousands of
+    presets the list's scrollbar thumb still showing, at the top and scrolled to the end, dragged to the end and its
+    track clicked back to the top, wider under the mouse, and Close in the accent (read off the rendered pixels); what the browser open on a
+    folder of 16,000 presets costs a whole paint, a part beside it (beside what it costs closed), a mouse move and a
+    poll (printed); the folder's path leading back up and the file's button
     showing the preset's file (none for a factory preset); its search finding presets by
     name, category, author and description; its + by FOLDERS making a folder and the Save dialog's + New a category;
     the x on one of the user's categories removing it after asking, its presets keeping it, listed in grey;
@@ -978,7 +989,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
     folder with its info, as the patch's preset; the browser's Save Here beside Close, only on a folder of the user's
     and greyed out as Save As is (read off the rendered pixels), saving in that folder through the Save dialog; the
     Save dialog's folder, a list button:
-    a factory preset's copy starting where the browser was left, its list scrolling under the wheel past eight rows,
+    a factory preset's copy starting where the browser was left, its list scrolling past eight rows by its scrollbar's thumb (the rows stopping short of it, the bar wider under the
+    mouse, read off the rendered pixels) and under the wheel,
     Factory's locked, a click picking a folder and closing it, Escape and a click around it closing it alone, and its
     New Folder making a folder in the one picked; Preset Info's folder moving the preset with its info, asking to
     replace a preset of its name there (the warning read off the rendered pixels), a failed move keeping it open; the
@@ -1550,7 +1562,7 @@ breakpoints in `src/` then hit.
 | `src/vst3iids.cpp` | The ids of the VST3 interfaces the plugin and its test host use |
 | `src/state.cpp` | The state's bytes: the patch (params, then the editor layout chunk, whose fields one list describes for writing and reading), the settings and preset chunks; independent of Windows |
 | `src/remotepages.cpp` | The remote control pages hosts show, built from the patch and the editor's source order |
-| `src/presets.cpp` | The preset library: the factory presets, built in, and the preset folder and its scan |
+| `src/presets.cpp` | The preset library: the factory presets, built in, and the preset folder and its scan, with the presets' info cached beside the user's settings (`presetinfo.cache`) so a scan opens only the files that changed |
 | `src/usersettings.cpp` | The user's settings file in the roaming app data (theme, hue, glow, handle size, line strength, the editor's size, whether the keyboard strip is collapsed, favorite and recent presets, the user's own categories, where the preset browser opens, the author typed into the Save dialog last and the SEQ view's size), which processes share under a lock, each merging its own edits into the file as it is |
 | `src/sharedtelemetry.h` | The telemetry the audio thread hands the editor, in atomics |
 | `src/params.h` | Parameter layout (index ↔ id), slot targets, value mappings |

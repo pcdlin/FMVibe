@@ -246,7 +246,7 @@ constexpr float kInputsBottom = kOpWellTall.y + kOpWellTall.h - 4.0f;
 constexpr float kInputsStep = 30.0f;
 constexpr float kInputsRowSpan = 28.0f; // a row and the handles under its depth
 constexpr Rect ioList(float top) { return {kOpWell.x, top - 3.0f, kOpWell.w, kInputsBottom - top + 3.0f}; }
-inline Rect ioScrollTrack(float top) { return {kOpWell.x + kOpWell.w - 7.0f, top + 1.0f, 4.0f, kInputsBottom - top - 2.0f}; }
+inline Rect ioScrollTrack(float top) { return {kOpWell.x + kOpWell.w - 8.0f, top + 1.0f, 6.0f, kInputsBottom - top - 2.0f}; }
 constexpr Rect kInputsList = ioList(kInputsTop);
 inline Rect inputsScrollTrack() { return ioScrollTrack(kInputsTop); }
 // A filter's and a shaper's well, around their lists.
@@ -623,7 +623,7 @@ inline Rect modsRow(float row) { // row: counted from the list's top, fractions 
     return {kModsList.x, kModsList.y + row * kModsRowStep, kModsList.w, kModsRowH};
 }
 inline Rect modsScrollTrack() {
-    return {kModsList.right() + 6.0f, kModsList.y + 2.0f, 4.0f, kModsList.h - 4.0f};
+    return {kModsList.right() + 5.0f, kModsList.y + 2.0f, 6.0f, kModsList.h - 4.0f};
 }
 // The columns, as x within a row and width.
 struct ModsColumn {
