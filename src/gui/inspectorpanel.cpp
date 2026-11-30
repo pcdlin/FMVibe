@@ -652,28 +652,41 @@ void InspectorPanel::paintUnison(Canvas &c, Rect r, int op) {
     c.text({r.x + 4.0f, r.bottom() - 14.0f, 12.0f, 12.0f}, "L", kTextLabel, kFaint);
     c.text({r.right() - 16.0f, r.bottom() - 14.0f, 12.0f, 12.0f}, "R", kTextLabel, kFaint);
     const int copies = std::clamp(static_cast<int>(std::lround(value(paramIndex(op, OpParam::Unison)))), 1, kMaxUnison);
-    // Up and down by detune, its whole range from the middle to an edge.
-    const double detune = value(paramIndex(op, OpParam::UnisonDetune)) / kMaxUnisonDetune;
-    const double spread = value(paramIndex(op, OpParam::UnisonSpread));
     // As the voices spread them (unison.h); the Random modes as one note might.
     const auto curve = static_cast<UniCurve>(std::clamp(std::lround(value(paramIndex(op, OpParam::UnisonCurve))), 0L,
                                                         static_cast<long>(UniCurve::Count) - 1));
     const auto pan = static_cast<UniPan>(std::clamp(std::lround(value(paramIndex(op, OpParam::UnisonPan))), 0L,
                                                     static_cast<long>(UniPan::Count) - 1));
-    const UnisonSpreadOut at =
-        unisonSpread(copies, curve, pan, value(paramIndex(op, OpParam::UnisonBlend)), 1u, op);
-    double loudest = 0.0;
-    for (int k = 0; k < copies; ++k)
-        loudest = std::max(loudest, at.weight[k]);
-    for (int k = 0; k < copies; ++k) {
-        const Point dot{r.center().x + static_cast<float>(at.pan[k] * spread) * (r.w * 0.5f - 24.0f),
-                        r.center().y - static_cast<float>(at.detune[k] * detune) * (r.h * 0.5f - 10.0f)};
-        // Blend shows in each copy's size and strength: the quieter, the smaller and fainter.
-        const float level = static_cast<float>(at.weight[k] / loudest);
-        const Color color = (copies > 1 ? kAccent : kDim).alpha(0.35f + 0.65f * level);
-        c.line({dot.x, r.center().y}, dot, color.alpha(0.4f * level), 1.5f);
-        c.fillCircle(dot, 1.5f + 2.5f * level, color);
-    }
+    const int detuneParam = paramIndex(op, OpParam::UnisonDetune), spreadParam = paramIndex(op, OpParam::UnisonSpread);
+    const int blendParam = paramIndex(op, OpParam::UnisonBlend);
+    // Each copy's dot and its stem, by Detune, Spread and Blend as `get` reads them; `faint` for where the knobs set
+    // them while modulation takes them elsewhere.
+    auto copiesAt = [&](const auto &get, bool faint) {
+        // Up and down by detune, its whole range from the middle to an edge.
+        const double detune = unisonDetuneCents(get(detuneParam)) / kMaxUnisonDetune;
+        const double spread = get(spreadParam);
+        const UnisonSpreadOut at = unisonSpread(copies, curve, pan, get(blendParam), 1u, op);
+        double loudest = 0.0;
+        for (int k = 0; k < copies; ++k)
+            loudest = std::max(loudest, at.weight[k]);
+        for (int k = 0; k < copies; ++k) {
+            const Point dot{r.center().x + static_cast<float>(at.pan[k] * spread) * (r.w * 0.5f - 24.0f),
+                            r.center().y - static_cast<float>(at.detune[k] * detune) * (r.h * 0.5f - 10.0f)};
+            // Blend shows in each copy's size and strength: the quieter, the smaller and fainter.
+            const float level = static_cast<float>(at.weight[k] / loudest);
+            const Color color = (copies > 1 ? kAccent : kDim).alpha((0.35f + 0.65f * level) * (faint ? 0.4f : 1.0f));
+            if (!faint)
+                c.line({dot.x, r.center().y}, dot, color.alpha(0.4f * level), 1.5f);
+            c.fillCircle(dot, 1.5f + 2.5f * level, color);
+        }
+    };
+    // The copies as modulation takes them now; while that isn't where the knobs set them, faint dots show where they do.
+    auto now = [this](int index) { return host_.liveValue(index); };
+    auto setAt = [this](int index) { return value(index); };
+    if (now(detuneParam) != setAt(detuneParam) || now(spreadParam) != setAt(spreadParam) ||
+        now(blendParam) != setAt(blendParam))
+        copiesAt(setAt, true);
+    copiesAt(now, false);
 }
 
 bool InspectorPanel::isCustomWave(int op) const {

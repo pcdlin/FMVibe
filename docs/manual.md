@@ -338,6 +338,8 @@ and the **Unison Pan**, how they are placed in stereo:
 - **Random**: the stereo positions randomly chosen per note.
 
 The display shows each copy's position (left/right by spread, up/down by detune), each drawn as loud as Blend leaves it.
+While Detune, Spread or Blend is modulated, it shows the copies as the modulation moves them, with faint dots where the
+knobs set them.
 In the routing graph, an operator with unison is drawn as a stack of rings.
 
 ### Warp tab

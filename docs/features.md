@@ -116,8 +116,10 @@ What the plugin does and how its editor works, in full. Building and installing 
     themselves: velocity reaches them as a source (see Velocity, under the modulation sources), aimed at Out or
     wherever else;
   - **Unison**: up to 16 copies of the operator. *Detune* (Unison Detune) spreads them in pitch (the outermost
-    copies by up to ±200 cents; patches saved while it stopped at 100, state version 12 and earlier, load a
-    modulation's depth on it half as deep, to swing it as far) and *Spread* (Unison Spread) across the stereo field. On a modulator, the copies' sum
+    copies by up to ±200 cents, on a square curve with ±50 cents at the knob's middle and ±25 to begin with; patches
+    saved while it stopped at 100, state version 12 and earlier, load a modulation's depth on it half as deep, to swing
+    it as far, and patches that stored it in cents, state version 18 and earlier, load it at the cents they held, 20
+    where they left it out, a depth on it reaching as far from there) and *Spread* (Unison Spread) across the stereo field. On a modulator, the copies' sum
     is what its targets hear; on a carrier, every copy is modulated by the same signal. How they spread is the
     operator's to pick (`src/unison.h`; to begin with, evenly in pitch and all as loud, as unison always played, and
     Alternate across; patches saved before these, state version 12 and earlier, load Ramp, from left to right, as
@@ -2185,7 +2187,9 @@ what it started goes on.
       scale, which its envelope's timing follows, and **Amp Mod** how far an LFO turns it down at its trough, in dB.
       Its Rate Scaling is on the KEYS tab.
     - **Unison**: a display of where the copies sit (left/right by spread, up/down by detune, each drawn as large
-      and as strong as Blend leaves it; a Random mode as one note might spread them), with a row of buttons along
+      and as strong as Blend leaves it; a Random mode as one note might spread them; by Detune, Spread and Blend as
+      modulation takes them now, faint dots without stems showing where the knobs set them while that differs, as the
+      envelope's faint line does), with a row of buttons along
       its bottom, each an icon named in its tooltip: the four Unison Curves (five copies' pitches as ticks), then,
       past a rule, the three Unison Pans (five copies as dots, rising in pitch, placed across). Under it the knobs:
       Unison (the copies), Detune, Spread, Blend and Rnd Phase.

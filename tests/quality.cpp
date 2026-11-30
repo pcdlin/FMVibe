@@ -57,6 +57,20 @@ void asBeforeUnisonPan(ParamValues &p) {
 // so, relabeled as an older version, loads as saved.
 void asBeforeKeyPlay(ParamValues &p) { p[paramIndex(SeqParam::Play)] = static_cast<double>(SeqPlay::Host); }
 
+// Whether a patch, relabeled as a version before 19, loads as saved: but for its operators' Unison Detune, stored in
+// cents then, which loads as cents (from a state holding every param), or, left out at its default (from a sparse
+// one), at the 20 cents it started at then (checked on its own).
+bool loadsAsSaved(const ParamValues &loaded, const ParamValues &saved) {
+    for (int i = 0; i < kParamCount; ++i)
+        if (paramTable()[i].kind == ParamKind::UnisonDetune
+                ? loaded[i] != normFromUnisonDetune(saved[i]) &&
+                      (saved[i] != paramTable()[i].def ||
+                       loaded[i] != normFromUnisonDetune(kRetiredDefaultUnisonDetune))
+                : loaded[i] != saved[i])
+            return false;
+    return true;
+}
+
 // The effects in `slots` one after another from the input to the output: a chain, as the effects graph wires it.
 void chain(ParamValues &p, const std::vector<int> &slots) {
     for (const auto &[index, value] : fxChainWires(slots))
@@ -2155,7 +2169,7 @@ void effectsChainChecks() {
               "an unlinked three-band compressor's bands carry their own settings over");
         // A later state holding one (a host can still set the type) loads back as it was saved.
         ParamValues kept;
-        const bool same = load(6, kept) && std::equal(kept.begin(), kept.end(), p.begin());
+        const bool same = load(6, kept) && loadsAsSaved(kept, p);
         check(same, "a state from version 6 on loads a slot's three-band compressor as it was saved");
     }
     {
@@ -2300,7 +2314,7 @@ void effectsChainChecks() {
         check(source, "a state before version 11 loads its Random source as one standing still, taking a value a note");
         check(lfos && plain, "a state before version 11 loads its random LFO as a Random source running as it ran");
         check(slowest, "a state before version 11 loads an LFO at its slowest Rate playing as slowly, not standing still");
-        check(std::equal(now.begin(), now.end(), p.begin()), "a version 11 state loads its sources as saved");
+        check(loadsAsSaved(now, p), "a version 11 state loads its sources as saved");
     }
     {
         // Before version 12, an LFO could have the Custom shape: it loads as a Curve source running as it ran, its
@@ -2347,7 +2361,7 @@ void effectsChainChecks() {
         const bool plain = at(2, SourceParam::Type) == static_cast<double>(SourceType::Lfo) &&
                            at(2, SourceParam::Shape) == static_cast<double>(LfoShape::Triangle);
         check(curves && plain, "a state before version 12 loads its Custom LFO as a Curve source running as it ran");
-        check(std::equal(now.begin(), now.end(), p.begin()), "a version 12 state loads its LFOs as saved");
+        check(loadsAsSaved(now, p), "a version 12 state loads its LFOs as saved");
     }
     {
         // Before version 14, a pattern's curves held their ends: a version 13 state's load with points at the pattern's
@@ -2392,7 +2406,7 @@ void effectsChainChecks() {
                           std::abs(at(before, 1, SeqCurve::ModWheel, 12.0) - 0.375) < 1e-9 &&
                           std::abs(at(before, 1, SeqCurve::ModWheel, 16.0) - 0.5) < 1e-9;
         check(held, "a state before version 14 loads its sequencer curves playing as they played, holding their ends");
-        check(std::equal(now.begin(), now.end(), p.begin()) && std::abs(at(now, 0, SeqCurve::Bend, 0.0)) < 1e-9,
+        check(loadsAsSaved(now, p) && std::abs(at(now, 0, SeqCurve::Bend, 0.0)) < 1e-9,
               "a version 14 state loads its sequencer curves as saved, wrapping around the pattern's end");
     }
     {
@@ -2429,7 +2443,7 @@ void effectsChainChecks() {
                                      retiredCycles(0.75 + 0.3)) < 1e-9 &&
                             before[squeeze] == 0.75 && before[slotAmountIndex(0, 1)] == 0.3;
         check(scaled, "a state before version 15 loads its Sync warp's amount and depth playing as they did");
-        check(std::equal(now.begin(), now.end(), p.begin()), "a version 15 state loads its warps as saved");
+        check(loadsAsSaved(now, p), "a version 15 state loads its warps as saved");
     }
     {
         // Before version 17, the keys transposed a pattern from Root rather than C4: a version 16 state in Key with
@@ -2465,7 +2479,7 @@ void effectsChainChecks() {
         check(d[transpose] == -2.0 && d[octave] == 0.0 && d[root] == 62.0 && g[transpose] == 24.0 &&
                   g[octave] == 1.0 && shift(g) == 7.0 + 29.0 && host[transpose] == 7.0 && host[octave] == 0.0,
               "a state before version 17 playing from a key loads the Root it transposed from into Transpose");
-        check(std::equal(now.begin(), now.end(), p.begin()), "a version 17 state loads its sequencer as saved");
+        check(loadsAsSaved(now, p), "a version 17 state loads its sequencer as saved");
         const ParamValues unsaid = load(defaults(), 16, true), keyed = load(defaults(), 17, true);
         check(unsaid[play] == static_cast<double>(SeqPlay::Host) && keyed[play] == static_cast<double>(SeqPlay::Key),
               "a state before version 17 without the sequencer's Play loads Host, its default then, and a later one Key");
@@ -2485,7 +2499,7 @@ void effectsChainChecks() {
                   before[slotTargetIndex(0, 0)] == 0.0 && before[slotAmountIndex(0, 0)] == 0.0 &&
                   before[paramIndex(1, OpParam::Transpose)] == 7.0 && before[slotAmountIndex(0, 1)] == 0.3,
               "a state before version 18 loads a fixed operator's Pitch and Detune, which did nothing, at 0");
-        check(std::equal(after.begin(), after.end(), f.begin()), "a version 18 state loads a fixed operator as saved");
+        check(loadsAsSaved(after, f), "a version 18 state loads a fixed operator as saved");
         // And an operator's feedback mode, its route into itself's mode param, held nothing before version 18: a
         // version 17 state holding 1 there (as a host could set it) loads Smooth, a version 18 state DX7.
         ParamValues fb = defaults();
@@ -4657,37 +4671,61 @@ void unisonModeChecks() {
     }
     {
         // Unison Detune reaches 200 cents since version 13, 100 before: a version 12 state's depth on it (on operator
-        // C's) loads half as deep, swinging it as far as it did, and a version 13 state's as saved. Unison Pan, new with
+        // C's, at 20 cents) reaches half as far, as far as it did, and a version 13 state's as saved. Since version 19
+        // it is stored on its curve, 50 cents at the middle, where it was in cents: an earlier state's loads at the
+        // cents it held, its depths reaching as far as they did (D's down, from 50 cents to 30), and one left out, as a
+        // sparse state leaves it at its default (E's), at 20 cents, a version 19 state's at 25. Unison Pan, new with
         // version 13 and Alternate to begin with: a version 12 state (which has none) loads Ramp, as its copies played,
         // and a version 13 state that leaves it out, as a sparse one does at its default, Alternate.
         ParamValues p{};
         for (int i = 0; i < kParamCount; ++i)
             p[i] = paramTable()[i].def;
-        p[slotTargetIndex(0, 0)] = slotTargetValue(paramIndex(2, OpParam::UnisonDetune));
+        const int c = paramIndex(2, OpParam::UnisonDetune), d = paramIndex(3, OpParam::UnisonDetune);
+        const int e = paramIndex(4, OpParam::UnisonDetune);
+        p[c] = 20.0; // in cents, as a state before version 19 holds it
+        p[d] = 50.0;
+        p[slotTargetIndex(0, 0)] = slotTargetValue(c);
         p[slotAmountIndex(0, 0)] = 0.4;
         p[slotTargetIndex(0, 1)] = slotTargetValue(paramIndex(2, OpParam::Detune)); // not Unison Detune: as saved
         p[slotAmountIndex(0, 1)] = 0.4;
+        p[slotTargetIndex(0, 2)] = slotTargetValue(d);
+        p[slotAmountIndex(0, 2)] = -0.1;
         std::vector<unsigned char> bytes;
         const clap_ostream_t out = memoryOut(bytes);
         writePatch(&out, p, gui::UiLayout{}, true);
-        auto depths = [&bytes](uint32_t version) { // the two depths, from the patch as saved by that version
+        struct Loaded {
+            double depth, detuneDepth, pan, cReach, dReach, eCents;
+        };
+        auto depths = [&](uint32_t version) { // from the patch as saved by that version
             std::vector<unsigned char> saved = bytes;
             std::memcpy(saved.data() + sizeof(uint32_t), &version, sizeof(version)); // after the magic
             MemoryReader reader{saved.data(), saved.size(), 0};
             const clap_istream_t in = memoryIn(reader);
             ParamValues loaded;
             const bool read = readParams(&in, loaded);
-            return std::tuple(read ? loaded[slotAmountIndex(0, 0)] : -1.0, loaded[slotAmountIndex(0, 1)],
-                              loaded[paramIndex(4, OpParam::UnisonPan)]);
+            return Loaded{read ? loaded[slotAmountIndex(0, 0)] : -1.0, loaded[slotAmountIndex(0, 1)],
+                          loaded[paramIndex(4, OpParam::UnisonPan)],
+                          unisonDetuneCents(loaded[c] + loaded[slotAmountIndex(0, 0)]),
+                          unisonDetuneCents(loaded[d] + loaded[slotAmountIndex(0, 2)]), unisonDetuneCents(loaded[e])};
         };
-        const auto [older, olderDetune, olderPan] = depths(12);
-        const auto [now, nowDetune, nowPan] = depths(13);
-        std::printf("      a depth of 0.4 on Unison Detune: %.2f from a version 12 state, %.2f from 13\n", older, now);
-        check(older == 0.2 && olderDetune == 0.4 && now == 0.4 && nowDetune == 0.4,
-              "a version 12 state's depth on Unison Detune loads half as deep, a version 13 state's as saved");
+        const Loaded older = depths(12), now = depths(13), before = depths(18), saved = depths(19);
+        std::printf("      a depth of 0.4 on Unison Detune at 20 cents: reaching %.1f cents from a version 12 state, %.1f "
+                    "from 13\n",
+                    older.cReach, now.cReach);
+        auto near = [](double a, double b) { return std::abs(a - b) < 1e-9; };
+        check(near(older.cReach, 60.0) && older.detuneDepth == 0.4 && near(now.cReach, 100.0) &&
+                  now.detuneDepth == 0.4,
+              "a version 12 state's depth on Unison Detune reaches half as far, a version 13 state's as saved");
         check(paramTable()[paramIndex(4, OpParam::UnisonPan)].def == static_cast<double>(UniPan::Alternate) &&
-                  olderPan == static_cast<double>(UniPan::Ramp) && nowPan == static_cast<double>(UniPan::Alternate),
+                  older.pan == static_cast<double>(UniPan::Ramp) && now.pan == static_cast<double>(UniPan::Alternate),
               "Unison Pan starts on Alternate, and a version 12 state loads Ramp, as its copies played");
+        check(near(unisonDetuneCents(0.5), 50.0) && near(unisonDetuneCents(1.0), kMaxUnisonDetune) &&
+                  near(unisonDetuneCents(paramTable()[e].def), 25.0),
+              "Unison Detune is 50 cents at its middle, 200 at its top, and starts at 25");
+        check(near(before.cReach, 100.0) && near(before.dReach, 30.0) && near(before.eCents, 20.0) &&
+                  saved.depth == 0.4 && near(saved.eCents, 25.0),
+              "a version 18 state's Unison Detune, in cents, loads on its curve, its depths reaching as far, and one left "
+              "out at 20 cents; a version 19 state's as saved, one left out at 25");
     }
     {
         // A source's Division reaches 8/1 since version 13, two steps below 4/1D: a version 12 state's depth on it (on
@@ -4739,7 +4777,7 @@ void unisonModeChecks() {
     auto play = [](int copies, UniCurve curve, UniPan pan, double blend, double spread = 1.0) {
         Engine e(2);
         e.p[paramIndex(0, OpParam::Unison)] = copies;
-        e.p[paramIndex(0, OpParam::UnisonDetune)] = 100.0;
+        e.p[paramIndex(0, OpParam::UnisonDetune)] = normFromUnisonDetune(100.0);
         e.p[paramIndex(0, OpParam::UnisonSpread)] = spread;
         e.p[paramIndex(0, OpParam::UnisonCurve)] = static_cast<double>(curve);
         e.p[paramIndex(0, OpParam::UnisonPan)] = static_cast<double>(pan);
@@ -4798,7 +4836,7 @@ void unisonModeChecks() {
             e.p[paramIndex(1, OpParam::Out)] = 0.0;
             e.p[paramIndex(1, OpParam::Ratio)] = normFromRatio(0.5);
             e.p[paramIndex(1, OpParam::Unison)] = 5.0;
-            e.p[paramIndex(1, OpParam::UnisonDetune)] = 100.0;
+            e.p[paramIndex(1, OpParam::UnisonDetune)] = normFromUnisonDetune(100.0);
             e.p[paramIndex(1, OpParam::UnisonBlend)] = blend;
             e.p[matrixIndex(1, 0)] = 0.3;
             e.noteOn(69);

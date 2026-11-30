@@ -103,6 +103,10 @@ constexpr size_t kMaxPresetChunk = 65536;
 //    positive keyboard scaling on a Rate/Level envelope, which no longer lifts the operator past that top (the chip
 //    caps its level there); the version's rise has an earlier build refuse a state whose DX7 levels it would leave
 //    out, playing its Out alone.
+//    And an operator's Unison Detune is stored 0..1 on a square curve, 50 cents at the middle (see
+//    unisonDetuneCents()), and starts at 25 cents; it was stored in cents and started at 20. An earlier state's loads
+//    at the cents it held, one that leaves it out at 20, and a depth on it reaching as far from there as it did (see
+//    unisonDetuneOnCurve()).
 // One version a release at most: what changes between two tagged releases goes into a single step, so the version
 // rises once from one release to the next (see AGENTS.md, Plugin facts).
 constexpr uint32_t kStateVersion = 19;
@@ -695,6 +699,22 @@ void fixedIgnoredPitch(ParamValues &values) {
     }
 }
 
+// Before version 19, an operator's Unison Detune was in cents, and a depth on it a share of 0 to kMaxUnisonDetune:
+// with the values already on the curve, a depth reaches as far from the value set as it did (a share past either end
+// as far as that end).
+void unisonDetuneOnCurve(ParamValues &values) {
+    for (int op = 0; op < kOps; ++op) {
+        const int index = paramIndex(op, OpParam::UnisonDetune);
+        const double set = values[index], cents = unisonDetuneCents(set), target = slotTargetValue(index);
+        for (int source = 0; source < kAllSources; ++source)
+            for (int slot = 0; slot < kSlots; ++slot)
+                if (values[slotTargetIndex(source, slot)] == target) {
+                    double &depth = values[slotAmountIndex(source, slot)];
+                    depth = normFromUnisonDetune(cents + depth * kMaxUnisonDetune) - set;
+                }
+    }
+}
+
 } // namespace
 
 bool readParams(const clap_istream_t *stream, ParamValues &loaded) {
@@ -716,6 +736,10 @@ bool readParams(const clap_istream_t *stream, ParamValues &loaded) {
     // loads (one that has it, as saved).
     if (header[1] < 17)
         loaded[paramIndex(SeqParam::Play)] = static_cast<double>(SeqPlay::Host);
+    // Before version 19 an operator's Unison Detune started at 20 cents, which a state without it loads.
+    if (header[1] < 19)
+        for (int op = 0; op < kOps; ++op)
+            loaded[paramIndex(op, OpParam::UnisonDetune)] = normFromUnisonDetune(kRetiredDefaultUnisonDetune);
     const int volume = paramIndex(GlobalParam::Volume);
     // Whether the state wires the effects graph's output: before version 9, only one saved with them as a graph does.
     bool outWired = false;
@@ -741,6 +765,8 @@ bool readParams(const clap_istream_t *stream, ParamValues &loaded) {
         const int i = indexOfId(id);
         if (i == volume && header[1] < 2)
             value -= 12.0; // as loud as it was
+        if (i >= 0 && header[1] < 19 && table[i].kind == ParamKind::UnisonDetune) // in cents then
+            value = normFromUnisonDetune(value);
         if (i >= 0)
             loaded[i] = std::clamp(value, table[i].min, table[i].max);
         if (i >= 0 && table[i].kind == ParamKind::SlotAux) // by the number it is stored by (see storedSource())
@@ -844,6 +870,8 @@ bool readParams(const clap_istream_t *stream, ParamValues &loaded) {
         for (int op = 0; op < kOps; ++op)
             loaded[feedbackModeIndex(op)] = static_cast<double>(FeedbackMode::Smooth);
     }
+    if (header[1] < 19) // after the step from version 13, which put its depths on 0 to kMaxUnisonDetune
+        unisonDetuneOnCurve(loaded);
     if (header[1] < 9) { // the chain's effects in its order, as the graph's line
         if (!outWired) {
             std::vector<int> chain;

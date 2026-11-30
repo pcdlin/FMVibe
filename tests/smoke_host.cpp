@@ -2319,7 +2319,7 @@ int main(int argc, char **argv) {
     auto unisonStereo = [&](double spread) {
         const clap_event_param_value_t settings[] = {
             paramEvent(paramIndex(0, OpParam::Unison), 4.0),
-            paramEvent(paramIndex(0, OpParam::UnisonDetune), 30.0),
+            paramEvent(paramIndex(0, OpParam::UnisonDetune), normFromUnisonDetune(30.0)),
             paramEvent(paramIndex(0, OpParam::UnisonSpread), spread),
         };
         const clap_event_note_t on = noteEvent(CLAP_EVENT_NOTE_ON, 40, 60);

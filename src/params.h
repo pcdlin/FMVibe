@@ -1044,6 +1044,19 @@ constexpr double kMdRetiredThresholdMinDb = -60.0;
 // kRetiredMaxUnisonDetune, so a modulation's depth on it loads scaled (see readParams()).
 constexpr double kMaxUnisonDetune = 200.0;
 constexpr double kRetiredMaxUnisonDetune = 100.0;
+// It is stored 0..1 on a square curve (ParamKind::UnisonDetune): 50 cents at the middle, so the knob, a host's and
+// modulation have room where detuning is usual. Before state version 19 it was stored in cents (see readParams()).
+inline double unisonDetuneCents(double norm) {
+    const double x = std::clamp(norm, 0.0, 1.0);
+    return kMaxUnisonDetune * x * x;
+}
+inline double normFromUnisonDetune(double cents) {
+    return std::sqrt(std::clamp(cents, 0.0, kMaxUnisonDetune) / kMaxUnisonDetune);
+}
+// The Unison Detune a new operator starts with (cents), and the one it started with before state version 19, which an
+// earlier state that leaves it out, as a sparse one does at its default, loads.
+constexpr double kDefaultUnisonDetune = 25.0;
+constexpr double kRetiredDefaultUnisonDetune = 20.0;
 
 // --- Layout. An *index* is a position in the param table, used by the DSP.
 // An *id* is what hosts store in projects and automation; ids are grouped per
@@ -3048,7 +3061,7 @@ enum class ParamKind {
     Time,
     Ratio,
     Cents,          // bipolar
-    CentsAmount,    // unipolar
+    UnisonDetune,   // 0..1 on a square curve, shown in cents; see unisonDetuneCents()
     Semitones,      // stepped
     Transpose,      // bipolar semitones: continuous for modulation, but the editor sets whole ones
     SemitoneOffset, // continuous, bipolar

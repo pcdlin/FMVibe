@@ -420,7 +420,7 @@ void buildTable(ParamTable &t) {
         add(paramIndex(op, OpParam::Unison), name + " " + tr(Str::ParamUnison), module, ParamKind::Count, 1.0,
             kMaxUnison, 1.0);
         add(paramIndex(op, OpParam::UnisonDetune), name + " " + tr(Str::ParamUnisonDetune), module,
-            ParamKind::CentsAmount, 0.0, kMaxUnisonDetune, 20.0);
+            ParamKind::UnisonDetune, 0.0, 1.0, normFromUnisonDetune(kDefaultUnisonDetune));
         add(paramIndex(op, OpParam::UnisonSpread), name + " " + tr(Str::ParamUnisonSpread), module,
             ParamKind::Percent, 0.0, 1.0, 0.5);
         add(paramIndex(op, OpParam::PhaseRandom), name + " " + tr(Str::ParamPhaseRandom), module, ParamKind::Percent,
@@ -1562,8 +1562,8 @@ bool formatParam(int index, double value, char *out, uint32_t capacity) {
     case ParamKind::Cents:
         std::snprintf(out, capacity, "%+.1f ct", value);
         break;
-    case ParamKind::CentsAmount:
-        std::snprintf(out, capacity, "%.1f ct", value);
+    case ParamKind::UnisonDetune:
+        std::snprintf(out, capacity, "%.1f ct", unisonDetuneCents(value));
         break;
     case ParamKind::Semitones:
         std::snprintf(out, capacity, "%ld st", std::lround(value));
@@ -2148,6 +2148,9 @@ bool parseParam(int index, const char *text, double *out) {
     case ParamKind::FixedFreq:
         value = normFromFixedFreq(*end == 'k' || *end == 'K' ? value * 1000.0 : value);
         break;
+    case ParamKind::UnisonDetune: // cents
+        value = normFromUnisonDetune(value);
+        break;
     case ParamKind::SeqRate: { // "1.5" or a fraction such as "2/3": the nearest speed, on a log scale
         if (*end == '/') {
             const double below = std::strtod(end + 1, nullptr);
@@ -2184,7 +2187,6 @@ bool parseParam(int index, const char *text, double *out) {
     case ParamKind::KeyDepth:
     case ParamKind::Dx7Value:
     case ParamKind::Cents:
-    case ParamKind::CentsAmount:
     case ParamKind::SemitoneOffset:
     case ParamKind::ModTarget:
         break;

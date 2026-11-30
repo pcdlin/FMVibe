@@ -16103,7 +16103,7 @@ void run(const std::filesystem::path &dir, float scale) {
         const int blend = paramIndex(0, OpParam::UnisonBlend);
         const int detune = paramIndex(0, OpParam::UnisonDetune), spread = paramIndex(0, OpParam::UnisonSpread);
         const double detuneWas = model.value(detune), spreadWas = model.value(spread);
-        model.set(detune, kMaxUnisonDetune);
+        model.set(detune, 1.0);
         model.set(spread, 1.0);
         view.poll();
         const Rect r = detail::kUnisonRect;
@@ -16129,6 +16129,29 @@ void run(const std::filesystem::path &dir, float scale) {
         check(started && set && shot && altRight > altLeft + 60 && rampLeft > rampRight + 60,
               "the UNISON tab starts on Alternate, its buttons pick the copies' curve and pan, its knob Blend, and its "
               "display follows");
+        // Modulation taking Detune down to the knob's middle (50 cents, a quarter of the way down from the middle line
+        // at 200) moves the copies there, a faint dot staying where the knobs set the lowest one (read off the rendered
+        // pixels); and back with the modulation gone.
+        {
+            const Point liveLeft{lowLeft.x, r.center().y + 0.25f * down};
+            const int liveBefore = ringLevel(renderer, liveLeft, 1.0f);
+            model.live.voices = 1;
+            model.live.modOffset[detune] = -0.5f;
+            view.poll();
+            const bool modShot = renderer.save(view, dir / "3b-unison-modulated.png");
+            const int setAfter = ringLevel(renderer, lowLeft, 2.0f), liveAfter = ringLevel(renderer, liveLeft, 1.0f);
+            model.live.modOffset[detune] = 0.0f;
+            model.live.voices = 0;
+            view.poll();
+            renderer.save(view, dir / "3b-unison-unmodulated.png");
+            const int setBack = ringLevel(renderer, lowLeft, 2.0f), liveBack = ringLevel(renderer, liveLeft, 1.0f);
+            std::printf("      the lowest copy where the knobs set it: %d, faint %d while modulated; at 50 cents: %d, "
+                        "%d modulated there, %d after\n",
+                        rampLeft, setAfter, liveBefore, liveAfter, liveBack);
+            check(modShot && liveAfter > liveBefore + 40 && setAfter < rampLeft - 30 && setAfter > rampRight + 15 &&
+                      setBack == rampLeft && liveBack == liveBefore,
+                  "the UNISON display shows the copies where modulation takes them, faintly where the knobs set them");
+        }
         view.mouseMove(detail::uniPanButton(static_cast<int>(UniPan::Random)).center(), {});
         check(renderer.save(view, dir / "3b-unison-tip.png"), "render a unison pan button's tooltip");
         view.undo();

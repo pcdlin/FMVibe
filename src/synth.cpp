@@ -2446,7 +2446,8 @@ FMVIBE_NOINLINE bool Synth::startAudioMods(Voice &v, const double *p, double pit
             live = pitchedOp(a) && b.copies[a] > 1;
             if (live) {
                 run.shares[a] = unisonDetunes(a, b.copies[a], run.modes[a]);
-                pitchReach[a] *= std::exp2(std::max(high - lane.set, 0.0) / 1200.0);
+                lane.from = unisonDetuneCents(lane.set);
+                pitchReach[a] *= std::exp2(std::max(unisonDetuneCents(high) - lane.from, 0.0) / 1200.0);
             }
             break;
         case AudioKind::UnisonSpread:
@@ -2624,7 +2625,7 @@ FMVIBE_NOINLINE void Synth::audioSample(Voice &v, uint32_t sample) {
             pitchShift += value - lane.set;
             break;
         case AudioKind::UnisonDetune:
-            detune[a] = value - lane.set;
+            detune[a] = unisonDetuneCents(value) - lane.from;
             detuned |= bit;
             break;
         case AudioKind::UnisonSpread:
@@ -3657,7 +3658,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
                              : std::clamp(static_cast<int>(roundFast(p[paramIndex(i, OpParam::Unison)])), 1,
                                           kMaxUnison);
         monoGain[i] = 1.0 / std::sqrt(static_cast<double>(copies[i]));
-        const double detune = p[paramIndex(i, OpParam::UnisonDetune)];
+        const double detune = unisonDetuneCents(p[paramIndex(i, OpParam::UnisonDetune)]);
         const double spread = p[paramIndex(i, OpParam::UnisonSpread)];
         const UnisonModes modes = unisonModesOf(p, i, v.order);
         // The warp: its amount ramps to this block's over a control block, as the levels do; a warp changed to another

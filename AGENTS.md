@@ -296,8 +296,9 @@ the plain CMake commands and installing into a host are in the [README](README.m
     state's depths on envelope times and holds loading as far as they swung (their range 0 to 1 then), a version 3
     state's on the times alone, a version 4 state's as saved; and a version 11 state's LFO with the retired Custom shape loading as a Curve source running as
     it ran (its points and polarity kept), a version 12 state's as saved; and a version 12 state's depth on an
-    operator's Unison Detune loading half as deep, as its range grew from 100 cents to 200, a version 13 state's as
-    saved, and its Unison Pan loading Ramp, as its copies played, where a version 13 state without one loads
+    operator's Unison Detune reaching half as far, as its range grew from 100 cents to 200, a version 13 state's as
+    saved, and a version 18 state's Unison Detune, in cents, loading on its curve (50 cents at its middle), its depths
+    reaching as far and one left out at 20 cents, a version 19 state's as saved and one left out at 25, and its Unison Pan loading Ramp, as its copies played, where a version 13 state without one loads
     Alternate, the pan a new operator starts with, and its depth on a source's Division loading 26/28 as deep, as it
     grew two note values slower, a version 13 state's as saved; and a version 13 state's sequencer curves loading with
     points that hold their ends as they played, a version 14 state's as saved, wrapping around; and a version 14
@@ -867,7 +868,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
     ringed while one of its knobs is modulated (read off the rendered pixels);
   - the UNISON tab starting on Alternate, its buttons picking the copies' curve (Supersaw) and pan (Ramp) and its
     Blend knob, each an undo step, the display's lowest copy moving from the right to the left (read off the rendered
-    pixels), and a pan button's tooltip;
+    pixels), modulation of Detune moving it up to where it takes it, a faint dot staying where the knob sets it, and
+    back once it is gone (read off the rendered pixels), and a pan button's tooltip;
   - a stepper (the unison count's): its - and + stepping it, an undo step each, a quick
     second click stepping again and - doing nothing at 1 copy, its + faint at rest and lit under the mouse (read off
     the rendered pixels), the hand over its - and +, up and down over its number and while dragged, and the arrow
@@ -1849,7 +1851,9 @@ itself.
   version 18's patch may also have a tuning of its own (`TuningParam`), an earlier state loading with none; version
   19's operators may play their level in the DX7's own domain (EnvOut and EnvAtten), an earlier state's loading at a
   full output level and no amp modulation, as it played but for a positive keyboard scaling on a Rate/Level envelope,
-  which the chip's top now caps),
+  which the chip's top now caps, and its operators' Unison Detune is stored 0 to 1 on a square curve, 50 cents at the
+  middle and 25 to begin with (`unisonDetuneCents()`), an earlier state's, in cents, loading at the cents it held, 20
+  where it left it out, and a depth on it reaching as far from there),
   followed by the editor layout:
   node, filter and shaper positions, selected node, zoom, the routing view, a retired field (once whether the modulation panel was collapsed, which it no longer is),
   the order the sources show in, the routes kept at 0 %, the shape editor's grid, the macros' names, which
