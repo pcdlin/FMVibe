@@ -1127,30 +1127,6 @@ void PluginCore::removeUserCategory(const std::string &name) {
         writeUserSettings();
 }
 
-std::string PluginCore::presetBrowserPlace() const {
-    return userSettings.browserPlace;
-}
-
-void PluginCore::setPresetBrowserPlace(const std::string &place) {
-    if (userSettings.browserPlace == place)
-        return;
-    userSettings.browserPlace = place;
-    writeUserSettings();
-}
-
-std::optional<gui::PresetBrowserView> PluginCore::presetBrowserView() const {
-    return gui::PresetBrowserView{userSettings.browserFilters, userSettings.browserOpen, userSettings.browserSubfolders};
-}
-
-void PluginCore::setPresetBrowserView(const gui::PresetBrowserView &view) {
-    if (presetBrowserView() == view)
-        return;
-    userSettings.browserFilters = view.categories;
-    userSettings.browserOpen = view.openFolders;
-    userSettings.browserSubfolders = view.subfolders;
-    writeUserSettings();
-}
-
 std::string PluginCore::presetAuthor() const {
     return userSettings.author;
 }

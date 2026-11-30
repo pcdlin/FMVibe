@@ -219,16 +219,6 @@ public:
     void removeUserCategory(const std::string &name) override {
         std::erase_if(categories, [&](const PresetCategory &category) { return category.name == name; });
     }
-    std::string browserPlace;
-    std::string presetBrowserPlace() const override { return browserPlace; }
-    void setPresetBrowserPlace(const std::string &place) override { browserPlace = place; }
-    // None to begin with, as the demo has, the browser keeping its own; set, it keeps them as the user's settings do.
-    std::optional<PresetBrowserView> browserView;
-    std::optional<PresetBrowserView> presetBrowserView() const override { return browserView; }
-    void setPresetBrowserView(const PresetBrowserView &view) override {
-        if (browserView)
-            browserView = view;
-    }
     // As the plugin does: the patch saved as a preset in a folder, with its info, is that preset now.
     bool savePresetIn(const std::string &folder, const std::string &name, const PresetInfo &info) override {
         savedIn = folder;
@@ -5175,8 +5165,7 @@ void testBrowserPickRescanned(const std::filesystem::path &, Renderer &) {
         model.loadPresetAt(3); // Z/x
         View view(model);
         view.poll();
-        click(view, detail::kPresetName.center()); // the browser, on Factory
-        click(view, {216.0f, treeRow(1).y});       // User opened: A and Z under it
+        click(view, detail::kPresetName.center()); // the browser, on Z/x's folder: User opened, A and Z under it
         click(view, treeRow(3));                   // Z
         click(view, {620.0f, 132.0f + 13.0f});     // its x picked
         const bool picked = view.browserShown() && view.browserPicked() == 3;
@@ -14254,11 +14243,12 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
           "the categories it shows, picks "
           "with a click and loads with a double-click, closing");
     {
-        // Where it was left, as the user's settings keep it: a new editor's browser opens on Live Set again; with
-        // nothing kept, on Factory.
+        // A new editor's browser opens on the preset's folder, Live Set/Act 1 (Hook Lead, loaded, and Opener), the
+        // preset picked; with no preset loaded, on Factory.
         View again(model);
         click(again, detail::kPresetName.center());
-        const bool kept = model.browserPlace.starts_with("folder:") && again.browserListed().size() == 4;
+        const bool kept = again.browserListed() == std::vector<int>{index("Hook Lead"), index("Opener")} &&
+                          again.browserPicked() == index("Hook Lead");
         FakeController fresh;
         fresh.library = model.library;
         View newView(fresh);
@@ -14269,9 +14259,8 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
         // Close, where Load was, closing it, nothing loaded.
         click(newView, load);
         const bool nothingLoaded = fresh.presetIndex() < 0 && !newView.browserShown();
-        check(kept && onFactory &&
-                  fresh.browserPlace.empty() && nothingLoaded,
-              "the browser opens where it was left, kept in the user's settings, and on Factory to begin with, its Close "
+        check(kept && onFactory && nothingLoaded,
+              "a new editor's browser opens on the preset's folder, and on Factory with no preset loaded, its Close "
               "closing it");
     }
     {
@@ -14322,16 +14311,19 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
               "in that folder through the Save sheet (read off the rendered pixels)");
     }
     {
-        // The Save sheet's folder is a list button: Save As from a factory preset starts in the folder the browser was
-        // left on; the list scrolls through more folders than it shows (Factory's row locked), by its scrollbar's thumb,
+        // The Save sheet's folder is a list button: Save As from a factory preset starts in the folder this editor's
+        // browser was left on; the list scrolls through more folders than it shows (Factory's row locked), by its scrollbar's thumb,
         // which the rows stop short of, and under the wheel, and a click picks one, closing it; Escape and a click around
         // it close it alone; and its New Folder makes a folder in the one picked, which it then picks.
         FakeController saving;
         saving.library = {{"Grain", "", false, {}}, {"Bell", "", true, {}}};
         for (char c = '0'; c <= '9'; ++c)
             saving.folders.push_back(std::string("F") + c);
-        saving.browserPlace = "folder:F3";
         View savingView(saving);
+        click(savingView, detail::kPresetName.center()); // the browser, on Factory
+        click(savingView, treeRow(1));                   // User, which opens it: F0 to F9 under it
+        click(savingView, treeRow(5));                   // F3, which it is left on
+        click(savingView, load);                         // Close
         saving.loadPresetAt(1); // Bell, a factory preset
         clickMenu(savingView, kMenuSaveAs); // Save As
         type(savingView, "Sketch");
@@ -14434,46 +14426,54 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
               "the browser's sidebar scrolls by its scrollbar's thumb and track, and by the middle button");
     }
     {
-        // As it was left, kept in the user's settings: a new editor's browser filters by the categories the last one
-        // filtered by, its Subfolders off and its tree's folders opened as they were; Show in Browser on a preset the
-        // filters leave out takes them off.
-        FakeController keeping;
-        libraryModel(keeping);
-        keeping.browserView = PresetBrowserView{};
+        // Opened again, the browser shows the folder of the preset loaded, every category shown, scrolled to the preset
+        // (picked); and the preset bar's arrows step through every preset of the library, in its order, whatever the
+        // browser filters by.
+        FakeController reopening;
+        libraryModel(reopening);
+        for (int i = 0; i < 60; ++i) // a folder of more presets than the list shows
+            reopening.library.push_back({"Long " + std::to_string(100 + i), "Long", false, {}});
+        reopening.folders.push_back("Long");
+        reopening.sortFolders();
         auto named = [&](std::initializer_list<const char *> names) {
             std::vector<int> want;
             for (const char *name : names)
-                want.push_back(libraryIndex(keeping, name));
+                want.push_back(libraryIndex(reopening, name));
             return want;
         };
-        {
-            View before(keeping);
-            click(before, detail::kPresetName.center()); // on Factory, to begin with
-            click(before, treeRow(1)); // User, which opens it: Factory, User, Basses, Live Set and Sound Design
-            click(before, {300.0f, 215.0f + 5.0f * 26.0f + 12.0f + 22.0f + 12.0f}); // Bass
-            click(before, {228.0f, treeRow(2).y}); // Basses' toggle opens it
-            click(before, subfolders); // off
-            click(before, load); // Close
-        }
-        const bool kept = keeping.browserView->categories == std::vector<std::string>{"bass"} &&
-                          !keeping.browserView->subfolders &&
-                          std::ranges::count(keeping.browserView->openFolders, "Basses") == 1;
-        View after(keeping);
-        click(after, detail::kPresetName.center());
-        click(after, treeRow(2)); // Basses, its own presets alone
-        const bool ownOnly = after.browserListed() == named({"Growl Machine", "Sub Pressure"});
-        click(after, treeRow(3)); // Reese, under it as it was opened
-        const bool reese = after.browserListed() == named({"Reese v2"});
-        click(after, treeRow(4)); // Live Set: Intro Swell, a pad, filtered out
-        const bool filtered = after.browserListed().empty();
-        click(after, load); // Close
-        keeping.loadPresetAt(libraryIndex(keeping, "Intro Swell"));
-        click(after, {detail::kPresetName.right() - 38.0f, detail::kPresetName.center().y}); // its info card
-        click(after, {card.right() - 174.0f, card.y + 125.0f}); // Show in Browser
-        const bool shown = after.browserListed() == named({"Intro Swell"}) && keeping.browserView->categories.empty();
-        check(kept && ownOnly && reese && filtered && shown,
-              "the browser opens filtered, with Subfolders and its tree's folders as it was left, kept in the user's "
-              "settings, and Show in Browser takes off the filters that leave its preset out");
+        View reopened(reopening);
+        reopening.loadPresetAt(libraryIndex(reopening, "Growl Machine"));
+        click(reopened, detail::kPresetName.center()); // on Basses
+        click(reopened, {300.0f, 215.0f + 6.0f * 26.0f + 12.0f + 22.0f + 12.0f}); // Bass, under the tree's six rows
+        click(reopened, treeRow(3)); // Live Set, which opens it: of its presets, Opener alone a bass
+        const bool filtered = reopened.browserListed() == named({"Opener"});
+        click(reopened, load); // Close
+        click(reopened, detail::kPresetName.center());
+        const bool onFolder = reopened.browserListed() == named({"Growl Machine", "Sub Pressure", "Reese v2"}) &&
+                              reopened.browserPicked() == libraryIndex(reopening, "Growl Machine");
+        click(reopened, load);
+        // A preset far down its folder: the list scrolled to it, its first row well past the folder's first preset.
+        reopening.loadPresetAt(libraryIndex(reopening, "Long 150"));
+        click(reopened, detail::kPresetName.center());
+        click(reopened, listRow(0));
+        const int first = reopened.browserPicked();
+        const bool scrolled = reopened.browserListed().size() == 60 && first > libraryIndex(reopening, "Long 130");
+        // Filtered by Bass on Live Set, then closed: the arrows step from Opener to Riser 8 Bars, the next preset of
+        // the library, though it is no bass and the browser listed Opener alone, and back past Opener to Hook Lead.
+        click(reopened, treeRow(3)); // Live Set, opened: Act 1 and Act 2 under it, then Long and Sound Design
+        click(reopened, {300.0f, 215.0f + 8.0f * 26.0f + 12.0f + 22.0f + 12.0f}); // Bass
+        const bool filteredAgain = reopened.browserListed() == named({"Opener"});
+        click(reopened, load);
+        reopening.loadPresetAt(libraryIndex(reopening, "Opener"));
+        const Point nextPreset{807.0f, 18.0f}, previousPreset{393.0f, 18.0f};
+        click(reopened, nextPreset);
+        const bool stepped = reopening.presetIndex() == libraryIndex(reopening, "Riser 8 Bars");
+        click(reopened, previousPreset);
+        click(reopened, previousPreset);
+        const bool back = reopening.presetIndex() == libraryIndex(reopening, "Hook Lead");
+        check(filtered && onFolder && scrolled && filteredAgain && stepped && back,
+              "the browser opens again on the preset's folder, every category shown, scrolled to the preset, and the "
+              "preset bar's arrows step through every preset whatever the browser filters by");
     }
     {
         // The list's scrollbar with thousands of presets: its thumb as tall as the sidebar's, at the top and, scrolled
@@ -14536,8 +14536,8 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
         big.folders = {"Big"};
         for (int i = 0; i < 16000; i += 97)
             big.favorites.push_back(i);
-        big.browserPlace = "folder:Big";
         View bigView(big);
+        big.loadPresetAt(0); // so the browser opens on Big
         click(bigView, detail::kPresetName.center());
         renderer.save(bigView, dir / "23f-browser-big.png");
         auto ms = [](auto &&work, int times) {
@@ -15010,8 +15010,7 @@ void testImportFolder(const std::filesystem::path &dir, Renderer &renderer) {
     const std::vector<MenuItem> bankMenu = view.contextMenu(treeRow(4));
     const bool subMenu = bankMenu.size() == 5;
     click(view, treeRow(4)); // rom1a
-    const bool bank = listed({"Brass 1", "E.Piano 1"}) &&
-                      model.browserPlace == "folder:" + std::string(kImportFolder) + "/rom1a";
+    const bool bank = listed({"Brass 1", "E.Piano 1"});
     // Its first crumb, Import (where the paint put it), back to the Import folder.
     view.mouseMove(away, {});
     renderer.save(view, dir / "23n-browser-import-bank.png");

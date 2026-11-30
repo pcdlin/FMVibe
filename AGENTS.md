@@ -968,12 +968,13 @@ the plain CMake commands and installing into a host are in the [README](README.m
   - the preset bar's arrows (asking first while the patch has changed, the dialog a line shorter before a file loads);
     its category's dot at its left, its name in the middle and its author at its right (read off the rendered pixels),
     and its tooltip; its info card's star making the preset a favorite, Edit Info, Show in Browser, Escape
-    and a click around it closing it, and a factory preset's offering Save Copy; the browser opening on Factory, then where it was left, Show in Browser on the preset's
-    folder, listing its subfolders' presets unless Subfolders is off, its names standing
+    and a click around it closing it, and a factory preset's offering Save Copy; the browser opening on Factory with no preset loaded, and on the preset's folder
+    with one (Show in Browser too), listing its subfolders' presets unless Subfolders is off, its names standing
     out from their authors in every theme (read off the rendered pixels), a click loading a preset and leaving it open, a
     double-click loading one and closing it, and Close closing it; its sidebar's All, Favorites and Recent, its tree's folders opening and closing and its categories
-    filtering (two at once, Clear taking them off); a new editor's browser opening with the filters, Subfolders and
-    the tree's folders it was left with, Show in Browser taking off filters that leave its preset out; with thousands of
+    filtering (two at once, Clear taking them off); opened again, on the preset's folder, every category shown and
+    the list scrolled to the preset, and the preset bar's arrows stepping through every preset whatever it filters
+    by; with thousands of
     presets the list's scrollbar thumb still showing, at the top and scrolled to the end, dragged to the end and its
     track clicked back to the top, wider under the mouse, and Close in the accent (read off the rendered pixels); what the browser open on a
     folder of 16,000 presets costs a whole paint, a part beside it (beside what it costs closed), a mouse move and a
@@ -1567,7 +1568,7 @@ breakpoints in `src/` then hit.
 | `src/state.cpp` | The state's bytes: the patch (params, then the editor layout chunk, whose fields one list describes for writing and reading), the settings and preset chunks; independent of Windows |
 | `src/remotepages.cpp` | The remote control pages hosts show, built from the patch and the editor's source order |
 | `src/presets.cpp` | The preset library: the factory presets, built in, and the preset folder and its scan, with the presets' info cached beside the user's settings (`presetinfo.cache`) so a scan opens only the files that changed |
-| `src/usersettings.cpp` | The user's settings file in the roaming app data (theme, hue, glow, handle size, line strength, the editor's size, whether the keyboard strip is collapsed, favorite and recent presets, the user's own categories, where the preset browser opens, the author typed into the Save dialog last and the SEQ view's size), which processes share under a lock, each merging its own edits into the file as it is |
+| `src/usersettings.cpp` | The user's settings file in the roaming app data (theme, hue, glow, handle size, line strength, the editor's size, whether the keyboard strip is collapsed, favorite and recent presets, the user's own categories, the author typed into the Save dialog last and the SEQ view's size), which processes share under a lock, each merging its own edits into the file as it is |
 | `src/sharedtelemetry.h` | The telemetry the audio thread hands the editor, in atomics |
 | `src/params.h` | Parameter layout (index ↔ id), slot targets, value mappings |
 | `src/params.cpp` | Parameter table (names, ranges, defaults) and value text |

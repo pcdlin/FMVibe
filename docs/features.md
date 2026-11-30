@@ -2710,19 +2710,20 @@ what it started goes on.
     too long for the middle moves left, and the author is cut short for it (a preset with neither, and Init, shows its
     name alone).
     Resting the mouse on it shows **Browse Presets** (the description is on the info card). Its arrows step to the previous or next preset in the
-    library (the factory presets, then the preset folder's, folder by folder), round from the last to the first.
+    library (the factory presets, then the preset folder's, folder by folder, then the Import folder's), round from the
+    last to the first, whatever the browser shows or filters by.
     The **(i)** at its right (not on Init) opens the preset's **info card** under it: its pill, name, author, folder (or
     Factory) and the tempo it was saved at, its description, a star making it a favorite, **Show in Browser** and
     **Edit Info…** (**Add Info…** while it has none), which opens the Save dialog as Preset Info. A factory preset's card
     says it is read-only and offers **Save Copy…** instead, the Save dialog. Escape, or a click around it, closes it.
   - Clicking the name opens the **browser**, a popup under the preset bar: a search row, then a sidebar beside the
     list, then a strip with the preset picked. It opens
-    where it was left, on the sidebar's entry picked last (kept in the user's settings; **Factory** to begin with, and
-    when the folder picked has gone), the folder tree opened down to it, with the preset loaded picked; **Show in
-    Browser** opens it on the preset's folder. Its category filters, its **Subfolders** switch and the folders opened
-    in its tree are kept in the user's settings too, so it opens filtered and opened as it was left (a filter by a
-    category it no longer lists dropped); Show in Browser takes the filters off where they would leave its preset out.
-    The browser demo, which has no settings file, keeps them while the page is open.
+    on the folder of the preset loaded (**Factory** for a factory preset), the folder tree opened down to it, every
+    category shown, the preset picked and the list scrolled to it; **Show in Browser** opens it on the preset's folder
+    alike. With no preset loaded (Init, or a file from elsewhere) it opens where it was left while the editor has been
+    open (**Factory** to begin with, and when the folder picked has gone). Its **Subfolders** switch and the folders
+    opened in its tree stay as they were while the editor is open; nothing of the browser is kept in the user's
+    settings.
     - The **sidebar**: **All**, **Favorites** and **Recent** (the presets loaded last, the last first), then
       **FOLDERS**, a tree of **Factory**, **User** (the preset folder) and, once it is there, **Import** (the
       folder beside it, after User's subfolders; User lists none of its presets, as Import lists none of User's) with
@@ -2795,7 +2796,7 @@ what it started goes on.
     without one, it is the author the user typed into the dialog last (kept in the user's settings, which every
     instance shares, once a preset is saved with an author typed in; empty until then). The folder is a list button
     naming it from User or Import down ("User / Live Set / Act 1"): the preset's own folder to begin with, for a preset of the
-    user's; else the folder the browser was left on, if it was left on one; else User (Save Here… picks the folder
+    user's; else the folder the editor's browser was left on, if it was left on one; else User (Save Here… picks the folder
     the browser shows). Its list opens under it (over
     it where the editor ends), eight rows at most, scrolling under the wheel and by the scrollbar at its right, which
     the rows stop short of: Factory, locked, then User and every

@@ -130,10 +130,6 @@ public:
     std::vector<gui::PresetCategory> userCategories() const override;
     void addUserCategory(const gui::PresetCategory &category) override;
     void removeUserCategory(const std::string &name) override;
-    std::string presetBrowserPlace() const override;
-    void setPresetBrowserPlace(const std::string &place) override;
-    std::optional<gui::PresetBrowserView> presetBrowserView() const override;
-    void setPresetBrowserView(const gui::PresetBrowserView &view) override;
     std::string presetAuthor() const override;
     void setPresetAuthor(const std::string &author) override;
 

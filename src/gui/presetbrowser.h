@@ -117,9 +117,7 @@ private:
     void paintInfoCard(Canvas &c);
     // Opens the browser on the preset loaded, in its folder; or on `preset`.
     void openBrowser(int preset = -1);
-    void rememberBrowserPlace(); // the sidebar's entry picked, kept in the user's settings for the next browser
-    void rememberBrowserView();  // and its filters and the folders opened in its tree
-    void dropLostCategories();   // the filters by a category it no longer lists, which nothing would take off
+    void dropLostCategories(); // the filters by a category it no longer lists, which nothing would take off
     // Save Here: offered while the browser shows a folder presets can be saved in, and on as Save As is.
     bool saveHereShown() const;
     bool saveHereOn() const;

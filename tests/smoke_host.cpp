@@ -459,24 +459,6 @@ void checkSharedSettings(const std::wstring &dir) {
     check(userSettings.author == "Kim" && userSettings.favorites == Names{"a", "b", "mine"},
           "settings: the author another process typed last is kept through this one's edits");
 
-    // The preset browser's category filters (None's an empty name), the folders opened in its tree (the preset folder's
-    // an empty one) and its Subfolders switch, read back as written.
-    start();
-    userSettings.browserFilters = {"bass", ""};
-    userSettings.browserOpen = {"", "Live Set"};
-    userSettings.browserSubfolders = false;
-    writeUserSettings();
-    {
-        const UserSettings saved = savedUserSettings();
-        check(saved.browserFilters == Names{"bass", ""} && saved.browserOpen == Names{"", "Live Set"} &&
-                  !saved.browserSubfolders && saved.favorites == Names{"a", "b"},
-              "settings: the preset browser's filters, open folders and Subfolders read back as written");
-    }
-    userSettings.browserFilters.clear();
-    userSettings.browserOpen.clear();
-    userSettings.browserSubfolders = true;
-    writeUserSettings();
-
     start();
     runSettingsProcess("favorite theirs");
     readUserSettings();
@@ -490,13 +472,13 @@ void checkSharedSettings(const std::wstring &dir) {
             Sleep(30);
             CloseHandle(held);
         });
-        userSettings.browserPlace = "all";
+        userSettings.author = "Held";
         writeUserSettings();
         letGo.join();
     }
     readUserSettings();
     check(userSettings.theme == "Midnight" && userSettings.favorites.size() == 2 &&
-              userSettings.categories.size() == 2 && userSettings.browserPlace == "all",
+              userSettings.categories.size() == 2 && userSettings.author == "Held",
           "settings: a file held for a moment is waited for, and nothing lost");
 
     start();

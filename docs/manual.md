@@ -1542,7 +1542,8 @@ The preset bar in the title bar shows the current preset's **category** (a color
 its **author**. A dot after the name means the patch has changed since it was loaded or saved. A new instance shows
 **- Init -**.
 
-- The **arrows** step to the previous or next preset in the library, wrapping around.
+- The **arrows** step to the previous or next preset in the whole library, wrapping around, whatever the browser
+  shows.
 - Click the **name** to open the preset browser.
 - The **(i)** button opens the preset's **info card**: its category, name, author, folder, the tempo it was saved
   at, its description, a **star** to mark it as a favorite, **Show in Browser** and **Edit Info…**. A factory
@@ -1550,7 +1551,7 @@ its **author**. A dot after the name means the patch has changed since it was lo
 
 ### The preset browser
 
-The browser opens where you left it, with the same category filters, **Subfolders** setting and open folders.
+The browser opens on the folder of the current preset, scrolled to it, with no category filters.
 
 - **Search** (top row): click it and type to find presets by name, folder, author, category and description. Up and
   Down choose a preset, Enter loads it, Escape empties the search and then closes the browser. **Subfolders**
@@ -1815,7 +1816,7 @@ stops held notes.
 | --- | --- |
 | Presets and projects | The whole patch: parameters, routing and its layout, modulation, effects, sequencer patterns, macro names, preset info, the tuning loaded from files. |
 | Projects only | Oversampling, MPE and MTS-ESP settings, the preset the patch came from and whether it changed. |
-| Personal settings file | Theme, hue, glow, lines, grid, handle size, window size, whether the keyboard strip is collapsed, favorites, recent presets, your categories, where the browser opens. |
+| Personal settings file | Theme, hue, glow, lines, grid, handle size, window size, whether the keyboard strip is collapsed, favorites, recent presets, your categories. |
 
 On Windows the preset folder is `Documents\FMVibe\presets`, the Import folder `Documents\FMVibe\import` and the
 settings file `%APPDATA%\FMVibe\settings.txt`. On Linux they are `~/.local/share/FMVibe/presets`,
