@@ -333,8 +333,12 @@ the plain CMake commands and installing into a host are in the [README](README.m
     longest decay, undamped and full up, still dying away; and Shimmer turned down to 0 in short chunks and up again
     once the reverb has rung out bringing back nothing of the tail before;
   - a shaper effect switched off, its drawn curve changed and on again playing the new curve from its start;
-  - the Stack curve: a stack of three playing about as three linked shapers of one stage in a row (far nearer
-    them than one stage), one stage passing a quiet sine at its level and saturating a loud tone unevenly, a stack of
+  - the Stack curve: stacked one, two and four high at Serum 2's half drive (20.4 dB), a sine's 3rd and 5th
+    harmonics within a dB of what Serum's Overdrive renders gave, and no even ones; one stage's punch (a full-scale
+    sine's second cycle some 7 % louder than once it has settled) and its compressor letting go of a loud note over
+    most of a second (a quiet sine after it 10 to 16 dB down at 100 ms, at its level by 1 s); the harmonics far apart
+    from one stage to two and within 3 dB from four to eight; a stack of three playing as three shapers of one stage
+    in a row (far nearer them than one stage), one stage passing a quiet sine at its level, a stack of
     eight passing quiet sines from 1 to 15 kHz within a dB (no low-pass, the top lifted back), a stack of
     eight at full drive ringing on past a note longer than one stage does and then stopping (the effects too), and
     thumping far more between 10 and 60 Hz after the note, the stack turned up and down under a note in single frames

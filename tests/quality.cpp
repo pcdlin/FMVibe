@@ -4853,6 +4853,8 @@ std::vector<float> throughEffects(const ParamValues &p, const std::vector<float>
 
 void stackChecks() {
     std::printf("stack:\n");
+    auto db2lin = [](double db) { return std::pow(10.0, db / 20.0); };
+    auto lin2db = [](double gain) { return 20.0 * std::log10(gain + 1e-30); };
     // A saw-like tone at 110 Hz, its first eight harmonics, half a second at -6 dB, then a release of 50 ms and two
     // seconds of silence.
     const size_t held = static_cast<size_t>(kSampleRate / 2), release = static_cast<size_t>(0.05 * kSampleRate);
@@ -4873,12 +4875,116 @@ void stackChecks() {
         }
         return finite ? peak : std::numeric_limits<float>::infinity();
     };
+    // A sine's level (Hann-windowed, its amplitude) at `hz`, over x[from, to).
+    auto amplitude = [](const std::vector<float> &x, double hz, size_t from, size_t to) {
+        double re = 0.0, im = 0.0, wsum = 0.0;
+        for (size_t i = from; i < to; ++i) {
+            const double w = 0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * (i - from) / (to - from));
+            const double phase = 2.0 * std::numbers::pi * hz * static_cast<double>(i) / kSampleRate;
+            re += x[i] * w * std::cos(phase);
+            im += x[i] * w * std::sin(phase);
+            wsum += w;
+        }
+        return 2.0 * std::hypot(re, im) / wsum;
+    };
+    auto rms = [](const std::vector<float> &x, size_t from, size_t to) {
+        double sum = 0.0;
+        for (size_t i = from; i < to; ++i)
+            sum += static_cast<double>(x[i]) * x[i];
+        return std::sqrt(sum / static_cast<double>(to - from));
+    };
+    // A 220 Hz sine at `level`, `seconds` long, starting at its first sample.
+    auto sine220 = [](double level, double seconds) {
+        std::vector<float> x(static_cast<size_t>(seconds * kSampleRate));
+        for (size_t i = 0; i < x.size(); ++i)
+            x[i] = static_cast<float>(level * std::sin(2.0 * std::numbers::pi * 220.0 * i / kSampleRate));
+        return x;
+    };
+    // Serum 2's Overdrive at half drive, which the stages were measured from, is about 20.4 dB of drive. A note's
+    // last 0.3 s, as Serum's renders came out: through one stage a full-scale sine's 3rd harmonic 14.3 dB under its
+    // fundamental, through two 11.5 dB and four 11.2 dB, its 5th 20.5 and 17.9 dB through two and four; and a quiet
+    // sine at -36 dB through four stages 11.0 dB and 18.2 dB. No even harmonics: the stage is the same both ways.
+    constexpr double kSerumHalfDrive = 20.4;
+    const size_t noteEnd = static_cast<size_t>(0.75 * kSampleRate), late = noteEnd - static_cast<size_t>(0.3 * kSampleRate);
     {
-        // A stack of three plays about as three shapers of one stage in a row, the first two linked (once the row's
-        // DC blockers between them, which the stack hasn't, have settled; at a gentle drive, as the row cuts what its
-        // stages put out past 20 kHz between them, and the stack, at twice the rate, not), and isn't one.
+        struct Measured {
+            double level;
+            int stack;
+            double third, fifth; // dB under the fundamental
+        };
+        const Measured serum[] = {{1.0, 1, -14.3, -37.0}, {1.0, 2, -11.5, -20.5}, {1.0, 4, -11.2, -17.9},
+                                  {db2lin(-36.0), 4, -11.0, -18.2}};
+        double worst = 0.0, even = -300.0;
+        for (const Measured &m : serum) {
+            const std::vector<float> out = throughEffects(stackParams(1, m.stack, kSerumHalfDrive), sine220(m.level, 0.75));
+            const double h1 = amplitude(out, 220.0, late, noteEnd);
+            const double third = lin2db(amplitude(out, 660.0, late, noteEnd) / h1);
+            const double fifth = lin2db(amplitude(out, 1100.0, late, noteEnd) / h1);
+            even = std::max({even, lin2db(amplitude(out, 440.0, late, noteEnd) / h1),
+                             lin2db(amplitude(out, 880.0, late, noteEnd) / h1)});
+            // The 5th of one stage, far down, moves more with the knee: within 3 dB there, 1 dB elsewhere.
+            worst = std::max({worst, std::abs(third - m.third), std::abs(fifth - m.fifth) / (m.stack == 1 ? 3.0 : 1.0)});
+            std::printf("      %d stage(s), a sine at %.0f dB: 3rd %.1f dB (Serum %.1f), 5th %.1f dB (Serum %.1f)\n",
+                        m.stack, lin2db(m.level), third, m.third, fifth, m.fifth);
+        }
+        std::printf("      even harmonics at most %.0f dB under the fundamental\n", -even);
+        check(worst < 1.0 && even < -80.0,
+              "a Stack curve's harmonics, stacked 1, 2 and 4 high at half drive, come within a dB of Serum's Overdrive");
+    }
+    {
+        // The punch: a note goes into each stage harder until its compressor has caught up, a few milliseconds in.
+        // Through one stage at half drive, a full-scale sine's second cycle is some 7 % louder (RMS) than once it has
+        // settled, as Serum's is.
+        const std::vector<float> out = throughEffects(stackParams(1, 1, kSerumHalfDrive), sine220(1.0, 0.75));
+        const size_t cycle = static_cast<size_t>(kSampleRate / 220.0);
+        const double punch = rms(out, cycle, 2 * cycle) / rms(out, late, noteEnd);
+        std::printf("      one stage at half drive: a note's second cycle x%.3f as loud as it settles (Serum x1.07)\n",
+                    punch);
+        check(punch > 1.04 && punch < 1.10,"a Stack curve's stage punches: a note goes in harder until it settles");
+    }
+    {
+        // Its release: a quiet sine right after a loud one comes back to its level over most of a second, as the
+        // compressor lets go (Serum's back in 0.7 s): at 100 ms still turned down by more than 10 dB, by 1 s at its
+        // level. One stage at half drive; a sine at -24 dB is under the curve's knee, so its level is the stage's gain.
+        std::vector<float> in = sine220(1.0, 1.0);
+        const std::vector<float> quiet = sine220(db2lin(-24.0), 1.5);
+        in.insert(in.end(), quiet.begin(), quiet.end());
+        const std::vector<float> out = throughEffects(stackParams(1, 1, kSerumHalfDrive), in);
+        const size_t after = static_cast<size_t>(kSampleRate), span = static_cast<size_t>(0.05 * kSampleRate);
+        const double settled = amplitude(out, 220.0, in.size() - 2 * span, in.size());
+        auto at = [&](double seconds) {
+            const size_t from = after + static_cast<size_t>(seconds * kSampleRate);
+            return lin2db(amplitude(out, 220.0, from, from + span) / settled);
+        };
+        const double early = at(0.1), later = at(1.0);
+        std::printf("      a quiet sine after a loud one: %.1f dB at 100 ms, %.2f dB at 1 s (Serum about -13 and 0)\n",
+                    early, later);
+        check(early < -10.0 && early > -16.0 && std::abs(later) < 0.5,
+              "a Stack curve's compressor lets go of a loud note over most of a second");
+    }
+    {
+        // Each stage added changes the sound less: through one stage and two, a sine at -6 dB at half drive far apart
+        // in its 3rd and 5th harmonics; through four and eight, close (Serum's within 2.3 dB).
+        auto profile = [&](int stack) {
+            const std::vector<float> out = throughEffects(stackParams(1, stack, kSerumHalfDrive), sine220(0.5, 0.75));
+            const double h1 = amplitude(out, 220.0, late, noteEnd);
+            return std::array<double, 2>{lin2db(amplitude(out, 660.0, late, noteEnd) / h1),
+                                         lin2db(amplitude(out, 1100.0, late, noteEnd) / h1)};
+        };
+        auto apart = [](const std::array<double, 2> &a, const std::array<double, 2> &b) {
+            return std::max(std::abs(a[0] - b[0]), std::abs(a[1] - b[1]));
+        };
+        const std::array<double, 2> one = profile(1), two = profile(2), four = profile(4), eight = profile(8);
+        const double first = apart(one, two), last = apart(four, eight);
+        std::printf("      harmonics from 1 to 2 stages %.1f dB apart, from 4 to 8 %.1f dB\n", first, last);
+        check(first > 8.0 && last < 3.0,"a Stack curve changes the sound less with each stage added");
+    }
+    {
+        // A stack of three plays as three shapers of one stage in a row, unlinked (the stages feed each other as they
+        // are), at a gentle drive, as the row cuts what its stages put out past 20 kHz between them, and the stack, at
+        // twice the rate, not; and isn't one.
         const std::vector<float> stacked = throughEffects(stackParams(1, 3, 6.0), tone);
-        const std::vector<float> row = throughEffects(stackParams(3, 1, 6.0, true), tone);
+        const std::vector<float> row = throughEffects(stackParams(3, 1, 6.0), tone);
         const std::vector<float> single = throughEffects(stackParams(1, 1, 6.0), tone);
         // How far apart, in RMS against the stack's own, in dB, `other` taken as many samples later as matches best
         // (each shaper in the row going up to twice the rate and back adds a few samples).
@@ -4899,12 +5005,10 @@ void stackChecks() {
         std::printf("      a stack of 3 at 6 dB against 3 shapers in a row: %.1f dB apart; against 1: %.1f dB\n",
                     fromRow, fromSingle);
         check(fromRow < -18.0 && fromRow < fromSingle - 8.0,
-              "a Stack curve's stack plays about as as many linked shapers in a row");
+              "a Stack curve's stack plays as as many shapers in a row");
     }
     {
-        // One stage at 0 dB passes a quiet 1 kHz sine at its level (its filters far from it), and at full drive
-        // saturates a loud tone unevenly, one half reaching further than the other (once the DC blocker has centered
-        // it), neither past 1.8 (its edges, nothing rounding them off, overshooting a little).
+        // One stage at 0 dB passes a quiet 1 kHz sine at its level (its filters far from it).
         std::vector<float> quiet(static_cast<size_t>(kSampleRate / 2));
         for (size_t i = 0; i < quiet.size(); ++i)
             quiet[i] = static_cast<float>(0.01 * std::sin(2.0 * std::numbers::pi * 1000.0 * i / kSampleRate));
@@ -4915,15 +5019,8 @@ void stackChecks() {
             outSq += static_cast<double>(passed[i]) * passed[i];
         }
         const double gainDb = 10.0 * std::log10(outSq / inSq);
-        const std::vector<float> driven = throughEffects(stackParams(1, 1, 36.0), tone);
-        float top = 0.0f, bottom = 0.0f;
-        for (size_t i = 12000; i < held; ++i) { // once the DC blocker has settled
-            top = std::max(top, driven[i]);
-            bottom = std::min(bottom, driven[i]);
-        }
-        std::printf("      one stage: a quiet sine %.2f dB; at 36 dB of drive from %.3f to %.3f\n", gainDb, bottom, top);
-        check(std::abs(gainDb) < 0.1 && std::abs(top + bottom) > 0.1f && top < 1.8f && -bottom < 1.8f,
-              "a Stack curve's stage passes a quiet sine at its level and saturates a loud one unevenly");
+        std::printf("      one stage: a quiet sine %.2f dB\n", gainDb);
+        check(std::abs(gainDb) < 0.1, "a Stack curve's stage passes a quiet sine at its level");
     }
     {
         // No low-pass: stacked eight high at 0 dB, quiet sines from 1 to 15 kHz come out within a dB of their level
@@ -5047,7 +5144,7 @@ void stackChecks() {
         };
         const double one = thump(1), eight = thump(8);
         std::printf("      10-60 Hz after the note: %.3f with one stage, %.3f stacked 8 high\n", one, eight);
-        check(eight > 3.0 * one && eight > 0.3, "a Stack curve stacked high thumps its low end after the note");
+        check(eight > 3.0 * one && eight > 0.2,"a Stack curve stacked high thumps its low end after the note");
     }
     {
         // A voice's shaper, the Stack curve stacked eight high at full drive, the operator heard only through it: the

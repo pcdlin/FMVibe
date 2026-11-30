@@ -381,6 +381,7 @@ void Synth::prepare(double sampleRate, int capacity, int oversampling) {
     sampleRate_ = sampleRate;
     oversampling_ = voiceFactor(oversampling);
     rate_ = sampleRate * oversampling_;
+    stackFilters_ = clip::stackFilters(rate_);
     bend_ = 0.0;
     globalMod_.fill(0.0);
     sharedStale_ = true;
@@ -2756,7 +2757,6 @@ FMVIBE_NOINLINE void Synth::audioSample(Voice &v, uint32_t sample) {
         save(v.levels.shaperDrive[sh], v.levels.shaperDrive[sh] + (now.drive - set.drive));
         save(v.levels.shaperOutput[sh], v.levels.shaperOutput[sh] + (now.output - set.output));
         save(v.levels.shaperMix[sh], v.levels.shaperMix[sh] + (now.mix - set.mix));
-        save(v.levels.shaperBetween[sh], v.levels.shaperBetween[sh] + (now.between - set.between));
     }
 }
 
@@ -3809,9 +3809,8 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
         target.shaperDrive[sh] = settings.drive;
         target.shaperOutput[sh] = settings.output;
         target.shaperMix[sh] = settings.mix;
-        target.shaperBetween[sh] = settings.between;
         curve[sh] = shaperTables_[sh].curve(settings.mode, settings.symmetric);
-        curve[sh].stack(settings.stack, rate_);
+        curve[sh].stack(settings.stack, stackFilters_);
         block[sh] = clipNeedsBlocker(settings.mode);
     }
     // Operators moving params the voice plays by, every sample (see AudioKind).
@@ -4373,7 +4372,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             std::array<double, 2> y{};
             for (int c = 0; c < channels; ++c) // as the shaper effect runs (see fx::Shaper::run())
                 y[c] = v.shapers[sh][c].run(curve[sh], toShaper[sh][c], level.shaperDrive[sh], level.shaperOutput[sh],
-                                            level.shaperMix[sh], block[sh], pole, level.shaperBetween[sh]);
+                                            level.shaperMix[sh], block[sh], pole);
             if (!stereo)
                 y[1] = y[0];
             v.shaperOut[sh] = 0.5 * (y[0] + y[1]);

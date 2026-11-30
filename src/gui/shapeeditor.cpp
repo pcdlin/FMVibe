@@ -1570,11 +1570,10 @@ void ShapeEditor::paintShaperCurve(Canvas &c, Rect r, int unit) {
     auto get = [this](int index) { return value(index); };
     const bool symmetric = curveSymmetric(curve);
     const int stack = mode == ClipMode::Stack ? shaperStack(host_.liveValue(clip.stack)) : 1;
-    const double between = shaperBetween(host_.liveValue(clip.drive));
     auto shape = [&](double x) {
         double y = shaperCurveValue(get, mode, shapeBase(curve), symmetric, x);
         for (int k = 1; k < stack; ++k)
-            y = clipShape(mode, y * between * drive);
+            y = clipShape(mode, y * drive);
         return y;
     };
     std::vector<double> key = curveKey(Curve::Shaper, inner);

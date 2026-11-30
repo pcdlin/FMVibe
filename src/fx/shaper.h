@@ -20,7 +20,9 @@ struct Shaper {
     double drive = 1.0; // gains, ramped
     double output = 1.0;
     double mix = 1.0;
-    double between = 1.0; // after each Stack stage but the last
+    // What a Stack curve's stages run by at the rate it runs at (see ClipCurve::stack()), and that rate.
+    clip::StackFilters stackFilters;
+    double stackRate = 0.0;
     // A shaper's curve as a chunk ran it: what its path (see run()) is built from.
     struct Path {
         ClipMode mode = ClipMode::Soft;

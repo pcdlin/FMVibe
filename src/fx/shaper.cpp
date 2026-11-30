@@ -53,7 +53,6 @@ void Shaper::start(const Context &ctx) {
     drive = settings.drive;
     output = settings.output;
     mix = settings.mix;
-    between = settings.between;
     ran = false; // its path starts as it is, from silence, fading in from nothing it left
     wasFade = 0.0;
     factor = 0;
@@ -102,20 +101,23 @@ void Shaper::run(const Context &ctx, float *const *io, uint32_t n) {
     ran = true;
     last = {settings.mode, settings.symmetric, settings.stack};
     const double rate = factor * ctx.sampleRate;
+    if (rate != stackRate) {
+        stackFilters = clip::stackFilters(rate);
+        stackRate = rate;
+    }
     ClipCurve now = curve.curve(settings.mode, settings.symmetric);
-    now.stack(settings.stack, rate);
+    now.stack(settings.stack, stackFilters);
     const double fadeStep = 1.0 / n;
     const bool block = clipNeedsBlocker(settings.mode);
     const double pole = clipBlockerPole(rate);
     // The path it left.
     ClipCurve wasCurve = curve.curve(was.mode, was.symmetric);
-    wasCurve.stack(was.stack, rate);
+    wasCurve.stack(was.stack, stackFilters);
     const bool wasBlock = clipNeedsBlocker(was.mode);
     const double wasStep = 1.0 / (kShaperPathFade * ctx.sampleRate);
     const double driveStep = rampStep(drive, settings.drive, n, ctx.rampShortest);
     const double outputStep = rampStep(output, settings.output, n, ctx.rampShortest);
     const double mixStep = rampStep(mix, settings.mix, n, ctx.rampShortest);
-    const double betweenStep = rampStep(between, settings.between, n, ctx.rampShortest);
     // Tone, at the rate it runs at.
     const std::array<BiquadCoefs, 2> shelves = toneShelves(ctx.at(FxParam::ShaperTone), rate);
     for (int i = 0; i < 2; ++i)
@@ -142,7 +144,6 @@ void Shaper::run(const Context &ctx, float *const *io, uint32_t n) {
         drive += driveStep;
         output += outputStep;
         mix += mixStep;
-        between += betweenStep;
         if (toned) {
             toneCoefs[0].next();
             toneCoefs[1].next();
@@ -167,9 +168,9 @@ void Shaper::run(const Context &ctx, float *const *io, uint32_t n) {
                 double &x = buf[ch][s * factor + i];
                 if (toned)
                     x = tones[ch][0].process(x, toneCoefs[0].now);
-                double y = sides[ch].run(now, x, drive, output, mix, block, pole, between);
+                double y = sides[ch].run(now, x, drive, output, mix, block, pole);
                 if (fading)
-                    y = y * (1.0 - w) + w * wasSides[ch].run(wasCurve, x, drive, output, mix, wasBlock, pole, between);
+                    y = y * (1.0 - w) + w * wasSides[ch].run(wasCurve, x, drive, output, mix, wasBlock, pole);
                 if (toned)
                     y = tones[ch][1].process(y, toneCoefs[1].now);
                 x = y;

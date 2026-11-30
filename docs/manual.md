@@ -1076,9 +1076,10 @@ A waveshaper for saturation and distortion.
   - **Cubic**: gentle saturation reaching full level.
   - **Gentle**: very soft, never quite reaching full level.
   - **Sine Fold** and **Fold**: what exceeds full level folds back, smoothly or in straight lines.
-  - **Stack**: a tube-like stage, biased for even harmonics. The number beside Link (1–8) chains that many
-    stages: denser, not louder, with a thumping low end when driven hard. Click its − or +, or drag its number up or
-    down.
+  - **Stack**: an overdrive stage with a compressor before its clip, so notes punch at their start and then settle.
+    The number beside Link (1–8) chains that many stages: each one added squares the sound off a little more.
+    Stacked high, quiet sounds come up to full level, and the low end rings on briefly after a note. Click its − or
+    +, or drag its number up or down.
   - **Custom**: a curve you draw, from the quietest input to the loudest. Edit it on the card or open the large
     editor with the **pencil** button. **Symmetric** (SYM) mirrors its upper half onto its lower half.
 - **Drive** (0–36 dB), **Output**, **Mix**.

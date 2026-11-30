@@ -633,9 +633,9 @@ enum class FxType {
 };
 // Stored in projects by number: only append. Cubic is x - x^3/3 scaled to reach 1 at 1;
 // Gentle is x / (1 + |x|), which never quite gets there; the folds fold back what goes
-// past 1, smoothly (Sine Fold) or in straight lines (Fold); Custom is a drawn curve. Stack is a soft curve biased off
-// its middle, run as a few gain stages in a row, each with a high-pass before it (see ClipCurve::stages and
-// StackStage); the editor lists it before Custom (kClipModesOffered).
+// past 1, smoothly (Sine Fold) or in straight lines (Fold); Custom is a drawn curve. Stack is an overdrive's clip with
+// a small knee, run as a few stages in a row, each with a high-pass before its drive and a compressor after it (see
+// ClipCurve::stages and StackStage); the editor lists it before Custom (kClipModesOffered).
 enum class ClipMode { Hard, Soft, Asymmetric, Cubic, Gentle, SineFold, Fold, Custom, Stack, Count };
 // How many Stack stages a shaper's Stack can run in a row, each driven by its Drive.
 constexpr int kMaxShaperStack = 8;

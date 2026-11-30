@@ -502,7 +502,6 @@ private:
         std::array<double, kShapers> shaperDrive{};  // gains
         std::array<double, kShapers> shaperOutput{};
         std::array<double, kShapers> shaperMix{};
-        std::array<double, kShapers> shaperBetween{}; // after each Stack stage but the last
         std::array<double, kOps> phase{}; // how far its Phase has moved its wave this block, in cycles
     };
 
@@ -736,6 +735,7 @@ private:
     double sampleRate_ = 48000.0;
     int oversampling_ = 1;
     double rate_ = 48000.0; // the voices' rate: sampleRate_ * oversampling_
+    clip::StackFilters stackFilters_ = clip::stackFilters(48000.0); // what the shapers' Stack stages run by at rate_
     int capacity_ = 0;      // voices that may play; voices_ has as many more (4 to 32) for stolen ones to fade out in
     double bend_ = 0.0;
     double bendSet_ = 0.0; // the Pitch Bend param as the last render() had it (see Telemetry::bendSet)

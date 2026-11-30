@@ -622,25 +622,31 @@ What the plugin does and how its editor works, in full. Building and installing 
     its lower one, so the input below 0 is shaped as the input above it, upside down: only the right half drawn
     counts (a curve that doesn't pass through the middle jumps there, and is 0 right at the middle, so silence
     stays silent). The switch shows only while the curve is
-    Custom, and the other curves ignore it. **Stack**, after Fold and before Custom in the list, is a soft curve (tanh) biased off its
-    middle, as a tube stage is: it saturates gradually, passes what is quiet at its level, and its lower half reaches
-    further than its upper half (to −1.25 and 0.83), which adds even harmonics and an offset that grows as it is
-    driven harder. It runs as a gain stage of a pedal does, a high-pass at 20 Hz before the drive like the capacitor
-    between two stages, and nothing rounding its top off: each stage lifts back what its anti-aliasing's average takes
-    off the top, and the shaper effect runs at twice the host rate (the voices' run at their
-    oversampling), so stacked eight high at 0 dB, quiet sines to 15 kHz come out within half a dB of their level. The
-    DC blocker follows. Its **Stack** (1–8, 1 to begin with), a stepper without a label right of LINK under the
-    display, the two centered together, where it shows only for the Stack curve (on a voice shaper's page, left of
-    LINK in the curve list's row, the list narrowing for it), runs
-    that many stages in a row, each driven by Drive and brought back down after it by as much as Link would (whether
-    Link is on or not), so a stack plays about as that many linked shapers in a row; the DC blocker, Output (linked
-    or not) and Mix come once, after the last, as the stages' high-passes take out what the stages before them put
-    off the middle. Stacked high, it gets denser rather than louder, and its low end thumps: the offset each stage
-    puts out moves the next stage's high-pass, which the stages after it drive, and what the high-passes still hold
-    as a note ends rings on a moment past it as a low thump (stacked eight high at full drive, about half a second
-    above −60 dB) before it stops (what a high-pass puts out is taken 10⁻⁹ toward 0 before it is driven, so nothing
-    far below hearing is brought up for ever). The display draws the stages' curves one after another, with the
-    gain between them, without their filters. The curves are anti-aliased (first-order antiderivative), each Stack stage too, and
+    Custom, and the other curves ignore it. **Stack**, after Fold and before Custom in the list, is an overdrive stage
+    as Serum 2's Overdrive runs it, measured from its renders: a clip at full scale with a small knee (straight up to
+    0.9, rounding off by 1.1), the same both ways, so it adds odd harmonics only. Around the curve, each stage has a
+    high-pass before its drive (two poles at 38 Hz, Q 0.81, and one at 21.5 Hz, which shift its lows ahead, 41° at
+    100 Hz, more than they cut them) and a compressor between the drive and the curve: it follows the driven sound's
+    peaks (6.8 ms attack, 0.3 s release) and turns what goes over 1.32 down 9 to 1, so what is loud reaches the curve
+    a little over the clip whatever the drive. It catches up a few milliseconds into a note, which goes into the curve
+    harder until then: a note's start punches (through one stage at 20.4 dB of drive, Serum's half drive, a
+    full-scale sine's second cycle is about 7 % louder than once it has settled), and after a loud passage the
+    compressor lets go over most of a second (a quiet sine after it still about 13 dB down at 100 ms). Nothing rounds
+    its top off: each stage lifts back what its anti-aliasing's average takes off the top, and the shaper effect runs
+    at twice the host rate (the voices' run at their oversampling), so stacked eight high at 0 dB, quiet sines to
+    15 kHz come out within half a dB of their level. Its **Stack** (1–8, 1 to begin with), a stepper without a label
+    right of LINK under the display, the two centered together, where it shows only for the Stack curve (on a voice
+    shaper's page, left of LINK in the curve list's row, the list narrowing for it), runs that many stages in a row,
+    each driven by Drive and fed straight from the one before; Output (linked or not) and Mix come once, after the
+    last, and no DC blocker follows (the stages' high-passes keep the sound centered). As each stage's compressor
+    holds what it drives a little over the clip, each stage added squares the sound off a little more and changes it
+    less: at half drive, a sine at −6 dB comes out of two stages with its 5th harmonic some 30 dB further up than out
+    of one, and out of four and eight within 3 dB, as Serum's. Stacked high, quiet sounds come up to full level, and
+    what the high-passes still hold as a note ends, the stages after them drive on: it rings on past the note as a
+    low thump (stacked eight high at full drive, about a tenth of a second above −60 dB) before it stops (what a
+    high-pass puts out is taken 10⁻⁹ toward 0 before it is driven, so nothing far below hearing is brought up for
+    ever). The display draws the stages' curves one after another, each driven alike, without their filters and
+    compressors. The curves are anti-aliased (first-order antiderivative), each Stack stage too, and
     the shaper effect runs every curve at twice the host rate, so high drive stays clean and a quiet sound's top comes
     through (a 15 kHz sine within about a dB of a 1 kHz one, where the anti-aliasing's average at the host rate took
     5 dB off it), though folding at the highest drives gets duller for it. Band-limited so, a hard curve's peaks
