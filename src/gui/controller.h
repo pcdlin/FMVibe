@@ -100,6 +100,15 @@ inline bool sameName(std::string_view a, std::string_view b) {
                return (x >= 'A' && x <= 'Z' ? x - 'A' + 'a' : x) == (y >= 'A' && y <= 'Z' ? y - 'A' + 'a' : y);
            });
 }
+// What the preset browser shows beside its place (see PresetStore::presetBrowserPlace()): the categories it filters by
+// (as stored, in lower case, "" for None), the folders opened in its tree ("" the preset folder) and whether a folder
+// lists its subfolders' presets too.
+struct PresetBrowserView {
+    std::vector<std::string> categories;
+    std::vector<std::string> openFolders;
+    bool subfolders = true;
+    bool operator==(const PresetBrowserView &) const = default;
+};
 // The built-in category named `name` (whatever its case), or -1.
 inline int builtInCategory(std::string_view name) {
     for (int i = 0; i < kBuiltInCategories; ++i)
@@ -420,6 +429,10 @@ public:
     // "folder:" and the folder, "" the preset folder itself), kept in the user's settings; "" for none yet.
     virtual std::string presetBrowserPlace() const { return {}; }
     virtual void setPresetBrowserPlace(const std::string &) {}
+    // Its filters and the folders opened in its tree, as it was left, kept in the user's settings; none where there are
+    // no settings to keep them in, the browser then keeping its own for as long as the editor is open.
+    virtual std::optional<PresetBrowserView> presetBrowserView() const { return std::nullopt; }
+    virtual void setPresetBrowserView(const PresetBrowserView &) {}
 };
 
 // The preset store of a host without files: an empty library, nothing to load or save, and Init leaving the patch as
@@ -676,6 +689,8 @@ public:
     // Whether the patch is a preset file (not Init), and whether it changed since (see UndoHistory::patchEdited()).
     bool presetHasFile() const { return !history_.presetFile().empty(); }
     bool patchEdited() const { return history_.patchEdited(); }
+    // That file, for telling whether the patch became another preset (see UndoHistory::presetFile()).
+    const std::wstring &patchFile() const { return history_.presetFile(); }
     // Whether the current preset is a factory preset, built in (its info can't be changed, nor its file shown).
     bool presetFactory() { return presetHasFile() && !presetStore().presetWritable(); }
     // Writes the patch over its preset's file, as Save does.

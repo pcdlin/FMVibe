@@ -222,6 +222,13 @@ public:
     std::string browserPlace;
     std::string presetBrowserPlace() const override { return browserPlace; }
     void setPresetBrowserPlace(const std::string &place) override { browserPlace = place; }
+    // None to begin with, as the demo has, the browser keeping its own; set, it keeps them as the user's settings do.
+    std::optional<PresetBrowserView> browserView;
+    std::optional<PresetBrowserView> presetBrowserView() const override { return browserView; }
+    void setPresetBrowserView(const PresetBrowserView &view) override {
+        if (browserView)
+            browserView = view;
+    }
     // As the plugin does: the patch saved as a preset in a folder, with its info, is that preset now.
     bool savePresetIn(const std::string &folder, const std::string &name, const PresetInfo &info) override {
         savedIn = folder;
@@ -14275,40 +14282,50 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
         for (char c = '0'; c <= '9'; ++c)
             saving.folders.push_back(std::string("F") + c);
         View savingView(saving);
-        auto faceAt = [&] { // the button's left end, clear of its label
+        // Its left end, clear of its label (a face there or none), and the brightest ink across its label (greyed out
+        // or not).
+        auto faceAt = [&] {
             savingView.mouseMove(away, {});
             renderer.save(savingView, dir / "23e-browser-save-here.png");
-            return renderer.pixel({saveHere.x - 42.0f, saveHere.y});
+            uint32_t brightest = 0;
+            for (float x = saveHere.x - 30.0f; x <= saveHere.x + 30.0f; x += 0.5f) {
+                const uint32_t px = renderer.pixel({x, saveHere.y});
+                if ((px & 0xFF) + (px >> 8 & 0xFF) + (px >> 16 & 0xFF) >
+                    (brightest & 0xFF) + (brightest >> 8 & 0xFF) + (brightest >> 16 & 0xFF))
+                    brightest = px;
+            }
+            return std::pair{renderer.pixel({saveHere.x - 42.0f, saveHere.y}), brightest};
         };
         click(savingView, detail::kPresetName.center());
-        const uint32_t onFactory = faceAt();
+        const auto onFactory = faceAt();
         click(savingView, saveHere);
         const bool factoryNone = savingView.browserShown() && !savingView.saveShown();
         click(savingView, {300.0f, 115.0f}); // All
-        const uint32_t onAll = faceAt();
+        const auto onAll = faceAt();
         click(savingView, saveHere);
         const bool allNone = savingView.browserShown() && !savingView.saveShown();
         click(savingView, treeRow(1)); // User, which opens it in the tree
         click(savingView, treeRow(11)); // F9
-        const uint32_t greyed = faceAt();
+        const auto greyed = faceAt();
         click(savingView, saveHere);
         const bool greyedNone = savingView.browserShown() && !savingView.saveShown();
         saving.loadPresetAt(0); // Grain, in User
-        const uint32_t lit = faceAt();
+        const auto lit = faceAt();
         click(savingView, saveHere);
         const bool opened = savingView.saveShown() && !savingView.browserShown();
         type(savingView, "Sketch");
         savingView.typeKey(View::Key::Enter);
-        check(onFactory == onAll && greyed != onFactory && lit != greyed && lit != onFactory && factoryNone && allNone &&
+        check(onFactory.first == onAll.first && greyed.first != onFactory.first && lit.first == greyed.first &&
+                  lit.second != greyed.second && factoryNone && allNone &&
                   greyedNone && opened && saving.savedIn == "F9" && !savingView.saveShown(),
               "the browser's Save Here shows only on a folder of the user's, greyed out as Save As is, and saves the patch "
               "in that folder through the Save sheet (read off the rendered pixels)");
     }
     {
         // The Save sheet's folder is a list button: Save As from a factory preset starts in the folder the browser was
-        // left on; the list scrolls through more folders than it shows (Factory's row locked), under the wheel, and a
-        // click picks one, closing it; Escape and a click around it close it alone; and its New Folder makes a folder in
-        // the one picked, which it then picks.
+        // left on; the list scrolls through more folders than it shows (Factory's row locked), by its scrollbar's thumb,
+        // which the rows stop short of, and under the wheel, and a click picks one, closing it; Escape and a click around
+        // it close it alone; and its New Folder makes a folder in the one picked, which it then picks.
         FakeController saving;
         saving.library = {{"Grain", "", false, {}}, {"Bell", "", true, {}}};
         for (char c = '0'; c <= '9'; ++c)
@@ -14328,13 +14345,25 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
         const bool opened = savingView.saveFolderListShown();
         click(savingView, sheet.listRow(0)); // Factory's: nothing
         const bool locked = savingView.saveFolderListShown();
-        savingView.wheel(sheet.listRow(3), -10.0f, {}); // to its end: F9's row last of the eight shown
+        // Its thumb, at the rows' right end, dragged down to the end: F9's row last of the eight shown.
+        const float trackX = sheet.folder().x + 4.0f + 292.0f - 3.0f;
+        // As the effects' row's, it is wider under the mouse: its edge's column drawn only then.
+        const Point barEdge{trackX - 2.5f, sheet.listRow(0).y};
+        const uint32_t barAway = renderer.pixel(barEdge);
+        savingView.mouseMove({trackX, sheet.listRow(0).y}, {});
+        renderer.save(savingView, dir / "23e-save-folder-list-bar.png");
+        const bool widened = renderer.pixel(barEdge) != barAway;
+        drag(savingView, {trackX, sheet.listRow(0).y}, {trackX, sheet.listRow(7).y + 100.0f});
+        const bool dragged = savingView.saveFolderListShown();
         click(savingView, sheet.listRow(7));
         const bool folderPicked = !savingView.saveFolderListShown() && savingView.saveShown();
         type(savingView, "Sketch 2"); // over the name, still all selected
         savingView.typeKey(View::Key::Enter);
         const bool savedThere = saving.savedIn == "F9" && !savingView.saveShown();
         clickMenu(savingView, kMenuSaveAs);
+        click(savingView, sheet.folder().center()); // opening on F9, at the end
+        savingView.wheel(sheet.listRow(3), 10.0f, {}); // back to its top
+        click(savingView, sheet.listRow(2)); // F0
         click(savingView, sheet.folder().center());
         savingView.typeKey(View::Key::Escape);
         const bool folderEscaped = !savingView.saveFolderListShown() && savingView.saveShown();
@@ -14348,11 +14377,11 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
         savingView.typeKey(View::Key::Enter);
         type(savingView, "Sketch 3");
         savingView.typeKey(View::Key::Enter);
-        check(wasLeft && listShot && opened && locked && folderPicked && savedThere && folderEscaped && around && asked &&
-                  saving.savedIn == "F9/Ideas",
-              "the Save sheet starts a factory preset's copy where the browser was left, and its folder's list scrolls, "
-              "picks a folder (Factory's locked), closes at Escape and a click around it, and makes a new folder in the "
-              "one folderPicked");
+        check(wasLeft && listShot && opened && locked && widened && dragged && folderPicked && savedThere &&
+                  folderEscaped && around && asked && saving.savedIn == "F0/Ideas",
+              "the Save sheet starts a factory preset's copy where the browser was left, and its folder's list scrolls by "
+              "its scrollbar's thumb (wider under the mouse, read off the rendered pixels) and the wheel, picks a folder "
+              "(Factory's locked), closes at Escape and a click around it, and makes a new folder in the one picked");
     }
 
     // The sidebar: All, Favorites and Recent, the tree's folders opening and closing, and the categories filtering
@@ -14403,6 +14432,131 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
         click(view, {405.0f, 100.0f}); // back to the top, for what follows
         check(end > 0.0f && barShot && atTop && panned && view.browserSideScrolled() == 0.0f,
               "the browser's sidebar scrolls by its scrollbar's thumb and track, and by the middle button");
+    }
+    {
+        // As it was left, kept in the user's settings: a new editor's browser filters by the categories the last one
+        // filtered by, its Subfolders off and its tree's folders opened as they were; Show in Browser on a preset the
+        // filters leave out takes them off.
+        FakeController keeping;
+        libraryModel(keeping);
+        keeping.browserView = PresetBrowserView{};
+        auto named = [&](std::initializer_list<const char *> names) {
+            std::vector<int> want;
+            for (const char *name : names)
+                want.push_back(libraryIndex(keeping, name));
+            return want;
+        };
+        {
+            View before(keeping);
+            click(before, detail::kPresetName.center()); // on Factory, to begin with
+            click(before, treeRow(1)); // User, which opens it: Factory, User, Basses, Live Set and Sound Design
+            click(before, {300.0f, 215.0f + 5.0f * 26.0f + 12.0f + 22.0f + 12.0f}); // Bass
+            click(before, {228.0f, treeRow(2).y}); // Basses' toggle opens it
+            click(before, subfolders); // off
+            click(before, load); // Close
+        }
+        const bool kept = keeping.browserView->categories == std::vector<std::string>{"bass"} &&
+                          !keeping.browserView->subfolders &&
+                          std::ranges::count(keeping.browserView->openFolders, "Basses") == 1;
+        View after(keeping);
+        click(after, detail::kPresetName.center());
+        click(after, treeRow(2)); // Basses, its own presets alone
+        const bool ownOnly = after.browserListed() == named({"Growl Machine", "Sub Pressure"});
+        click(after, treeRow(3)); // Reese, under it as it was opened
+        const bool reese = after.browserListed() == named({"Reese v2"});
+        click(after, treeRow(4)); // Live Set: Intro Swell, a pad, filtered out
+        const bool filtered = after.browserListed().empty();
+        click(after, load); // Close
+        keeping.loadPresetAt(libraryIndex(keeping, "Intro Swell"));
+        click(after, {detail::kPresetName.right() - 38.0f, detail::kPresetName.center().y}); // its info card
+        click(after, {card.right() - 174.0f, card.y + 125.0f}); // Show in Browser
+        const bool shown = after.browserListed() == named({"Intro Swell"}) && keeping.browserView->categories.empty();
+        check(kept && ownOnly && reese && filtered && shown,
+              "the browser opens filtered, with Subfolders and its tree's folders as it was left, kept in the user's "
+              "settings, and Show in Browser takes off the filters that leave its preset out");
+    }
+    {
+        // The list's scrollbar with thousands of presets: its thumb as tall as the sidebar's, at the top and, scrolled
+        // down, at the bottom (read off the rendered pixels); and Close, the way ahead, in the accent.
+        FakeController many;
+        for (int i = 0; i < 3000; ++i)
+            many.library.push_back({"Preset " + std::to_string(i), "", true, {}});
+        View manyView(many);
+        click(manyView, detail::kPresetName.center());
+        const float track = 991.5f, listTop = 132.0f, listBottom = bottom - 64.0f;
+        auto thumbAt = [&](float y) {
+            manyView.mouseMove(away, {});
+            renderer.save(manyView, dir / "23f-browser-many.png");
+            return renderer.pixel({track, y});
+        };
+        const uint32_t topThumb = thumbAt(listTop + 18.0f), topTrack = thumbAt(listBottom - 18.0f);
+        // Wider under the mouse, as the effects' row's: its edge's column drawn only then.
+        const Point barEdge{track - 3.0f, listTop + 18.0f};
+        const uint32_t barAway = renderer.pixel(barEdge);
+        manyView.mouseMove({track, listTop + 18.0f}, {});
+        renderer.save(manyView, dir / "23f-browser-many-bar.png");
+        const bool barWidened = renderer.pixel(barEdge) != barAway;
+        const uint32_t closeFace = renderer.pixel({load.x - 36.0f, load.y}), around = renderer.pixel({load.x, load.y - 22.0f});
+        // Its thumb dragged past the list's end scrolls to the last presets, and a click on the track's top back to
+        // the first; the wheel scrolls it too.
+        manyView.mouseDown({track, listTop + 10.0f}, {});
+        manyView.mouseMove({track, listTop + 200.0f}, {});
+        manyView.mouseMove({track, listBottom + 80.0f}, {});
+        manyView.mouseUp({track, listBottom + 80.0f}, {});
+        const uint32_t draggedThumb = thumbAt(listBottom - 18.0f);
+        click(manyView, listRow(0));
+        const bool draggedToEnd = manyView.browserPicked() >= 2950;
+        click(manyView, {track, listTop + 2.0f});
+        click(manyView, listRow(0));
+        const bool backToTop =
+            manyView.browserPicked() == manyView.browserListed().front() && thumbAt(listTop + 18.0f) == topThumb;
+        check(barWidened && draggedThumb == topThumb && draggedToEnd && backToTop,
+              "the browser's list scrolls by its scrollbar's thumb dragged and its track clicked, with thousands of "
+              "presets, the bar wider under the mouse (read off the rendered pixels)");
+        manyView.wheel({620.0f, 300.0f}, -10000.0f, {});
+        const uint32_t endThumb = thumbAt(listBottom - 18.0f), endTrack = thumbAt(listTop + 18.0f);
+        const auto blueness = [](uint32_t px) { // Midnight's accent is a blue: how far its blue is over its red
+            return static_cast<int>(px & 0xFF) - static_cast<int>(px >> 16 & 0xFF);
+        };
+        check(topThumb != topTrack && endThumb != endTrack && topThumb == endThumb && topTrack == endTrack &&
+                  blueness(closeFace) > blueness(around) + 10,
+              "the browser's list keeps its scrollbar's thumb in sight with thousands of presets, and its Close is in "
+              "the accent (read off the rendered pixels)");
+    }
+    {
+        // What the browser open on a folder of 16,000 presets (a few favorites, categories and authors among them)
+        // costs: a whole paint, a part beside it (where a source card's display repaints as its LFO moves), a mouse
+        // move over its rows and a poll, in ms (printed).
+        FakeController big;
+        big.library.clear();
+        const char *kinds[] = {"Bass", "Lead", "Pad", "Keys", ""};
+        for (int i = 0; i < 16000; ++i)
+            big.library.push_back(
+                {"Preset " + std::to_string(i), "Big", false, PresetInfo{"Alex", kinds[i % 5], "A line about it."}});
+        big.folders = {"Big"};
+        for (int i = 0; i < 16000; i += 97)
+            big.favorites.push_back(i);
+        big.browserPlace = "folder:Big";
+        View bigView(big);
+        click(bigView, detail::kPresetName.center());
+        renderer.save(bigView, dir / "23f-browser-big.png");
+        auto ms = [](auto &&work, int times) {
+            const auto start = std::chrono::steady_clock::now();
+            for (int i = 0; i < times; ++i)
+                work(i);
+            return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / times;
+        };
+        const double whole = ms([&](int) { renderer.repaint(bigView, bigView.wholeArea()); }, 10);
+        const double part = ms([&](int) { renderer.repaint(bigView, {30.0f, 600.0f, 170.0f, 120.0f}); }, 10);
+        const double move = ms([&](int i) { bigView.mouseMove({620.0f, 150.0f + (i % 10) * 28.0f}, {}); }, 20);
+        const double polled = ms([&](int) { bigView.poll(); }, 20);
+        const bool listedAll = bigView.browserListed().size() == 16000;
+        click(bigView, load); // Close, for what the part costs without it
+        const double closedPart = ms([&](int) { renderer.repaint(bigView, {30.0f, 600.0f, 170.0f, 120.0f}); }, 10);
+        std::printf("      the browser on 16000 presets: a whole paint %.2f ms, a part beside it %.2f ms (%.2f ms with "
+                    "it closed), a mouse move %.2f ms, a poll %.2f ms\n",
+                    whole, part, closedPart, move, polled);
+        check(listedAll && !bigView.browserShown(), "the browser lists a folder of 16000 presets");
     }
 
     // The folder's parts lead back up; the file's button shows the preset's file in Explorer, and none for a factory

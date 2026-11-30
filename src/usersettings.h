@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <string>
 #include <utility>
 #include <vector>
@@ -23,12 +24,16 @@ struct UserSettings {
     bool keysCollapsed = false; // whether new instances open with the keyboard panel collapsed, as it was left last
     // The preset library's: the favorite presets' files and the ones loaded last (the last first), in UTF-8 (a factory
     // preset's as its "file", see PresetLibrary::kFactoryPrefix), the user's own categories (each its name and its
-    // color), where the browser opens (see gui::PresetStore::presetBrowserPlace()) and the author the user typed last
-    // (see gui::PresetStore::presetAuthor()).
+    // color), where the browser opens (see gui::PresetStore::presetBrowserPlace()), the categories it filters by, the
+    // folders opened in its tree and its Subfolders switch (see gui::PresetBrowserView), and the author the user typed
+    // last (see gui::PresetStore::presetAuthor()).
     std::vector<std::string> favorites;
     std::vector<std::string> recent;
     std::vector<std::pair<std::string, int>> categories;
     std::string browserPlace;
+    std::vector<std::string> browserFilters; // as stored, in lower case, "" for None
+    std::vector<std::string> browserOpen;    // "" the preset folder
+    bool browserSubfolders = true;
     std::string author;
 };
 constexpr size_t kMaxRecentPresets = 12;
@@ -46,6 +51,10 @@ void writeUserSettings();
 // UserSettings::zoom and UserSettings::keysCollapsed). Any thread: hosts may create instances on any, and it leaves
 // userSettings alone.
 UserSettings savedUserSettings();
+
+// The folder the settings file is in (FMVIBE_SETTINGS_DIR for the tests), where the plugin keeps its other files of
+// the user's (see PresetLibrary's cache of the presets' info); empty where there is none.
+std::filesystem::path userSettingsFolder();
 
 // Puts the file written at part in target's place, waiting out another process that reads target meanwhile (another
 // instance's process, a virus scanner, the search indexer), which keeps it from being replaced for a moment. If it
