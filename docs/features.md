@@ -2303,7 +2303,8 @@ what it started goes on.
   inside the editor where it would reach past an edge (Envelope, LFO, Curve,
   Random and MIDI, each with a small picture of what it puts out); a pick adds one, and a click elsewhere closes
   the list. With more than fit, the scrollbar under them (thinner while the mouse is away from it, like every
-  scrollbar) or the mouse wheel over the panel scrolls them smoothly, and a drag with the middle button held drags
+  scrollbar in the editor: the effects', the MODS view's, the I/O tab's, a pill's list's, the SEQ view's roll's and
+  the preset browser's and Save dialog's) or the mouse wheel over the panel scrolls them smoothly, and a drag with the middle button held drags
   them along. Sources are numbered by type in the order they show ("LFO 2", "Curve 1", "Env 1", "Random 1",
   "MIDI 1").
   - Drag a card by its title (anywhere in the row but its handle and buttons) to move it along; held at either end of the row, it scrolls the row along that way. A faint image of it follows the mouse anywhere, over the other panels too, and only its outline shows where it would land; the other cards make room only once the mouse is clear of the card's own place, where the mouse is.
@@ -2792,7 +2793,8 @@ what it started goes on.
     naming it from User down ("User / Live Set / Act 1"): the preset's own folder to begin with, for a preset of the
     user's; else the folder the browser was left on, if it was left on one; else User (Save Here… picks the folder
     the browser shows). Its list opens under it (over
-    it where the editor ends), eight rows at most, scrolling under the wheel: Factory, locked, then User and every
+    it where the editor ends), eight rows at most, scrolling under the wheel and by the scrollbar at its right, which
+    the rows stop short of: Factory, locked, then User and every
     subfolder, the one picked marked, then **New Folder** under a line, which makes a folder in the one picked and
     picks it. A click on a folder picks it and closes the list; Escape or a click around the list closes it alone.
     Folders are renamed and deleted in the browser. A name the folder already has says so, and the button reads

@@ -14318,9 +14318,9 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
     }
     {
         // The Save sheet's folder is a list button: Save As from a factory preset starts in the folder the browser was
-        // left on; the list scrolls through more folders than it shows (Factory's row locked), under the wheel, and a
-        // click picks one, closing it; Escape and a click around it close it alone; and its New Folder makes a folder in
-        // the one picked, which it then picks.
+        // left on; the list scrolls through more folders than it shows (Factory's row locked), by its scrollbar's thumb,
+        // which the rows stop short of, and under the wheel, and a click picks one, closing it; Escape and a click around
+        // it close it alone; and its New Folder makes a folder in the one picked, which it then picks.
         FakeController saving;
         saving.library = {{"Grain", "", false, {}}, {"Bell", "", true, {}}};
         for (char c = '0'; c <= '9'; ++c)
@@ -14340,13 +14340,25 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
         const bool opened = savingView.saveFolderListShown();
         click(savingView, sheet.listRow(0)); // Factory's: nothing
         const bool locked = savingView.saveFolderListShown();
-        savingView.wheel(sheet.listRow(3), -10.0f, {}); // to its end: F9's row last of the eight shown
+        // Its thumb, at the rows' right end, dragged down to the end: F9's row last of the eight shown.
+        const float trackX = sheet.folder().x + 4.0f + 292.0f - 3.0f;
+        // As the effects' row's, it is wider under the mouse: its edge's column drawn only then.
+        const Point barEdge{trackX - 2.5f, sheet.listRow(0).y};
+        const uint32_t barAway = renderer.pixel(barEdge);
+        savingView.mouseMove({trackX, sheet.listRow(0).y}, {});
+        renderer.save(savingView, dir / "23e-save-folder-list-bar.png");
+        const bool widened = renderer.pixel(barEdge) != barAway;
+        drag(savingView, {trackX, sheet.listRow(0).y}, {trackX, sheet.listRow(7).y + 100.0f});
+        const bool dragged = savingView.saveFolderListShown();
         click(savingView, sheet.listRow(7));
         const bool folderPicked = !savingView.saveFolderListShown() && savingView.saveShown();
         type(savingView, "Sketch 2"); // over the name, still all selected
         savingView.typeKey(View::Key::Enter);
         const bool savedThere = saving.savedIn == "F9" && !savingView.saveShown();
         clickMenu(savingView, kMenuSaveAs);
+        click(savingView, sheet.folder().center()); // opening on F9, at the end
+        savingView.wheel(sheet.listRow(3), 10.0f, {}); // back to its top
+        click(savingView, sheet.listRow(2)); // F0
         click(savingView, sheet.folder().center());
         savingView.typeKey(View::Key::Escape);
         const bool folderEscaped = !savingView.saveFolderListShown() && savingView.saveShown();
@@ -14360,11 +14372,11 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
         savingView.typeKey(View::Key::Enter);
         type(savingView, "Sketch 3");
         savingView.typeKey(View::Key::Enter);
-        check(wasLeft && listShot && opened && locked && folderPicked && savedThere && folderEscaped && around && asked &&
-                  saving.savedIn == "F9/Ideas",
-              "the Save sheet starts a factory preset's copy where the browser was left, and its folder's list scrolls, "
-              "picks a folder (Factory's locked), closes at Escape and a click around it, and makes a new folder in the "
-              "one folderPicked");
+        check(wasLeft && listShot && opened && locked && widened && dragged && folderPicked && savedThere &&
+                  folderEscaped && around && asked && saving.savedIn == "F0/Ideas",
+              "the Save sheet starts a factory preset's copy where the browser was left, and its folder's list scrolls by "
+              "its scrollbar's thumb (wider under the mouse, read off the rendered pixels) and the wheel, picks a folder "
+              "(Factory's locked), closes at Escape and a click around it, and makes a new folder in the one picked");
     }
 
     // The sidebar: All, Favorites and Recent, the tree's folders opening and closing, and the categories filtering
@@ -14473,6 +14485,12 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
             return renderer.pixel({track, y});
         };
         const uint32_t topThumb = thumbAt(listTop + 18.0f), topTrack = thumbAt(listBottom - 18.0f);
+        // Wider under the mouse, as the effects' row's: its edge's column drawn only then.
+        const Point barEdge{track - 3.0f, listTop + 18.0f};
+        const uint32_t barAway = renderer.pixel(barEdge);
+        manyView.mouseMove({track, listTop + 18.0f}, {});
+        renderer.save(manyView, dir / "23f-browser-many-bar.png");
+        const bool barWidened = renderer.pixel(barEdge) != barAway;
         const uint32_t closeFace = renderer.pixel({load.x - 36.0f, load.y}), around = renderer.pixel({load.x, load.y - 22.0f});
         // Its thumb dragged past the list's end scrolls to the last presets, and a click on the track's top back to
         // the first; the wheel scrolls it too.
@@ -14487,9 +14505,9 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
         click(manyView, listRow(0));
         const bool backToTop =
             manyView.browserPicked() == manyView.browserListed().front() && thumbAt(listTop + 18.0f) == topThumb;
-        check(draggedThumb == topThumb && draggedToEnd && backToTop,
+        check(barWidened && draggedThumb == topThumb && draggedToEnd && backToTop,
               "the browser's list scrolls by its scrollbar's thumb dragged and its track clicked, with thousands of "
-              "presets");
+              "presets, the bar wider under the mouse (read off the rendered pixels)");
         manyView.wheel({620.0f, 300.0f}, -10000.0f, {});
         const uint32_t endThumb = thumbAt(listBottom - 18.0f), endTrack = thumbAt(listTop + 18.0f);
         const auto blueness = [](uint32_t px) { // Midnight's accent is a blue: how far its blue is over its red

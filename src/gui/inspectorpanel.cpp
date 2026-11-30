@@ -1338,8 +1338,8 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     }
     case Kind::InputsScroll: {
         const bool lit = hovered || active;
-        c.fillRect(ioScrollTrack(ioTop(controller().layout().selectedNode)), kTrack.alpha(0.5f), kRadiusMark);
-        c.fillRect(ioThumb(controller().layout().selectedNode), lit ? kDim : kFaint, kRadiusMark);
+        const int node = controller().layout().selectedNode;
+        paintScrollbar(c, ioScrollTrack(ioTop(node)), ioThumb(node), kTrack.alpha(0.5f), lit ? kDim : kFaint, lit);
         break;
     }
     case Kind::RateArea: // lit under the mouse by paintRateEnvelope()

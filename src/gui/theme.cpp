@@ -209,6 +209,16 @@ void paintMenuRow(Canvas &c, Rect r, bool hovered, bool selected) {
         c.fillRect(r, hovered ? kTrack : kTrack.alpha(0.5f), kRadiusControl);
 }
 
+void paintScrollbar(Canvas &c, Rect track, Rect thumb, Color trackColor, Color thumbColor, bool lit) {
+    const float thin = lit ? 0.0f : 1.0f;
+    const bool across = track.w > track.h;
+    auto thinned = [&](Rect r) {
+        return across ? Rect{r.x, r.y + thin, r.w, r.h - 2.0f * thin} : Rect{r.x + thin, r.y, r.w - 2.0f * thin, r.h};
+    };
+    c.fillRect(thinned(track), trackColor, kRadiusMark - thin);
+    c.fillRect(thinned(thumb), thumbColor, kRadiusMark - thin);
+}
+
 void paintPill(Canvas &c, Rect r, bool lit) {
     c.fillRect(r, lit ? kAccent.alpha(0.24f) : kTrack, std::min(kRadiusPanel, r.h * 0.5f));
 }

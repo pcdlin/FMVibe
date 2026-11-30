@@ -975,7 +975,7 @@ the plain CMake commands and installing into a host are in the [README](README.m
     filtering (two at once, Clear taking them off); a new editor's browser opening with the filters, Subfolders and
     the tree's folders it was left with, Show in Browser taking off filters that leave its preset out; with thousands of
     presets the list's scrollbar thumb still showing, at the top and scrolled to the end, dragged to the end and its
-    track clicked back to the top, and Close in the accent (read off the rendered pixels); what the browser open on a
+    track clicked back to the top, wider under the mouse, and Close in the accent (read off the rendered pixels); what the browser open on a
     folder of 16,000 presets costs a whole paint, a part beside it (beside what it costs closed), a mouse move and a
     poll (printed); the folder's path leading back up and the file's button
     showing the preset's file (none for a factory preset); its search finding presets by
@@ -989,7 +989,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
     folder with its info, as the patch's preset; the browser's Save Here beside Close, only on a folder of the user's
     and greyed out as Save As is (read off the rendered pixels), saving in that folder through the Save dialog; the
     Save dialog's folder, a list button:
-    a factory preset's copy starting where the browser was left, its list scrolling under the wheel past eight rows,
+    a factory preset's copy starting where the browser was left, its list scrolling past eight rows by its scrollbar's thumb (the rows stopping short of it, the bar wider under the
+    mouse, read off the rendered pixels) and under the wheel,
     Factory's locked, a click picking a folder and closing it, Escape and a click around it closing it alone, and its
     New Folder making a folder in the one picked; Preset Info's folder moving the preset with its info, asking to
     replace a preset of its name there (the warning read off the rendered pixels), a failed move keeping it open; the

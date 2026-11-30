@@ -4353,8 +4353,7 @@ bool SeqPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         const Rect thumb = across ? seqScrollThumb() : seqScrollYThumb();
         const bool lit = hovered || (dragging() &&
                                      seqDrag_.mode == (across ? SeqDrag::Mode::Scroll : SeqDrag::Mode::ScrollY));
-        c.fillRect(track, kTrack, kRadiusMark);
-        c.fillRect(thumb, lit ? kText : kDim, kRadiusMark);
+        paintScrollbar(c, track, thumb, kTrack, lit ? kText : kDim, lit);
         return true;
     }
     case Kind::SeqRuler:

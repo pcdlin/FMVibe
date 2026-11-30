@@ -345,6 +345,10 @@ void paintMenuPanel(Canvas &c, Rect r, float radius = kRadiusCard);
 // row's icon alone taking a color.
 void paintMenuRow(Canvas &c, Rect r, bool hovered, bool selected);
 
+// A scrollbar, every one alike: its track (the bar at its widest, 6 px across) and its thumb, drawn a pixel thinner each
+// side but while the mouse is over it or drags it (lit).
+void paintScrollbar(Canvas &c, Rect track, Rect thumb, Color trackColor, Color thumbColor, bool lit);
+
 // A flat theme's add button: a filled pill, round at its ends, tinted with the accent while `lit`.
 void paintPill(Canvas &c, Rect r, bool lit);
 

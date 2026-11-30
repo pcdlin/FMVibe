@@ -433,7 +433,7 @@ int PresetBrowser::browserListEnd() const {
 
 Rect PresetBrowser::browserListTrack() const {
     const Rect area = browserListArea();
-    return {area.right() + 6.0f, area.y, 3.0f, area.h};
+    return {area.right() + 4.0f, area.y, 6.0f, area.h};
 }
 
 Rect PresetBrowser::browserListThumb() const {
@@ -916,7 +916,7 @@ Rect PresetBrowser::browserSideArea() const {
 
 Rect PresetBrowser::browserSideTrack() const {
     const Rect side = sidebar(browserPanelAt(host_.height()));
-    return {side.right() - 7.0f, side.y + 4.0f, 4.0f, side.h - 8.0f};
+    return {side.right() - 8.0f, side.y + 4.0f, 6.0f, side.h - 8.0f};
 }
 
 Rect PresetBrowser::browserSideThumb() const {
@@ -1135,13 +1135,12 @@ void PresetBrowser::paintBrowser(Canvas &c) {
         }
     }
     c.popClip();
-    if (browserSideEnd() > 0.0f) { // its scrollbar, lit under the mouse and while dragged
+    if (browserSideEnd() > 0.0f) { // its scrollbar, lit and wider under the mouse and while dragged
         Widget probe;
         probe.kind = Kind::BrowserSideScroll;
         probe.rect = browserSideTrack().inset(-3.0f);
         const bool lit = host_.isHovered(probe) || host_.isActive(probe);
-        c.fillRect(browserSideTrack(), kTrack.alpha(0.5f), kRadiusMark);
-        c.fillRect(browserSideThumb(), lit ? kDim : kFaint, kRadiusMark);
+        paintScrollbar(c, browserSideTrack(), browserSideThumb(), kTrack.alpha(0.5f), lit ? kDim : kFaint, lit);
     }
 
     // The folder's parts, each a click away, then the category filters, each a click off.
@@ -1293,14 +1292,13 @@ void PresetBrowser::paintBrowser(Canvas &c) {
                fitted(c, e.info.author.empty() ? std::string("\xE2\x80\x94") : e.info.author, kTextLabel, false, 78.0f),
                kTextLabel, kDim, Align::Left);
     }
-    if (static_cast<int>(rows.size()) > shown) { // where the list is, its thumb lit under the mouse and while dragged
+    if (static_cast<int>(rows.size()) > shown) { // where the list is, its bar lit and wider under the mouse and dragged
         Widget probe;
         probe.kind = Kind::BrowserSideScroll;
         probe.rect = browserListTrack().inset(-3.0f);
         probe.a = 1;
         const bool lit = host_.isHovered(probe) || host_.isActive(probe);
-        c.fillRect(browserListTrack(), kBorder.alpha(0.5f), kRadiusMark);
-        c.fillRect(browserListThumb(), lit ? kDim : kFaint, kRadiusMark);
+        paintScrollbar(c, browserListTrack(), browserListThumb(), kBorder.alpha(0.5f), lit ? kDim : kFaint, lit);
     }
 
     // The strip: the preset picked, its category, name, author and folder over its description.
@@ -1515,6 +1513,18 @@ float PresetBrowser::saveFolderListEnd() const {
     return std::max(rows - kFolderRowsShown, 0) * kFolderRowH;
 }
 
+Rect PresetBrowser::saveFolderTrack(const SaveLayout &l) const {
+    return {l.listRows.right() - 6.0f, l.listRows.y, 6.0f, l.listRows.h};
+}
+
+Rect PresetBrowser::saveFolderThumb(const SaveLayout &l) const {
+    const Rect track = saveFolderTrack(l);
+    const float end = saveFolderListEnd();
+    const float h = std::max(track.h * track.h / (track.h + end), std::min(24.0f, track.h * 0.5f));
+    return {track.x, track.y + (end > 0.0f ? (track.h - h) * std::clamp(saveFolderScroll_, 0.0f, end) / end : 0.0f),
+            track.w, h};
+}
+
 void PresetBrowser::toggleSaveFolderList() {
     saveFolderList_ = !saveFolderList_;
     host_.resetHover();
@@ -1564,12 +1574,15 @@ std::vector<Widget> PresetBrowser::saveWidgets() const {
         add(Kind::SaveBackdrop, {0.0f, 0.0f, View::kWidth, host_.height()}, 2);
         add(Kind::SaveBackdrop, l.list, 3);
         const std::vector<std::string> folders = saveFolders();
+        const bool scrolls = saveFolderListEnd() > 0.0f; // the rows stopping short of its scrollbar
         for (int i = 0; i < static_cast<int>(folders.size()); ++i) {
-            const Rect r{l.listRows.x, l.listRows.y + (i + 1) * kFolderRowH - saveFolderScroll_, l.listRows.w,
-                         kFolderRowH - 1.0f};
+            const Rect r{l.listRows.x, l.listRows.y + (i + 1) * kFolderRowH - saveFolderScroll_,
+                         l.listRows.w - (scrolls ? 10.0f : 0.0f), kFolderRowH - 1.0f};
             if (r.bottom() > l.listRows.y && r.y < l.listRows.bottom())
                 add(Kind::SaveFolderRow, r, i, l.listRows);
         }
+        if (scrolls)
+            add(Kind::BrowserSideScroll, saveFolderTrack(l).inset(-3.0f), 2);
         add(Kind::SaveNewFolder, l.listNew);
     }
     return list;
@@ -1633,8 +1646,9 @@ void PresetBrowser::paintSave(Canvas &c) {
 void PresetBrowser::paintSaveFolderList(Canvas &c, const SaveLayout &l) {
     paintMenuPanel(c, l.list, kRadiusCard);
     const Rect box = l.listRows;
+    const float end = saveFolderListEnd();
     c.pushClip(box);
-    const Rect factory{box.x, box.y - saveFolderScroll_, box.w, kFolderRowH - 1.0f};
+    const Rect factory{box.x, box.y - saveFolderScroll_, box.w - (end > 0.0f ? 10.0f : 0.0f), kFolderRowH - 1.0f};
     paintFolderIcon(c, {factory.x + 10.0f, factory.y + 6.5f}, kFaint, false, true);
     c.text({factory.x + 30.0f, factory.y, factory.w - 60.0f, factory.h}, tr(Str::PresetsFactory), kTextBody, kFaint,
            Align::Left);
@@ -1656,11 +1670,14 @@ void PresetBrowser::paintSaveFolderList(Canvas &c, const SaveLayout &l) {
                kTextBody, on || hovered ? kText : kDim, Align::Left, on);
     }
     c.popClip();
-    // More rows than it shows: a thumb at its right edge, as far down as it is scrolled.
-    if (const float end = saveFolderListEnd(); end > 0.0f) {
-        const float thumb = std::max(box.h * box.h / (box.h + end), 24.0f);
-        c.fillRect({box.right() - 3.0f, box.y + (box.h - thumb) * saveFolderScroll_ / end, 3.0f, thumb}, kFaint,
-                   kRadiusMark);
+    // More rows than it shows: a scrollbar at its right edge, lit and wider under the mouse and while dragged.
+    if (end > 0.0f) {
+        Widget probe;
+        probe.kind = Kind::BrowserSideScroll;
+        probe.rect = saveFolderTrack(l).inset(-3.0f);
+        probe.a = 2;
+        const bool lit = host_.isHovered(probe) || host_.isActive(probe);
+        paintScrollbar(c, saveFolderTrack(l), saveFolderThumb(l), kBorder.alpha(0.5f), lit ? kDim : kFaint, lit);
     }
     c.line({l.list.x + 1.0f, l.listNew.y - 4.5f}, {l.list.right() - 1.0f, l.listNew.y - 4.5f}, kBorder, 1.0f);
     for (const Widget &w : widgets)
@@ -2214,6 +2231,19 @@ bool PresetBrowser::press(const Widget &w, Point p, Modifiers) {
         return true;
     }
     case Kind::BrowserSideScroll: { // on the thumb, drag it; elsewhere on the track it jumps to center on the click
+        saveFolderDragFrom_ = -1.0f;
+        if (w.a == 2) { // the Save sheet's list of folders'
+            const SaveLayout l = saveLayout();
+            const Rect track = saveFolderTrack(l), thumb = saveFolderThumb(l);
+            const float end = saveFolderListEnd();
+            if (p.y < thumb.y || p.y >= thumb.bottom())
+                saveFolderScroll_ =
+                    std::clamp((p.y - thumb.h * 0.5f - track.y) / std::max(track.h - thumb.h, 1.0f) * end, 0.0f, end);
+            host_.startDrag(*this, w, p, false);
+            saveFolderDragFrom_ = saveFolderScroll_;
+            listDragFrom_ = -1;
+            return true;
+        }
         if (w.a == 1) { // the list's, in whole rows
             const Rect track = browserListTrack(), thumb = browserListThumb();
             const int end = browserListEnd();
@@ -2417,7 +2447,15 @@ void PresetBrowser::pressing(const Widget *hit) {
         browserSearching_ = false;
 }
 
-void PresetBrowser::drag(const DragState &d) { // the list or the sidebar follows its thumb
+void PresetBrowser::drag(const DragState &d) { // the list, the sidebar or the Save sheet's folders follow its thumb
+    if (saveFolderDragFrom_ >= 0.0f) {
+        const SaveLayout l = saveLayout();
+        const float room = saveFolderTrack(l).h - saveFolderThumb(l).h;
+        if (room > 0.0f)
+            saveFolderScroll_ = std::clamp(saveFolderDragFrom_ + (d.now.y - d.start.y) / room * saveFolderListEnd(),
+                                           0.0f, saveFolderListEnd());
+        return;
+    }
     if (listDragFrom_ >= 0) {
         const float room = browserListTrack().h - browserListThumb().h;
         const int end = browserListEnd();

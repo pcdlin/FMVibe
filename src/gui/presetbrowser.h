@@ -172,6 +172,9 @@ private:
     void toggleSaveFolderList();
     // How far the list's rows scroll, at most.
     float saveFolderListEnd() const;
+    // Its scrollbar's track, at the rows' right (which stop short of it), and thumb, while it scrolls.
+    Rect saveFolderTrack(const SaveLayout &l) const;
+    Rect saveFolderThumb(const SaveLayout &l) const;
     void paintSaveFolderList(Canvas &c, const SaveLayout &l);
     // The New Category or New Folder form.
     void openNameMenu(int mode, Point at);
@@ -254,6 +257,7 @@ private:
     std::string saveCategory_;    // the category picked, as stored ("" for None)
     bool saveFolderList_ = false; // the list of folders open
     float saveFolderScroll_ = 0.0f; // how far its rows are scrolled, in px
+    float saveFolderDragFrom_ = -1.0f; // its thumb dragged: where it was scrolled to as it was grabbed, or -1
     bool saveAuthorTyped_ = false;  // the author typed into since the sheet opened, which saving then remembers
     TextField saveName_, saveAuthor_, saveDescription_, newName_;
     Field saveFocus_ = Field::SaveName;
