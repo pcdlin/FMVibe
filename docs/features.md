@@ -2736,7 +2736,8 @@ what it started goes on.
       with, greyed out for All, Favorites, Recent and Factory) its subfolders' too, each then with its folder's name before it; the folder's path over it leads back up,
       a click on a part showing that folder, and the category filters show beside it as chips, a click taking one off.
       With more presets than fit, a scrollbar at its right shows where the list is, its thumb never shorter than the
-      sidebar's (24 px), however many it lists.
+      sidebar's (24 px), however many it lists; the thumb dragged scrolls it, a click on the track jumps there (the
+      thumb centered on the click), and the thumb is lit under the mouse and while dragged, as the sidebar's.
       Each row has the name (in a light grey near the text's color, standing out from the grey author, and in the text's
       color under the mouse and picked), its description in faint text in the room the name leaves, the category's
       pill (right-aligned in a column as wide as the widest listed), a star (a favorite, or not) and the author; the preset loaded has a

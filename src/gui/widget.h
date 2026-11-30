@@ -204,7 +204,8 @@ enum class WidgetKind {
     BrowserCrumb, // a = how many of the folder's parts: shows that folder
     BrowserChip,  // a = row of browserCategoryList(): a filter by it, whose click takes it off
     BrowserClose, // closes the browser
-    BrowserSideScroll, // the sidebar's scrollbar, at its right edge: drag the thumb, or click the track
+    BrowserSideScroll, // a = -1 the sidebar's scrollbar, at its right edge, 1 the list's: drag the thumb, or click the
+                       // track
     BrowserShowFile, // shows the file of the preset picked in Explorer
     BrowserSaveHere, // while a folder of the user's is shown: the Save sheet, on that folder
     SaveBackdrop, // a = 1 on the Save sheet itself, 0 around it (a click there keeps what is typed), 2 around its open

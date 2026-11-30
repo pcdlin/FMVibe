@@ -126,6 +126,9 @@ private:
     void openSaveIn(const std::string &folder); // the Save sheet, that folder picked
     Rect browserListArea() const;
     int browserVisible() const;
+    int browserListEnd() const;      // how many rows the list scrolls past, at most
+    Rect browserListTrack() const;   // its scrollbar's track, at its right
+    Rect browserListThumb() const;   // and thumb, at least as tall as the sidebar's
     std::vector<TreeRow> browserTree() const;
     std::vector<CategoryRow> browserCategoryList() const;
     static bool ownCategory(const CategoryRow &row);
@@ -199,6 +202,7 @@ private:
     bool browserSubfolders_ = true;             // a folder lists its subfolders' presets too
     float browserSideScroll_ = 0.0f;            // how far the sidebar is scrolled, in px
     float sideDragFrom_ = 0.0f;                 // its thumb dragged: where it was scrolled to as it was grabbed
+    int listDragFrom_ = -1;                     // the list's thumb dragged: the row it was scrolled to, or -1 (the sidebar's)
     mutable std::vector<std::pair<int, Rect>> browserCrumbRects_; // where the folder's parts were painted
     mutable std::vector<std::pair<int, Rect>> browserChipRects_;  // and the category filters
     bool infoCardOpen_ = false;

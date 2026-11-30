@@ -415,6 +415,24 @@ int PresetBrowser::browserVisible() const {
     return std::max(static_cast<int>((browserListArea().h + 2.0f) / kRowH), 1);
 }
 
+int PresetBrowser::browserListEnd() const {
+    return std::max(static_cast<int>(browserRows().size()) - browserVisible(), 0);
+}
+
+Rect PresetBrowser::browserListTrack() const {
+    const Rect area = browserListArea();
+    return {area.right() + 6.0f, area.y, 3.0f, area.h};
+}
+
+Rect PresetBrowser::browserListThumb() const {
+    const Rect track = browserListTrack();
+    const int end = browserListEnd(), shown = browserVisible();
+    // At least as tall as the sidebar's, however many presets it lists.
+    const float h = std::max(track.h * shown / (shown + end), std::min(24.0f, track.h * 0.5f));
+    const int first = std::clamp(browserScroll_, 0, end);
+    return {track.x, track.y + (end > 0 ? (track.h - h) * first / end : 0.0f), track.w, h};
+}
+
 void PresetBrowser::openBrowser(int preset) {
     presetStore().rescanPresets();
     browserOpen_ = true;
@@ -827,6 +845,8 @@ std::vector<Widget> PresetBrowser::browserWidgets() const {
         add(Kind::BrowserRow, r, rows[row]);
         add(Kind::BrowserFav, starOf(r), rows[row]);
     }
+    if (static_cast<int>(rows.size()) > shown) // the list's scrollbar, right of the rows
+        add(Kind::BrowserSideScroll, browserListTrack().inset(-3.0f), 1);
     // Always there, greyed out while nothing is picked (and the file's, for a factory preset, which has none).
     add(Kind::BrowserClose, closeButton(panel));
     if (saveHereShown())
@@ -1157,13 +1177,14 @@ void PresetBrowser::paintBrowser(Canvas &c) {
                fitted(c, e.info.author.empty() ? std::string("\xE2\x80\x94") : e.info.author, kTextLabel, false, 78.0f),
                kTextLabel, kDim, Align::Left);
     }
-    if (static_cast<int>(rows.size()) > shown) { // where the list is
-        const Rect track{area.right() + 6.0f, area.y, 3.0f, area.h};
-        // At least as tall as the sidebar's, however many presets it lists.
-        const float thumb = std::max(track.h * shown / rows.size(), std::min(24.0f, track.h * 0.5f));
-        c.fillRect(track, kBorder.alpha(0.5f), kRadiusMark);
-        c.fillRect({track.x, track.y + (track.h - thumb) * first / (rows.size() - shown), track.w, thumb}, kFaint,
-                   kRadiusMark);
+    if (static_cast<int>(rows.size()) > shown) { // where the list is, its thumb lit under the mouse and while dragged
+        Widget probe;
+        probe.kind = Kind::BrowserSideScroll;
+        probe.rect = browserListTrack().inset(-3.0f);
+        probe.a = 1;
+        const bool lit = host_.isHovered(probe) || host_.isActive(probe);
+        c.fillRect(browserListTrack(), kBorder.alpha(0.5f), kRadiusMark);
+        c.fillRect(browserListThumb(), lit ? kDim : kFaint, kRadiusMark);
     }
 
     // The strip: the preset picked, its category, name, author and folder over its description.
@@ -2088,6 +2109,19 @@ bool PresetBrowser::press(const Widget &w, Point p, Modifiers) {
         return true;
     }
     case Kind::BrowserSideScroll: { // on the thumb, drag it; elsewhere on the track it jumps to center on the click
+        if (w.a == 1) { // the list's, in whole rows
+            const Rect track = browserListTrack(), thumb = browserListThumb();
+            const int end = browserListEnd();
+            browserScroll_ = std::clamp(browserScroll_, 0, end);
+            if (p.y < thumb.y || p.y >= thumb.bottom())
+                browserScroll_ = std::clamp(static_cast<int>(std::lround((p.y - thumb.h * 0.5f - track.y) /
+                                                                         std::max(track.h - thumb.h, 1.0f) * end)),
+                                            0, end);
+            host_.startDrag(*this, w, p, false);
+            listDragFrom_ = browserScroll_;
+            return true;
+        }
+        listDragFrom_ = -1;
         const Rect track = browserSideTrack(), thumb = browserSideThumb();
         if (p.y < thumb.y || p.y >= thumb.bottom())
             browserSideScroll_ = std::clamp((p.y - thumb.h * 0.5f - track.y) / std::max(track.h - thumb.h, 1.0f) *
@@ -2278,7 +2312,15 @@ void PresetBrowser::pressing(const Widget *hit) {
         browserSearching_ = false;
 }
 
-void PresetBrowser::drag(const DragState &d) { // the sidebar follows its thumb
+void PresetBrowser::drag(const DragState &d) { // the list or the sidebar follows its thumb
+    if (listDragFrom_ >= 0) {
+        const float room = browserListTrack().h - browserListThumb().h;
+        const int end = browserListEnd();
+        if (room > 0.0f)
+            browserScroll_ = std::clamp(listDragFrom_ + static_cast<int>(std::lround((d.now.y - d.start.y) / room * end)),
+                                        0, end);
+        return;
+    }
     const float room = browserSideTrack().h - browserSideThumb().h;
     if (room > 0.0f)
         browserSideScroll_ = std::clamp(sideDragFrom_ + (d.now.y - d.start.y) / room * browserSideEnd(), 0.0f,

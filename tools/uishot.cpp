@@ -14474,6 +14474,22 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
         };
         const uint32_t topThumb = thumbAt(listTop + 18.0f), topTrack = thumbAt(listBottom - 18.0f);
         const uint32_t closeFace = renderer.pixel({load.x - 36.0f, load.y}), around = renderer.pixel({load.x, load.y - 22.0f});
+        // Its thumb dragged past the list's end scrolls to the last presets, and a click on the track's top back to
+        // the first; the wheel scrolls it too.
+        manyView.mouseDown({track, listTop + 10.0f}, {});
+        manyView.mouseMove({track, listTop + 200.0f}, {});
+        manyView.mouseMove({track, listBottom + 80.0f}, {});
+        manyView.mouseUp({track, listBottom + 80.0f}, {});
+        const uint32_t draggedThumb = thumbAt(listBottom - 18.0f);
+        click(manyView, listRow(0));
+        const bool draggedToEnd = manyView.browserPicked() >= 2950;
+        click(manyView, {track, listTop + 2.0f});
+        click(manyView, listRow(0));
+        const bool backToTop =
+            manyView.browserPicked() == manyView.browserListed().front() && thumbAt(listTop + 18.0f) == topThumb;
+        check(draggedThumb == topThumb && draggedToEnd && backToTop,
+              "the browser's list scrolls by its scrollbar's thumb dragged and its track clicked, with thousands of "
+              "presets");
         manyView.wheel({620.0f, 300.0f}, -10000.0f, {});
         const uint32_t endThumb = thumbAt(listBottom - 18.0f), endTrack = thumbAt(listTop + 18.0f);
         const auto blueness = [](uint32_t px) { // Midnight's accent is a blue: how far its blue is over its red
