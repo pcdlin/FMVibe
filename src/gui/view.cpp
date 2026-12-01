@@ -1755,7 +1755,8 @@ std::vector<View::Widget> View::widgets() const {
     add(Kind::NoteDisplay, velocityDisplay(macros), -1, kVelocitySource);
 
     // The steppers' fields. Under the knob's place, over its depth handles, as wide as the widgets beside it leave room
-    // for (two steppers side by side sharing what is between them), from 36 to 56 px; on a side with nothing beside it
+    // for (two steppers side by side sharing what is between them), from 36 to 66 px (as wide as - and + leave room for
+    // "16 bars" between them, so every stepper shows them alike where it can); on a side with nothing beside it
     // (the end of a row of knobs, whose card's edge is half a column out), half the way to the knob on the other side,
     // less 6 px. In the header and a title row, under its label where the knob and its number were.
     for (size_t i = 0; i < list.size(); ++i) {
@@ -1770,7 +1771,7 @@ std::vector<View::Widget> View::widgets() const {
         const float h = r.w >= 32.0f ? 22.0f : 20.0f;
         const float bottom = r.y + r.w - 5.5f; // clear of the depth handles under it
         const float cx = r.center().x, top = bottom - h;
-        float sides[2] = {28.0f, 28.0f}; // left, right
+        float sides[2] = {33.0f, 33.0f}; // left, right
         bool open[2] = {true, true};
         float column = 0.0f; // to the nearest knob beside it, center to center
         for (size_t j = 0; j < list.size(); ++j) {
@@ -2603,6 +2604,10 @@ void View::paint(Canvas &c, Rect area) {
         c.fillRect(d.area, d.face.alpha(1.0f - kDimOpacity), kRadiusCard - 1.0f);
         c.popClip();
     }
+    // An operator's page in the inspector is painted in its operator's color, its widgets as its displays (see
+    // InspectorPanel::paintBack()).
+    const int opPage = panelsShown ? inspector_.opPageShown() : -1;
+    auto onOpPage = [&](const Widget &w) { return opPage >= 0 && kInspector.contains(w.rect.center()); };
     // The open lists (of effects, curves, EQ shapes, waves) go over everything else, the dimmed cards included.
     auto paintWidgets = [&](bool lists) {
         for (const Widget &w : list) {
@@ -2617,7 +2622,10 @@ void View::paint(Canvas &c, Rect area) {
             const bool idleOnly = dim && !lists && knobIdle(w) && !w.disabled && !w.faint &&
                                   std::none_of(dimmed.begin(), dimmed.end(), inDimmedArea);
             if (dim)
-                c.pushLayer({0.0f, 0.0f}, idleOnly ? kIdleOpacity : kDimOpacity, w.rect.inset(-kWidgetReach));
+                c.pushLayer({0.0f, 0.0f}, idleOnly ? idleOpacity() : kDimOpacity, w.rect.inset(-kWidgetReach));
+            std::optional<AccentAs> accent;
+            if (onOpPage(w))
+                accent.emplace(opColor(opPage));
             paintWidget(c, w);
             if (dim)
                 c.popLayer();
@@ -2631,6 +2639,9 @@ void View::paint(Canvas &c, Rect area) {
         if ((w.kind == Kind::EnvPoint || w.kind == Kind::EnvCurve) && (isHovered(w) || isActive(w))) {
             if (w.clip.w > 0.0f)
                 c.pushClip(w.clip);
+            std::optional<AccentAs> accent;
+            if (onOpPage(w))
+                accent.emplace(opColor(opPage));
             paintEnvReadout(c, w);
             if (w.clip.w > 0.0f)
                 c.popClip();
@@ -2769,7 +2780,9 @@ void View::paintHeader(Canvas &c) {
 
     // The output scope: the last span the audio thread took (see kOutScopeBins), its level (see followScopeLevel()) at
     // the display's edges (but lifted by no more than 24 dB, so a fading tail shrinks away), over a faint middle line.
-    c.fillRect(kOutScope, kDisplayColor, kRadiusControl);
+    // On a dark flat theme's header, whose bottom is about the displays' color, it is lifted off it, raised, as the
+    // header's buttons are (see paintButtonFace()).
+    c.fillRect(kOutScope, look.flat && !lightTheme() ? kRaised : kDisplayColor, kRadiusControl);
     if (outlined())
         c.strokeRect(kOutScope, kBorder, 1.0f, kRadiusControl);
     const Rect inner{kOutScope.x + 5.0f, kOutScope.y + 4.0f, kOutScope.w - 10.0f, kOutScope.h - 8.0f};
@@ -3256,10 +3269,7 @@ void compressorPlot(Canvas &c, Rect plot, double threshold, double ratio, double
 
 // A downward bar for `db` of gain reduction.
 void reductionMeter(Canvas &c, Rect meter, float db, Color color) {
-    c.fillRect(meter, meterWell(), kRadiusMark);
-    const float h = std::clamp(db / kMeterRangeDb, 0.0f, 1.0f) * meter.h;
-    if (h > 0.5f)
-        c.fillRect({meter.x, meter.y, meter.w, h}, color, kRadiusMark);
+    paintMeter(c, meter, db / kMeterRangeDb, color, true);
 }
 
 } // namespace
@@ -3740,7 +3750,7 @@ void View::paintUtility(Canvas &c, Rect r, int slot) {
     const double width = std::clamp(at(FxParam::UtilityWidth), 0.0, kMaxUtilityWidth);
     const double mono = at(FxParam::UtilityMonoBass);
     const Rect strip = utilityStrip(r), field = utilityField(r);
-    c.fillRect(strip, kTrack, kRadiusMark);
+    c.fillRect(strip, kTrack, kRadiusMark); // a fader's track, as the MIDI source's bar's
     if (const float level = strip.bottom() - static_cast<float>(gainNorm) * strip.h; gainNorm > 0.0)
         c.fillRect({strip.x, level, strip.w, strip.bottom() - level}, fx.alpha(0.8f), kRadiusMark);
     const double unity = utilityGainNorm(1.0);
@@ -3832,12 +3842,13 @@ void View::paintAmp(Canvas &c, Rect r, int slot) {
     const bool cabOn = value(paramIndex(slot, FxParam::AmpCabOn)) >= 0.5;
     constexpr double kTopDb = 12.0, kBottomDb = -30.0;
     const Rect plot{r.x + 6.0f, r.y + 18.0f, r.w - 26.0f, r.h - 24.0f};
+    // The grid as every response's (the filter's, the Param EQ's): 100 Hz, 1 kHz and 10 kHz dashed and faint, 0 dB solid.
     for (double hz : {100.0, 1000.0, 10000.0}) {
         const float x = plot.x + plot.w * static_cast<float>(std::log10(hz / 20.0) / 3.0);
-        c.line({x, plot.y}, {x, plot.bottom()}, kBorder, 1.0f);
+        c.line({x, plot.y}, {x, plot.bottom()}, kBorder.alpha(0.5f), 1.0f, true);
     }
     const float zero = plot.y + plot.h * static_cast<float>(kTopDb / (kTopDb - kBottomDb));
-    c.line({plot.x, zero}, {plot.right(), zero}, kBorder, 1.0f, true);
+    c.line({plot.x, zero}, {plot.right(), zero}, kBorder, 1.0f);
     constexpr int kSteps = 80;
     std::vector<Point> tone, out;
     for (int i = 0; i <= kSteps; ++i) {
@@ -3860,11 +3871,7 @@ void View::paintAmp(Canvas &c, Rect r, int slot) {
     plotLine(c, out.data(), out.size(), fx, 1.8f);
     const float drive = telemetry_.fxReduction[slot][0];
     constexpr float kDriveRangeDb = 36.0f;
-    const Rect meter{r.right() - 12.0f, r.y + 8.0f, 6.0f, r.h - 16.0f};
-    c.fillRect(meter, meterWell(), kRadiusMark);
-    const float h = std::clamp(drive / kDriveRangeDb, 0.0f, 1.0f) * meter.h;
-    if (h > 0.5f)
-        c.fillRect({meter.x, meter.bottom() - h, meter.w, h}, fx, kRadiusMark);
+    paintMeter(c, {r.right() - 12.0f, r.y + 8.0f, 6.0f, r.h - 16.0f}, drive / kDriveRangeDb, fx);
     c.text({r.x + 8.0f, r.y + 3.0f, r.w - 28.0f, 14.0f}, trf(Str::CaptionAmpDrive, {number("%.1f", drive)}),
            kTextSmall, drive > 0.05f ? kText : kDim, Align::Left);
 }
@@ -4288,11 +4295,11 @@ void View::paintSource(Canvas &c, float card, int s) {
         // MIDI: what the newest voice gets from it, as a bar from the left (from the middle while it is bipolar, where
         // its depths swing both ways), and in numbers.
         const Rect d = sourceDisplay(card);
-        c.fillRect(d, kBackground, kRadiusCard);
+        c.fillRect(d, kDisplayColor, kRadiusCard); // a display, as an LFO's
         const bool live = mods_.sourceOn(s) && telemetry_.voices > 0;
         const double out = live ? std::clamp(static_cast<double>(telemetry_.sources[s]), 0.0, 1.0) : 0.0;
         const Rect track{d.x + 12.0f, d.center().y - 3.0f, d.w - 24.0f, 6.0f};
-        c.fillRect(track, kTrack, kRadiusMark);
+        c.fillRect(track, kTrack, kRadiusMark); // a fader's track (a meter's well would melt into the display)
         const bool bipolar = mods_.sourceBipolar(s);
         const float from = bipolar ? track.center().x : track.x;
         const float to = track.x + track.w * static_cast<float>(out);
@@ -4301,7 +4308,7 @@ void View::paintSource(Canvas &c, float card, int s) {
         if (bipolar)
             c.line({track.center().x, track.y - 4.0f}, {track.center().x, track.bottom() + 4.0f}, kFaint, 1.0f);
         char text[16];
-        std::snprintf(text, sizeof(text), "%.0f%%", (bipolar ? out * 2.0 - 1.0 : out) * 100.0);
+        std::snprintf(text, sizeof(text), "%.0f %%", (bipolar ? out * 2.0 - 1.0 : out) * 100.0);
         if (live)
             c.text({d.x, d.y + 2.0f, d.w - 12.0f, 16.0f}, text, kTextLabel, kDim, Align::Right);
     }
@@ -4310,11 +4317,11 @@ void View::paintSource(Canvas &c, float card, int s) {
 
 // A switch's face: lit, a tint of `color` (`tint` strong) outlined in it; hot (under the mouse, say), the track's; else
 // raised. In a flat theme, a well without an outline, lit filled solid with `color`, hot a little darker or lighter;
-// on a dark flat theme's header, whose bottom is about the wells' color, lifted off it instead (raised, hot the track's),
-// as the browser's footer buttons are.
+// on a dark flat theme's header, whose bottom is about the wells' color, and on the inspector's displays, which are the
+// wells' color, lifted off it instead (raised, hot the track's), as the browser's footer buttons are.
 void View::paintButtonFace(Canvas &c, const Widget &w, bool lit, bool hot, Color color, float tint, float radius) {
     if (look.flat) {
-        const bool lifted = !lightTheme() && w.rect.bottom() <= kHeaderH;
+        const bool lifted = !lightTheme() && (w.rect.bottom() <= kHeaderH || inspector_.onPageWell(w.rect));
         const Color face = lit ? color : lifted ? (hot ? kTrack : kRaised) : hot ? wellHover() : wellColor();
         if (w.group.w <= 0.0f) {
             c.fillRect(w.rect, face, radius);
@@ -4481,7 +4488,7 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         else if (opOfField(w.param, OpParam::Sync) >= 0) // NOTE, named in its tooltip
             noteIcon(c, w.rect.center(), on ? litInk(color) : (hovered ? kText : kDim));
         else
-            c.text(w.rect, text, kTextLabel, on ? litInk(kText) : kDim, Align::Center, on);
+            c.text(w.rect, text, kTextLabel, on ? litInk(kText) : hovered ? kText : kDim, Align::Center, on);
         break;
     }
     case Kind::ViewTab: {
@@ -4539,8 +4546,7 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         // The widget is the track with some room around it, so the thin bar is easy to hit. Away from the mouse it
         // is drawn thinner still.
         const auto area = static_cast<ScrollArea>(w.a);
-        paintScrollbar(c, w.rect.inset(4.0f), scrollThumb(area), kRaised, hovered || active ? kDim : kFaint,
-                       hovered || active);
+        paintScrollbar(c, w.rect.inset(4.0f), scrollThumb(area), hovered || active);
         break;
     }
     case Kind::SourceGrip:
@@ -4597,17 +4603,13 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         // Another source modulating this depth shows how far it takes it, under the bar.
         paintModRange(c, {track.x, cy + 6.0f, track.w, 1.5f}, w.param);
         char text[16];
-        std::snprintf(text, sizeof(text), "%+.0f%%", amount * 100.0);
+        std::snprintf(text, sizeof(text), "%+.0f %%", amount * 100.0);
         c.text({w.rect.right() + 2.0f, w.rect.y, 38.0f, w.rect.h}, text, kTextLabel, kDim, Align::Right);
         break;
     }
-    case Kind::SlotRemove: {
-        const Point center = w.rect.center();
-        const Color color = hovered ? kText : kFaint;
-        c.line({center.x - 3.5f, center.y - 3.5f}, {center.x + 3.5f, center.y + 3.5f}, color, 1.5f);
-        c.line({center.x - 3.5f, center.y + 3.5f}, {center.x + 3.5f, center.y - 3.5f}, color, 1.5f);
+    case Kind::SlotRemove:
+        paintCross(c, w.rect.center(), hovered ? kText : kFaint);
         break;
-    }
     case Kind::SourceMods: {
         // A link, without a face: how many modulations the source has (No modulations with none), dim, lit under
         // the mouse.
@@ -4640,13 +4642,9 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         c.fillPolygon(head, std::size(head), color);
         break;
     }
-    case Kind::EnvPoint: {
-        const Point center = w.rect.center();
-        const Color color = w.a < kOps ? kAccent : kSourceColors[w.a - kOps];
-        c.fillCircle(center, hovered || active ? 5.5f : 4.0f, hovered || active ? color : kPanel);
-        c.strokeCircle(center, hovered || active ? 5.5f : 4.0f, color, 1.8f);
-        break; // its readout goes over the other handles (paintEnvReadout())
-    }
+    case Kind::EnvPoint: // its readout goes over the other handles (paintEnvReadout())
+        paintCurvePoint(c, w.rect.center(), w.a < kOps ? kAccent : kSourceColors[w.a - kOps], hovered || active, false);
+        break;
     case Kind::FilterPoint: // the filter effect's (a voice filter's is the inspector's)
         paintFilterHandle(c, w.rect.center(), hovered || active, fxColor(w.a), fxFilterArea(w.a), fxFilterParams(w.a),
                           [this](int index) { return value(index); });
@@ -4723,10 +4721,7 @@ void View::paintWidget(Canvas &c, const Widget &w) {
     case Kind::FxNodeRemove:
     case Kind::SourceRemove: {
         paintTitleActionFace(c, w.rect, hovered); // a small action, as the fold
-        const Point center = w.rect.center();
-        const Color color = hovered ? kText : kFaint;
-        c.line({center.x - 4.0f, center.y - 4.0f}, {center.x + 4.0f, center.y + 4.0f}, color, 1.5f);
-        c.line({center.x - 4.0f, center.y + 4.0f}, {center.x + 4.0f, center.y - 4.0f}, color, 1.5f);
+        paintCross(c, w.rect.center(), hovered ? kText : kFaint);
         break;
     }
     case Kind::AmpMic: { // a capsule pointing at the cone, its front its color; ringed under the mouse
@@ -4759,24 +4754,20 @@ void View::paintWidget(Canvas &c, const Widget &w) {
             c.fillRect(cap, focused ? edge : kText, kRadiusMark);
             break;
         }
-        if (focused)
-            c.strokeCircle(h, 9.0f, edge.alpha(0.45f), 3.0f);
-        c.fillCircle(h, 4.5f, focused ? edge : kDisplayColor);
-        c.strokeCircle(h, 4.5f, edge, 1.5f);
+        paintCurvePoint(c, h, edge, focused, false); // as every display's point
         break;
     }
     case Kind::PeqPoint: {
         const Point center = w.rect.center();
-        // Ringed for the band whose knobs show; faint for one switched off, which can still be moved.
+        // As every display's point, large enough for its number: picked for the band whose knobs show; faint for one
+        // switched off, which can still be moved.
         const bool focused = hovered || active;
         const bool on = value(peqOnIndex(w.a, w.b)) >= 0.5;
         const Color color = on ? kSourceColors[w.b] : kFaint;
-        if (std::min(fxPanel_.band(w.a), kPeqBands - 1) == w.b && on)
-            c.strokeCircle(center, 10.5f, color.alpha(0.45f), 3.0f);
-        c.fillCircle(center, focused ? 7.5f : 6.5f, focused ? color : kPanel);
-        c.strokeCircle(center, focused ? 7.5f : 6.5f, color, on ? 1.8f : 1.2f);
+        const bool picked = std::min(fxPanel_.band(w.a), kPeqBands - 1) == w.b && on;
+        paintCurvePoint(c, center, color, focused, picked, 6.5f);
         c.text({center.x - 8.0f, center.y - 7.0f, 16.0f, 14.0f}, std::to_string(w.b + 1), kTextLabel,
-               focused ? kBackground : (on ? kText : kFaint), Align::Center, true);
+               focused || picked ? kBackground : (on ? kText : kFaint), Align::Center, true);
         if (focused) {
             char freq[32], gain[32], q[32], text[112];
             formatParam(peqFreqIndex(w.a, w.b), value(peqFreqIndex(w.a, w.b)), freq, sizeof(freq));
@@ -4796,16 +4787,10 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         const int shown = listShown(w.param);
         const bool relevant =
             !isFilterSlope(w.param) || hasSlope(static_cast<FilterType>(std::lround(value(slopeTypeParam(w.param)))));
-        const bool lit = relevant && (hovered || listOpenFor(w));
+        const bool open = listOpenFor(w);
+        const bool lit = relevant && (hovered || open);
         const Color color = listColor(w.param);
-        if (look.flat) { // filled dark, without an outline, tinted with its color under the mouse
-            c.fillRect(w.rect, wellColor(), kRadiusControl);
-            if (lit)
-                c.fillRect(w.rect, color.alpha(0.24f), kRadiusControl);
-        } else {
-            c.fillRect(w.rect, lit ? color.alpha(0.18f) : kRaised, kRadiusControl);
-            c.strokeRect(w.rect, color.alpha(lit ? 0.9f : relevant ? 0.45f : 0.2f), 1.0f, kRadiusControl);
-        }
+        paintListFace(c, w.rect, lit, color, relevant);
         const Color text = !relevant ? kFaint : lit ? kText : kDim;
         // An LFO's shape and a filter's type show their icons before their names: a type's list its family's, a
         // Model list its model's (but on the filter effect's card, where it shows the model's short name alone).
@@ -4836,17 +4821,15 @@ void View::paintWidget(Canvas &c, const Widget &w) {
                plain ? std::string(filterModelShortName(filterTypeAt(shown))) : listItemName(w.param, shown, model),
                kTextBody, text, Align::Left, true);
         if (!steps)
-            paintChevron(c, {w.rect.right() - 13.0f, w.rect.center().y}, text);
+            paintChevron(c, {w.rect.right() - 13.0f, w.rect.center().y}, text,
+                         open ? ChevronWay::Up : ChevronWay::Down);
         break;
     }
     case Kind::ListStep: { // an arrow pointing the way it steps, lit under the mouse
         const Color color = listColor(w.param);
         if (hovered)
             c.fillRect(w.rect, color.alpha(look.flat ? 0.24f : 0.18f), kRadiusMark);
-        const Point m = w.rect.center();
-        const float d = w.b > 0 ? 1.0f : -1.0f;
-        const Point arrow[] = {{m.x - 1.5f * d, m.y - 4.0f}, {m.x + 2.0f * d, m.y}, {m.x - 1.5f * d, m.y + 4.0f}};
-        c.polyline(arrow, 3, hovered ? kText : kDim, 1.5f);
+        paintChevron(c, w.rect.center(), hovered ? kText : kDim, w.b > 0 ? ChevronWay::Right : ChevronWay::Left);
         break;
     }
     case Kind::ListMenu:
@@ -4945,12 +4928,9 @@ void View::paintWidget(Canvas &c, const Widget &w) {
                kTextBody, !fits ? kFaint : hovered || selected ? kText : kDim, Align::Left, selected);
         break;
     }
-    case Kind::EnvCurve: {
-        const bool focused = hovered || active;
-        const Color color = w.a < kOps ? kAccent : kSourceColors[w.a - kOps];
-        c.fillCircle(w.rect.center(), focused ? 4.5f : 3.0f, focused ? kText : color.alpha(0.6f));
-        break; // its readout goes over the handles (paintEnvReadout())
-    }
+    case Kind::EnvCurve: // its readout goes over the handles (paintEnvReadout())
+        paintCurveBend(c, w.rect.center(), w.a < kOps ? kAccent : kSourceColors[w.a - kOps], hovered || active);
+        break;
     case Kind::Key:
         paintKey(c, w, hovered, active);
         break;
@@ -5034,20 +5014,9 @@ void View::paintWidget(Canvas &c, const Widget &w) {
                kTextBody, ink, Align::Left);
         break;
     }
-    case Kind::Octave: { // in a flat theme in a well, without an outline, as its switches
-        if (look.flat) {
-            c.fillRect(w.rect, hovered ? wellHover() : wellColor(), kRadiusMark);
-        } else {
-            c.fillRect(w.rect, hovered ? kTrack : kRaised, kRadiusMark);
-            c.strokeRect(w.rect, kBorder, 1.0f, kRadiusMark);
-        }
-        // A minus or a plus, drawn: a glyph this small sits off center.
-        const Point m = w.rect.center();
-        c.line({m.x - 3.0f, m.y}, {m.x + 3.0f, m.y}, kText, 1.2f);
-        if (w.a > 0)
-            c.line({m.x, m.y - 3.0f}, {m.x, m.y + 3.0f}, kText, 1.2f);
+    case Kind::Octave: // a step's button, as the roll's zoom; its minus or plus drawn, as a glyph this small sits off center
+        paintPlusMinus(c, w.rect.center(), w.a > 0, paintStepFace(c, w.rect, hovered), 3.0f);
         break;
-    }
     case Kind::SettingsBackdrop:
         break;
     case Kind::SettingsOption:
@@ -5179,13 +5148,9 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         paintChevron(c, w.rect.center(), paintActionFace(c, w.rect, hovered),
                      w.a < 0 ? ChevronWay::Left : ChevronWay::Right);
         break;
-    case Kind::SearchClear: { // the target menu's drawn with its menu (see ModsPanel)
-        const Point m = w.rect.center();
-        const Color color = hovered ? kText : kDim;
-        c.line({m.x - 3.5f, m.y - 3.5f}, {m.x + 3.5f, m.y + 3.5f}, color, 1.3f);
-        c.line({m.x - 3.5f, m.y + 3.5f}, {m.x + 3.5f, m.y - 3.5f}, color, 1.3f);
+    case Kind::SearchClear: // the target menu's drawn with its menu (see ModsPanel)
+        paintCross(c, w.rect.center(), hovered ? kText : kDim);
         break;
-    }
     case Kind::ConfirmButton: {
         // A button's face: lit in `color` (the way ahead, or a band's), else plain; in a flat theme, as its switches, filled
         // solid with the color or set in a well, without an outline. Gives the ink for its label.
@@ -5227,26 +5192,16 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         c.text(w.rect, label, kTextBody, ink, Align::Center, lit);
         break;
     }
-    case Kind::SettingsClose: {
-        c.fillRect(w.rect, hovered ? kTrack : kPanel, kRadiusControl);
-        const Point m = w.rect.center();
-        const Color color = hovered ? kText : kDim;
-        c.line({m.x - 5.0f, m.y - 5.0f}, {m.x + 5.0f, m.y + 5.0f}, color, 1.5f);
-        c.line({m.x - 5.0f, m.y + 5.0f}, {m.x + 5.0f, m.y - 5.0f}, color, 1.5f);
+    case Kind::SettingsClose: // an action, as the book beside it
+        paintCross(c, w.rect.center(), paintActionFace(c, w.rect, hovered), kCrossArmLarge);
         break;
-    }
     case Kind::SettingsManual:
         bookIcon(c, w.rect.center(), paintActionFace(c, w.rect, hovered));
         break;
-    case Kind::SettingsTab: { // as the operator page's tabs: names on the line, the shown one's accent over it
-        const bool shown = settingsTab_ == w.b;
-        c.text(w.rect, tr(w.b == kSettingsEngineTab ? Str::SettingsTabEngine : Str::SettingsTabVisual), kTextLabel,
-               shown || hovered ? kText : kDim, Align::Center, true);
-        if (shown)
-            c.line({w.rect.x + 4.0f, w.rect.bottom() - 1.0f}, {w.rect.right() - 4.0f, w.rect.bottom() - 1.0f}, kAccent,
-                   2.0f);
+    case Kind::SettingsTab: // as the operator page's tabs: names on the line, the shown one's accent over it
+        paintTab(c, w.rect, tr(w.b == kSettingsEngineTab ? Str::SettingsTabEngine : Str::SettingsTabVisual),
+                 settingsTab_ == w.b, hovered, kAccent);
         break;
-    }
     case Kind::ModDot: {
         // Compact: on a wire label, matrix cell or depth bar.
         // A bypassed modulation's dot is hollow.
@@ -5254,7 +5209,7 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         const ModHandleSize &sizes = modHandleSize(controller_.editorSettings().handleSize);
         const float radius = hovered || active ? (w.compact ? sizes.dotCompactHover : sizes.dotHover)
                                                : (w.compact ? sizes.dotCompact : sizes.dot);
-        const Color color = kSourceColors[w.a].alpha(mods_.sourceOn(w.a) ? 1.0f : 0.35f);
+        const Color color = kSourceColors[w.a].alpha(mods_.sourceOn(w.a) ? 1.0f : kDimOpacity);
         if (mods_.slotBypassed(w.a, w.b))
             c.strokeCircle(center, radius - 0.6f, color, 1.2f);
         else
@@ -5277,21 +5232,17 @@ void View::paintWidget(Canvas &c, const Widget &w) {
     case Kind::ModsAuxDepth: {
         // The aux depth's number, lit under the mouse and while dragged (the chip and its bar are its aux's).
         char text[16];
-        std::snprintf(text, sizeof(text), "%.0f%%", value(w.param) * 100.0);
+        std::snprintf(text, sizeof(text), "%.0f %%", value(w.param) * 100.0);
         c.text(w.rect, text, kTextLabel, hovered || active ? kText : kDim, Align::Right);
         break;
     }
-    case Kind::ModsAuxClear: {
-        const Point m = w.rect.center();
-        const Color color = hovered ? kText : kDim;
-        c.line({m.x - 3.0f, m.y - 3.0f}, {m.x + 3.0f, m.y + 3.0f}, color, 1.3f);
-        c.line({m.x - 3.0f, m.y + 3.0f}, {m.x + 3.0f, m.y - 3.0f}, color, 1.3f);
+    case Kind::ModsAuxClear:
+        paintCross(c, w.rect.center(), hovered ? kText : kDim);
         break;
-    }
     case Kind::ModListScroll: { // the track is 2 px in from the widget's left, 6 px wide
         const bool lit = hovered || active;
         const Rect track{w.rect.x + 2.0f, w.rect.y, 6.0f, w.rect.h};
-        paintScrollbar(c, track, modListThumb(track), kTrack.alpha(0.5f), lit ? kDim : kFaint, lit);
+        paintScrollbar(c, track, modListThumb(track), lit);
         break;
     }
     case Kind::SlotBypass: {
@@ -5432,10 +5383,10 @@ void View::paintKnob(Canvas &c, const Widget &w) {
             return;
         }
         ring(m, radius + 2.5f, 2.5f,
-             (m.bipolar ? 0.6f : 0.9f) * (mods_.sourceOn(m.source) && !m.bypassed ? 1.0f : 0.3f));
+             (m.bipolar ? 0.6f : 0.9f) * (mods_.sourceOn(m.source) && !m.bypassed ? 1.0f : kDimOpacity));
     });
     for (const Assignment &f : focus)
-        ring(f, radius + 3.0f, 4.0f, mods_.sourceOn(f.source) && !f.bypassed ? 1.0f : 0.4f);
+        ring(f, radius + 3.0f, 4.0f, mods_.sourceOn(f.source) && !f.bypassed ? 1.0f : kDimOpacity);
 
     // The cap, over a shadow where the theme has one; its pointer a line from the middle, or in a flat theme a dot by
     // its rim.
@@ -5556,7 +5507,7 @@ void View::paintRatio(Canvas &c, const Widget &w) {
     auto reach = [&](const Assignment &m, bool wide) {
         const auto [down, up] = modReach(m);
         const float a = along(n + down), b = along(n + up);
-        const float alpha = (mods_.sourceOn(m.source) && !m.bypassed ? 1.0f : 0.35f) * (wide ? 1.0f : 0.8f);
+        const float alpha = (mods_.sourceOn(m.source) && !m.bypassed ? 1.0f : kDimOpacity) * (wide ? 1.0f : 0.8f);
         const float thick = wide ? 4.0f : 2.0f;
         const Color color = kSourceColors[m.source].alpha(alpha);
         c.fillRect({std::min(a, b), kRatioTrack.center().y - thick * 0.5f, std::max(std::abs(b - a), 1.0f), thick},
@@ -5604,10 +5555,13 @@ void View::paintStepper(Canvas &c, const Widget &w) {
     const double v = value(w.param);
     char text[64];
     formatParam(w.param, v, text, sizeof(text));
+    // A unit after the number, a word (" st", " bars"), drawn smaller and dimmer.
     std::string number = text, unit;
-    if (constexpr std::string_view st = " st"; number.size() > st.size() && number.ends_with(st)) {
-        unit = number.substr(number.size() - st.size() + 1);
-        number.resize(number.size() - st.size());
+    if (const size_t space = number.rfind(' ');
+        space != std::string::npos && space > 0 && space + 1 < number.size() &&
+        std::isalpha(static_cast<unsigned char>(number[space + 1]))) {
+        unit = number.substr(space + 1);
+        number.resize(space);
     }
     float size = w.compact ? kTextValue : kTextBody;
     constexpr float kZone = 14.0f; // each end's button (see stepperButton())
@@ -5661,9 +5615,7 @@ void View::paintStepper(Canvas &c, const Widget &w) {
                               : under == side ? kText
                               : focused       ? kDim
                                               : kDim.alpha(0.45f);
-            c.line({bx - 3.0f, y}, {bx + 3.0f, y}, ink, 1.5f);
-            if (side > 0)
-                c.line({bx, y - 3.0f}, {bx, y + 3.0f}, ink, 1.5f);
+            paintPlusMinus(c, {bx, y}, side > 0, ink, 3.0f);
         }
     }
 
@@ -5684,7 +5636,7 @@ void View::paintStepper(Canvas &c, const Widget &w) {
     forEachMod(w.param, [&](const Assignment &m) {
         const auto [down, up] = modReach(m);
         const bool wide = modFocused(m);
-        const float alpha = (mods_.sourceOn(m.source) && !m.bypassed ? 1.0f : 0.35f) * (wide ? 1.0f : 0.8f);
+        const float alpha = (mods_.sourceOn(m.source) && !m.bypassed ? 1.0f : kDimOpacity) * (wide ? 1.0f : 0.8f);
         (wide ? focus : reaches)
             .push_back({{n + std::min(down, up), n + std::max(down, up)}, kSourceColors[m.source].alpha(alpha)});
     });
@@ -5730,15 +5682,11 @@ void View::paintStepper(Canvas &c, const Widget &w) {
 void View::paintTooltip(Canvas &c) {
     if (hover_ && drag_.kind == DragKind::None) // the panels' own (the presets', the SEQ view's)
         if (const std::string own = panelTip(*hover_); !own.empty()) {
-            const float width = std::min(std::ceil(c.textWidth(own, kTextBody)) + 24.0f, View::kWidth - 16.0f);
-            const float x = std::clamp(hover_->rect.center().x - width * 0.5f, 8.0f, View::kWidth - 8.0f - width);
             const bool atMouse = std::any_of(panels_.begin(), panels_.end(),
                                              [&](const Panel *panel) { return panel->tipAtMouse(*hover_); });
             const float below = atMouse ? hoverPoint_.y + 18.0f // a tall widget: under the mouse
                                         : hover_->rect.bottom() + 6.0f;
-            const Rect tip{x, below, width, 22.0f};
-            paintMenuPanel(c, tip);
-            c.text(tip, own, kTextBody, kText);
+            detail::paintTooltip(c, hover_->rect.center().x, below, own);
             return;
         }
     if (!hover_ || drag_.kind != DragKind::None ||
@@ -5959,12 +5907,8 @@ void View::paintTooltip(Canvas &c) {
         text = tr(Str::TipGlideAlways);
     else
         return; // a switch with nothing to say
-    // As wide as its text, centered under the widget and kept inside the editor.
-    const float width = std::min(std::ceil(c.textWidth(text, kTextBody)) + 24.0f, View::kWidth - 16.0f);
-    const float x = std::clamp(hover_->rect.center().x - width * 0.5f, 8.0f, View::kWidth - 8.0f - width);
-    const Rect tip{x, hover_->rect.bottom() + 6.0f, width, 22.0f}; // a knob's rect takes in its label
-    paintMenuPanel(c, tip);
-    c.text(tip, text, kTextBody, kText);
+    // Centered under the widget (a knob's rect takes in its label).
+    detail::paintTooltip(c, hover_->rect.center().x, hover_->rect.bottom() + 6.0f, text);
 }
 
 // The pill: in the track's color, the count of what it holds in bold; lighter under the mouse, in the accent while

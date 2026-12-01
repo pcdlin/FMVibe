@@ -29,12 +29,12 @@ using namespace detail;
 namespace {
 
 // How strongly a node shown dim (off, but still wired: see graphNodes()) and its wires and labels are drawn.
-constexpr float kDimNode = 0.4f;
+constexpr float kDimNode = kDimOpacity; // as every dimmed control
 
 // A route's depth as its label shows it.
 std::string percent(double value) {
     char text[16];
-    std::snprintf(text, sizeof(text), "%.0f%%", value * 100.0);
+    std::snprintf(text, sizeof(text), "%.0f %%", value * 100.0); // a space before the unit, as every value's text
     return text;
 }
 
@@ -105,12 +105,7 @@ void paintAlgorithmButton(Canvas &c, Rect r, const std::string &badge, bool hove
     const bool lit = hovered || open;
     const bool pill = look.flat;
     const Color ink = lit || pill ? kText : kDim;
-    if (pill) {
-        paintPill(c, r, lit);
-    } else {
-        c.fillRect(r, lit ? kAccent.alpha(0.18f) : kRaised, kRadiusControl);
-        c.strokeRect(r, lit ? kAccent.alpha(0.9f) : kBorder, 1.0f, kRadiusControl);
-    }
+    paintMenuButtonFace(c, r, lit);
     const float x = r.x + 11.0f, y = r.center().y;
     const Point top{x, y - 4.0f}, bottom{x, y + 4.0f}, carrier{x + 9.0f, y};
     c.line(top, carrier, ink, 1.0f);
@@ -126,10 +121,10 @@ void paintAlgorithmButton(Canvas &c, Rect r, const std::string &badge, bool hove
     if (!badge.empty()) {
         const float w = 10.0f + 6.0f * static_cast<float>(badge.size());
         const Rect tag{r.right() - 26.0f - w, r.y + 5.0f, w, r.h - 10.0f};
-        c.fillRect(tag, kAccent.alpha(0.24f), kRadiusControl);
+        c.fillRect(tag, kAccent.alpha(0.24f), kRadiusMark); // a tag, as the browser's categories
         c.text(tag, badge, kTextSmall, lightTheme() ? kText : kAccent, Align::Center, true);
     }
-    paintChevron(c, {r.right() - 13.0f, y}, pill && !lit ? kDim : ink);
+    paintChevron(c, {r.right() - 13.0f, y}, pill && !lit ? kDim : ink, open ? ChevronWay::Up : ChevronWay::Down);
 }
 
 // The glow behind the routing graph: a bloom of the accent from OUT, strongest on the core and fading smoothly out to
@@ -934,8 +929,9 @@ void RoutingPanel::paintRouting(Canvas &c) {
     else if (glow.strength <= 0.0f)
         radarGlow_.strength = 0.0f;
     paintRadar(c, radarGlow_);
-    c.text({kHintX, kRouting.y + 10.0f, kRouting.right() - 16.0f - kHintX, 22.0f},
-           tr(Str::HintRouting), kTextLabel, kFaint, Align::Right);
+    if (hintShown({Kind::Node, Kind::Port})) // a node's edge is what it drags
+        c.text({kHintX, kRouting.y + 10.0f, kRouting.right() - 16.0f - kHintX, 22.0f}, tr(Str::HintRouting), kTextLabel,
+               kFaint, Align::Right);
     if (gridShown()) { // Ctrl held: the grid's points, under everything, the one a node dragged lands on lit
         const Point target = drag_.kind == DragKind::Node ? routing_.nodeCenter(drag_.widget.a) : Point{};
         paintGridMarks(c, kGraph, kRoutingGridCols, kRoutingGridRows, drag_.kind == DragKind::Node ? &target : nullptr);
@@ -1016,7 +1012,7 @@ void RoutingPanel::paintMatrixLabels(Canvas &c) {
             return kText;
         // In a flat theme an operator's name takes its own color too, as its cells, its tab and its plate do.
         const Color color = isBoxNode(node) || look.flat ? nodeColor(node) : (node == selected ? kText : kDim);
-        return routing_.nodeOn(node) ? color : (isBoxNode(node) ? color.alpha(0.35f) : kFaint);
+        return routing_.nodeOn(node) ? color : (isBoxNode(node) ? color.alpha(kDimOpacity) : kFaint);
     };
     const Color plate = nodeColor(selected).alpha(routing_.nodeOn(selected) ? 0.22f : 0.1f);
     const Rect first = gridCell(selected, 0), top = gridCell(0, selected); // the first cells of its row and column
@@ -1088,12 +1084,24 @@ void RoutingPanel::paintMatrixLabels(Canvas &c) {
         const int lines = wrapped(kLegendX + 24.0f, y, width - 24.0f, e.text, kTextBody, kDim);
         y += 26.0f + static_cast<float>(lines - 1) * kLineH;
     }
+    // How to work it: hints, as every panel's (its rows, its cells and its names), a line each.
+    if (!hintShown({Kind::GridCell, Kind::MatrixLabel}))
+        return;
     y += 8.0f;
-    for (const Str note : {Str::MatrixClick, Str::MatrixClickThen})
-        y += static_cast<float>(wrapped(kLegendX, y, width, tr(note), kTextBody, kFaint)) * kLineH + 4.0f;
-    y += 8.0f;
-    for (const Str hint : {Str::HintMatrixRows, Str::HintMatrixDrag, Str::HintMatrixToggle})
+    for (const Str hint :
+         {Str::HintMatrixRows, Str::HintMatrixDrag, Str::HintMatrixToggle, Str::MatrixClick, Str::MatrixClickThen})
         y += static_cast<float>(wrapped(kLegendX, y, width, tr(hint), kTextLabel, kFaint)) * kLineH;
+}
+
+bool RoutingPanel::hintShown(std::initializer_list<WidgetKind> kinds) const {
+    const std::optional<Widget> &hover = host_.hovered();
+    if (hover && std::find(kinds.begin(), kinds.end(), hover->kind) != kinds.end())
+        return true;
+    for (int from = 0; from < kNodes; ++from)
+        for (int to = 0; to < kNodes; ++to)
+            if (from != to && value(routeParam(from, to)) > 0.0)
+                return false;
+    return true;
 }
 
 bool RoutingPanel::opHeard(int op) const {
@@ -1370,8 +1378,9 @@ bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     case Kind::OutLabel: {
         const double amount = value(w.param);
         const bool focused = hovered || active;
-        // Filled solid with its route's color (a line to OUT's with its node's), its depth in the panel's; a little
-        // lighter while the mouse is on its depth or drags it.
+        // Filled solid with its route's color (a line to OUT's with its node's), its depth in the panel's; tinted with
+        // the text's color while the mouse is on its depth or drags it: a little lighter in a dark theme, a little
+        // darker in a light one, its depth standing out the more either way.
         // Faint where an end is off, as its wire is (a node shown dim).
         const bool off = !routing_.nodeOn(w.a) || (w.kind != Kind::OutLabel && !routing_.nodeOn(w.b));
         const Color color =
@@ -1417,7 +1426,7 @@ bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     }
     case Kind::LabelMode: {
         // Its mode's glyph and a chevron, pointing up while its list is open; lit under the mouse and while open.
-        // On the pill's solid fill, in the panel's color; a little lighter under the mouse and while open.
+        // On the pill's solid fill, in the panel's color; tinted as its depth is under the mouse and while open.
         const bool open = host_.openList() == w.param;
         if (hovered || open) {
             c.pushClip(w.rect);
@@ -1429,10 +1438,8 @@ bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
             feedbackModeIcon(c, m, feedbackMode(value(w.param)), kPanel, 1.0f);
         else
             routeModeIcon(c, m, routeMode(value(w.param)), kPanel, 1.0f);
-        const Point v{w.rect.right() - 8.5f, w.rect.center().y};
-        const float dir = open ? -1.0f : 1.0f;
-        const Point chevron[] = {{v.x - 3.0f, v.y - 1.4f * dir}, {v.x, v.y + 1.8f * dir}, {v.x + 3.0f, v.y - 1.4f * dir}};
-        c.polyline(chevron, 3, kPanel, 1.6f);
+        paintChevron(c, {w.rect.right() - 8.5f, w.rect.center().y}, kPanel, open ? ChevronWay::Up : ChevronWay::Down,
+                     true);
         break;
     }
     case Kind::LabelRemove: {
@@ -1441,10 +1448,7 @@ bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
             c.fillRect(w.group, kText.alpha(0.18f), w.group.h * 0.5f);
             c.popClip();
         }
-        const Point m = w.rect.center();
-        const Color ink = kPanel;
-        c.line({m.x - 3.5f, m.y - 3.5f}, {m.x + 3.5f, m.y + 3.5f}, ink, 1.5f);
-        c.line({m.x - 3.5f, m.y + 3.5f}, {m.x + 3.5f, m.y - 3.5f}, ink, 1.5f);
+        paintCross(c, w.rect.center(), kPanel);
         break;
     }
     case Kind::GridCell: {
@@ -1456,7 +1460,7 @@ bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
                                : routeColor(w.a, out ? w.a : w.b).alpha(0.12f + (boxes ? 0.5f : 0.55f) * a);
         // The row and column of a node that is off are greyed out; their routes keep their amounts.
         const bool off = !routing_.nodeOn(w.a) || (!out && !routing_.nodeOn(w.b));
-        const float dim = off ? 0.35f : 1.0f;
+        const float dim = off ? kDimOpacity : 1.0f;
         c.fillRect(w.rect, (amount > 0.0 ? fill : kRaised).alpha(dim), kRadiusControl);
         if (w.a == w.b)
             c.strokeRect(w.rect, nodeColor(w.a).alpha(0.35f * dim), 1.0f, kRadiusControl); // feedback diagonal
@@ -1522,7 +1526,7 @@ bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     case Kind::AlgorithmSet: {
         const bool on = algorithmOps_ == w.b;
         host_.paintButtonFace(c, w, on, hovered, kAccent, 0.22f, kRadiusControl);
-        c.text(w.rect, std::to_string(w.b), kTextLabel, on ? litInk(kText) : kDim, Align::Center, on);
+        c.text(w.rect, std::to_string(w.b), kTextLabel, on ? litInk(kText) : hovered ? kText : kDim, Align::Center, on);
         break;
     }
     case Kind::AlgorithmItem: {

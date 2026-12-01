@@ -149,8 +149,7 @@ void paintFilterResponse(Canvas &c, Rect r, const FilterParams &f, const FilterR
 
 void paintFilterHandle(Canvas &c, Point center, bool focused, Color color, Rect r, const FilterParams &f,
                        const std::function<double(int)> &value) {
-    c.fillCircle(center, focused ? 7.0f : 5.5f, focused ? color : kPanel);
-    c.strokeCircle(center, focused ? 7.0f : 5.5f, color, 2.0f);
+    paintCurvePoint(c, center, color, focused, false); // as every display's point
     if (focused) {
         char a[32], b[32], text[80];
         formatParam(f.cutoff, value(f.cutoff), a, sizeof(a));

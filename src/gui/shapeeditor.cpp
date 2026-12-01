@@ -1561,7 +1561,7 @@ void ShapeEditor::paintShaperCurve(Canvas &c, Rect r, int unit) {
     c.line(at(0.0, -kRange), at(0.0, kRange), kBorder, 1.0f);
     c.line(at(-kRange, 1.0), at(kRange, 1.0), kBorder.alpha(0.7f), 1.0f, true); // full scale
     c.line(at(-kRange, -1.0), at(kRange, -1.0), kBorder.alpha(0.7f), 1.0f, true);
-    c.line(at(-kRange, -kRange), at(kRange, kRange), kFaint.alpha(0.6f), 1.0f);
+    c.line(at(-kRange, -kRange), at(kRange, kRange), kFaint.alpha(0.6f), 1.0f, true); // dashed, as the big editor's
 
     const double drive = std::pow(10.0, host_.liveValue(clip.drive) / 20.0); // as modulation takes them now
     const double output =
@@ -2026,11 +2026,7 @@ bool ShapeEditor::paintWidget(Canvas &c, const Widget &w, bool hovered) {
                    hovered ? kText : kDim, Align::Center, true);
             break;
         }
-        const Color color = paintActionFace(c, w.rect, hovered);
-        const Point m = w.rect.center();
-        c.line({m.x - 3.5f, m.y}, {m.x + 3.5f, m.y}, color, 1.5f);
-        if (w.b > 0)
-            c.line({m.x, m.y - 3.5f}, {m.x, m.y + 3.5f}, color, 1.5f);
+        paintPlusMinus(c, w.rect.center(), w.b > 0, paintStepFace(c, w.rect, hovered)); // a step's button
         break;
     }
     case Kind::ShapeArea: // the box dragged across it, picking points; the rest is drawn with its editor or card
@@ -2057,24 +2053,13 @@ bool ShapeEditor::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     case Kind::OpEnvEdit: // an operator's drawn envelope's (its full-size editor, open, covers it)
         editButton(c, w.rect, kAccent, hovered, false);
         break;
-    case Kind::ShapePoint: { // compact: smaller, in a shaper's card; picked: filled, and ringed
-        const bool focused = hovered || active;
-        const bool picked = shapePointPicked(w.a, w.b);
-        const Color color = shapeColor(w.a);
-        const float radius = w.compact ? (focused ? 5.0f : 3.8f) : (focused ? 6.5f : 5.0f);
-        c.fillCircle(w.rect.center(), radius, focused || picked ? color : kPanel);
-        c.strokeCircle(w.rect.center(), radius, color, w.compact ? 1.5f : 2.0f);
-        if (picked)
-            c.strokeCircle(w.rect.center(), radius + (w.compact ? 2.5f : 3.0f), color.alpha(0.6f), 1.0f);
+    case Kind::ShapePoint: // compact: smaller, in a shaper's card; picked: filled, and ringed
+        paintCurvePoint(c, w.rect.center(), shapeColor(w.a), hovered || active, shapePointPicked(w.a, w.b),
+                        w.compact ? 3.5f : kPointRadius);
         break;
-    }
-    case Kind::ShapeCurve: {
-        const bool focused = hovered || active;
-        const Color color = shapeColor(w.a);
-        const float radius = w.compact ? (focused ? 3.8f : 2.4f) : (focused ? 4.5f : 3.0f);
-        c.fillCircle(w.rect.center(), radius, focused ? kText : color.alpha(0.6f));
+    case Kind::ShapeCurve:
+        paintCurveBend(c, w.rect.center(), shapeColor(w.a), hovered || active, w.compact ? 2.4f : kBendRadius);
         break;
-    }
     case Kind::PartialArea:
     case Kind::ShapeLoop:
     case Kind::ShapeBack:

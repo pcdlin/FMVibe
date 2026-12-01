@@ -65,6 +65,26 @@ int InspectorPanel::scopeShown() const {
     return node < kOps && !covered() && opTabShown(node) == InspectorTab::Warp ? node : -1;
 }
 
+int InspectorPanel::opPageShown() const {
+    const int node = controller().layout().selectedNode;
+    return node >= 0 && node < kOps && !covered() ? node : -1;
+}
+
+Rect InspectorPanel::opWell(int op) const {
+    const InspectorTab shown = opTabShown(op);
+    return shown == InspectorTab::Inputs                              ? kOpWellTall
+           : shown == InspectorTab::Envelope && opEnvRates(op) ? kOpRateWell
+                                                                     : kOpWell;
+}
+
+bool InspectorPanel::onPageWell(Rect r) const {
+    if (covered())
+        return false;
+    const int node = controller().layout().selectedNode;
+    const Rect well = node < kOps ? opWell(node) : kBoxIoWell;
+    return well.contains(r.center());
+}
+
 void InspectorPanel::forgetScoped() {
     assignments_.forget();
 }
@@ -125,7 +145,7 @@ void InspectorPanel::widgets(std::vector<Widget> &list) const {
     auto knobRow =[&](const int (&params)[5], const char *const (&labels)[5]) {
         for (int i = 0; i < 5; ++i)
             if (params[i] >= 0)
-                knob(params[i], {kInspector.x + 34.0f + i * 58.0f, kInspector.y + 110.0f}, 34.0f, labels[i]);
+                knob(params[i], {kInspector.x + 34.0f + i * 58.0f, kBoxKnobsY}, 34.0f, labels[i]);
     };
     // An operator's block: the left column's two places (-2, -1), then the right column's four (see opKnobCenter()).
     auto opKnobRow = [&](const int (&params)[6], const char *const (&labels)[6]) {
@@ -205,7 +225,7 @@ void InspectorPanel::widgets(std::vector<Widget> &list) const {
         const Str labels[] = {Str::LabelDrive, Str::LabelOutput, Str::LabelMix};
         const float step = (kInspector.w - 32.0f) / 4.0f; // as far apart as four were, the three in the middle
         for (int i = 0; i < 3; ++i)
-            knob(params[i], {kInspector.x + 0.5f * kInspector.w + step * static_cast<float>(i - 1), kInspector.y + 110.0f},
+            knob(params[i], {kInspector.x + 0.5f * kInspector.w + step * static_cast<float>(i - 1), kBoxKnobsY},
                  34.0f, tr(labels[i]));
         if (clipMode(value(paramIndex(shaper, ShaperParam::Mode))) == ClipMode::Custom &&
             shapes_.shapeEditing() != shaperCurve(shaper))
@@ -488,7 +508,8 @@ void InspectorPanel::paintBack(Canvas &c) {
                 c.popLayer();
         }
     };
-    // A filter's response and a shaper's curve are drawn in the lens's own shade of the displays (inspectorDisplay()).
+    // A page's displays (an operator's tabs', a filter's response, a shaper's curve, their I/O lists) are drawn in the
+    // lens's own shade of the displays (inspectorDisplay()).
     struct LensDisplay {
         Color saved = look.display;
         LensDisplay() { look.display = inspectorDisplay(); }
@@ -538,13 +559,13 @@ void InspectorPanel::paintBack(Canvas &c) {
             summary += dot + trf(Str::SummaryTo, {feeds});
         paintPageTitle(c, node, summaryRect, head, summary);
         const PageDim page(c, !routing_.nodeOn(node));
+        const LensDisplay display;
+        const AccentAs accent(opColor(op)); // its widgets too (see View::paint())
         // The line between the operator's sound and its tabs, then the well: the tabs along its top edge, on a line
         // the shown one's accent sits on, and the display under them.
         c.line({kInspector.x + 16.0f, kOpRuleY}, {kInspector.right() - 16.0f, kOpRuleY}, kBorder, 1.0f);
         const InspectorTab shown = opTabShown(op);
-        const Rect well = shown == InspectorTab::Inputs                              ? kOpWellTall
-                          : shown == InspectorTab::Envelope && opEnvRates(op) ? kOpRateWell
-                                                                                    : kOpWell;
+        const Rect well = opWell(op);
         c.fillRect(well, kDisplayColor, kRadiusCard);
         c.line({well.x, kOpTabsY + kOpTabH - 0.5f}, {well.right(), kOpTabsY + kOpTabH - 0.5f}, kBorder, 1.0f);
         switch (shown) {
@@ -1264,10 +1285,7 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         const Str names[] = {isNoise(op) ? Str::TabSpectrum : Str::TabUnison, Str::TabEnvelope, Str::TabScope,
                              Str::TabIo, Str::TabWarp, Str::TabKeys};
         static_assert(std::size(names) == static_cast<size_t>(InspectorTab::Count));
-        c.text(w.rect, tr(names[w.a]), kTextLabel, selected || hovered ? kText : kDim, Align::Center, true);
-        if (selected)
-            c.line({w.rect.x + 4.0f, w.rect.bottom() - 1.0f}, {w.rect.right() - 4.0f, w.rect.bottom() - 1.0f},
-                   kAccent, 2.0f);
+        paintTab(c, w.rect, tr(names[w.a]), selected, hovered, kAccent);
         if (opTabModulated(op, tab))
             c.strokeCircle(opTabRing(w.a, isNoise(op)), kTabRingRadius, kAccent, kTabRingWidth);
         break;
@@ -1298,7 +1316,7 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         const bool enabled = routing_.nodeOn(w.a);
         const Color color = nodeColor(w.a);
         // On the lens, the panel's color, as the nodes in the graph are; a switched-off one's not filled.
-        c.fillRect(w.rect, selected ? color.alpha(enabled ? 1.0f : 0.35f) : (hovered ? kTrack : kPanel.alpha(enabled ? 1.0f : 0.0f)),
+        c.fillRect(w.rect, selected ? color.alpha(enabled ? 1.0f : kDimOpacity) : (hovered ? kTrack : kPanel.alpha(enabled ? 1.0f : 0.0f)),
                    kRadiusControl);
         // An enabled node's name takes a little of its color.
         // On its solid fill, in the ink a flat theme's lit switches take.
@@ -1314,7 +1332,7 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         host_.paintButtonFace(c, w, selected, hovered, kAccent, 0.18f, kRadiusControl); // a part of the waves' row
         const std::vector<Point> points =
             waveIcon(static_cast<OpWave>(w.b), {w.rect.x + 6.0f, w.rect.y + 6.0f, w.rect.w - 12.0f, w.rect.h - 12.0f});
-        c.polyline(points.data(), points.size(), selected ? litInk(kAccent) : kDim, 1.5f);
+        c.polyline(points.data(), points.size(), selected ? litInk(kAccent) : hovered ? kText : kDim, 1.5f);
         break;
     }
     case Kind::WaveMore: {
@@ -1353,24 +1371,18 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     case Kind::InputsScroll: {
         const bool lit = hovered || active;
         const int node = controller().layout().selectedNode;
-        paintScrollbar(c, ioScrollTrack(ioTop(node)), ioThumb(node), kTrack.alpha(0.5f), lit ? kDim : kFaint, lit);
+        paintScrollbar(c, ioScrollTrack(ioTop(node)), ioThumb(node), lit);
         break;
     }
     case Kind::RateArea: // lit under the mouse by paintRateEnvelope()
         break;
-    case Kind::RatePoint: { // as an envelope's points are; the lit segment's filled
-        const Point center = w.rect.center();
-        const bool focused = hovered || active, picked = rateLit_ == w.b;
-        const float radius = focused ? 5.5f : 4.0f;
-        c.fillCircle(center, radius, focused || picked ? kAccent : kPanel);
-        c.strokeCircle(center, radius, kAccent, 1.8f);
+    case Kind::RatePoint: // as an envelope's points are; the lit segment's picked
+        paintCurvePoint(c, w.rect.center(), kAccent, hovered || active, rateLit_ == w.b);
         break; // its readout goes over the other handles (paintRateReadout())
-    }
     case Kind::KeyPoint: { // as an envelope's points are; the breakpoint's a ring with a dot in it
         const Point center = w.rect.center();
         const bool focused = hovered || active;
-        c.fillCircle(center, focused ? 5.5f : 4.0f, focused ? kAccent : kPanel);
-        c.strokeCircle(center, focused ? 5.5f : 4.0f, kAccent, 1.8f);
+        paintCurvePoint(c, center, kAccent, focused, false);
         if (w.b == 0 && !focused)
             c.fillCircle(center, 1.6f, kAccent);
         break; // its readout goes over the other handles (paintKeyReadout())
@@ -1416,9 +1428,7 @@ void InspectorPanel::paintOverWidgets(Canvas &c) {
     const char *name = w->kind == Kind::WaveButton ? waveName(static_cast<OpWave>(w->b))
                        : isMoreWave(picked)          ? waveName(picked)
                                                      : tr(Str::TipMoreWaves);
-    const Rect tip{w->rect.center().x - 40.0f, w->rect.bottom() + 3.0f, 80.0f, 16.0f};
-    paintMenuPanel(c, tip, kRadiusControl); // as a tooltip, which stands apart from a raised row too
-    c.text(tip, name, kTextLabel, kText);
+    paintTooltip(c, w->rect.center().x, w->rect.bottom() + 6.0f, name); // as every tooltip
 }
 
 std::string InspectorPanel::tooltip(const Widget &w) const {

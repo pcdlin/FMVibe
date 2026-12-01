@@ -1267,8 +1267,9 @@ what it started goes on.
     **Mute** (for the notes picked: on, or off if they all are) and the bin, which clears the pattern, its notes and curves, asking first.
     The roll's settings (the tool, the snap, the lane, the rows scrolled to and Fold) belong to the editor: a preset
     or Init leaves them as they are.
-  - **The roll**: the piano keys at its left (white keys across, the black ones shorter over them, every C named; with
-    Fold, each row's name), a click playing the key, and the keys the sequencer's notes are written on lit as it plays them (as written, before Octave, Transpose or a key move them), each rising and fading a moment rather than switching; the bars
+  - **The roll**: the piano keys at its left (white keys across, the black ones shorter over them, every C named, in
+    the theme's keys' colors as the keyboard strip's, the seams between them and the strip's edge halfway to the
+    names' color; with Fold, each row's name), a click playing the key, and the keys the sequencer's notes are written on lit as it plays them (as written, before Octave, Transpose or a key move them), each rising and fading a moment rather than switching; the bars
     and beats over it, with the loop as a bar in the accent (dragged by its ends to size it and by its middle to move
     it, the cursor left and right or moving; across the bars outside it for a new loop; a double-click loops the whole
     pattern again), the steps outside the loop shaded; and the playhead, while the sequencer plays the pattern shown (running backward through the steps it plays
@@ -1334,12 +1335,12 @@ what it started goes on.
     bend goes with it: copied, cut, pasted, duplicated and carried as a copy with Ctrl, as the pattern is copied or
     pasted, stretched by ×2 and ÷2, and removed with it; moved or transposed, it bends from where it lands.
   - **The lane** under the roll, a slight line parting the two: a stem for each note at its start, as high as its velocity or its chance, as the
-    **Velocity | Chance | Bend | Mod Wheel** tabs under it pick, a note picked ringed there too. After the tabs,
+    **Velocity | Chance | Bend | Mod Wheel** tabs under it pick (the one picked marked by a line along its foot, as every tab is), a note picked ringed there too. After the tabs,
     a **Macro** tab, with a dot in its macro's color (faint while the macro has no curve in this pattern, here and in the
     list) and that macro's number, in two parts lit apart under the mouse: its label, a click on which shows the macro
     it names (the macro last shown), and at its right end its arrow (pointing down, and up while the list is open), a thin line parting the two while either is lit,
     a click on which opens the list of the eight over it ("Choose macro" its tooltip): each with its color, its name and its curve in this pattern drawn small (a faint line
-    without one). A row picked shows that macro's curve in the lane, the tab lit as a tab picked is; a click around the list or Escape closes it, and the wheel over the tab steps along the macros. With **Draw**, dragged
+    without one). A row picked shows that macro's curve in the lane, its label marked as a tab picked is; a click around the list or Escape closes it, and the wheel over the tab steps along the macros. With **Draw**, dragged
     across, the notes there take the height of the mouse (the cursor a pen, and up and down over a dot and while one is
     dragged); with more than one note picked, a drag from one of their dots moves them all up or down together, each
     from where it was. With **Select**, the dots are picked as their notes are in the roll, picking the notes: a drag
@@ -1412,7 +1413,9 @@ what it started goes on.
     type) and squarer boxes the shapers (with their curve), each filled with the panel's color and outlined in its own
     color (each operator's, the filters' purple, the shapers' red): fully while the node is heard, as its routes are
     set (a filter or shaper while something goes into it), and at 45 % while it isn't. Its letter or name, and an
-    operator's wave, take its color too, its ratio or type the dim text's. The graph sits on a radar: **OUT** is a
+    operator's wave, take its color too, its ratio or type the dim text's. While no node feeds another, or while the
+    mouse is over a node, a hint at the panel's top right says how to wire them ("drag an edge to connect"). The
+    graph sits on a radar: **OUT** is a
     disc at its right end, shading smoothly from the accent in its middle to a deeper accent at its
     edge, in a faint halo, and a bloom of the accent glowing out from it behind the graph, strongest on the core and
     feathering out further from it as light from a point does (1 / (1 + (u / 0.28)^2) of it, u the way out), steeply
@@ -1525,7 +1528,8 @@ what it started goes on.
   - **Matrix** (grid): each row is a source (an operator, filter or shaper), and its cells say how much of it goes
     to each column: the operators, F1 and F2, S1 and S2, and OUT. It always lists all ten nodes and fills the
     panel's height, as far from its top as from its bottom, its cells one and a half times as wide as they are tall
-    and its legend beside them; every cell is a route; the row and
+    and its legend beside them (with how to work it under the legend while no node feeds another, or while the mouse is over a cell or a name); every cell is a route, in the color of its row (what it comes from, as its wire in
+    the graph), OUT's column grey, which the legend names; the row and
     column of a node that is off are greyed out, its routes kept as they are. The diagonal is each node's feedback,
     outlined in its color; toggled on, it starts at 25 %. A route into an operator that isn't Phase shows its mode's
     glyph in its cell's top left corner, and the cell's right-click menu lists the modes. Drag cells
@@ -1692,8 +1696,8 @@ what it started goes on.
     and STEREO & PHASE (Widener, Phase Disp, Utility) down the right one. The
     one picked goes at the end of the chain, which scrolls to show it, and so does a copy. An arrow goes before each
     card, the first too, and turns into a plus under the mouse: a click opens the list over the cards there, and the
-    one picked goes in there. While there are effects, a hint at the panel's top right tells how to work the cards
-    ("drag a title to reorder"). The dashed card takes a
+    one picked goes in there. While there are effects and the mouse is over a card's title, a hint at the panel's top right tells
+    how to work the cards ("drag a title to reorder"). The dashed card takes a
     card place at the chain's end while there is room for another effect. Six cards fit across, the Param EQ's
     taking one and a half places for a wider spectrum (the 3-band dynamics' too, and the amp's 1.85); with more,
     a scrollbar under them (drag its thumb or click its track; drawn thinner while the mouse is away from it) or the
@@ -1731,12 +1735,12 @@ what it started goes on.
     Under the display, a chip for each band: its power symbol and its number (in the band's color while it plays),
     which together switch the band on and off, and its shape's icon, which opens the list of shapes over the
     display. Either part of a chip, or a band's handle, picks the band the row of knobs under the chips (Freq, Gain
-    and Q, as large as a one-row card's) sets; its chip and handle are ringed in its color. Amount, the row's fourth knob, is the whole EQ's. The band picked isn't saved: a card shows its first band to begin with.
+    and Q, as large as a one-row card's) sets; its chip is ringed in its color, and its handle filled and ringed, as a point picked on any display is. Amount, the row's fourth knob, is the whole EQ's. The band picked isn't saved: a card shows its first band to begin with.
 
     A **split** shows in the row as a container card holding its bands, its grey outline a little outside the cards
     in it, so they line up with the row's, and as much more room before and after it as the outline stands out, so
-    the arrows on either side are as far from its outline as from any card. At its left, on grey, a card place wide: its title (the split's icon and
-    name, SPLIT 1, then the **2 | 3** switch, which splits it in two bands or three: its tooltip says which, and the
+    the arrows on either side are as far from its outline as from any card. Its band's cards stand on the panel's ground (in Spectrum and Porcelain, whose container goes without its outline but under the mouse, on a lane sunk a step toward the window's), in no band's color, a thin rail in the band's color along its foot under them (faint while the other band is soloed), so a card's band shows wherever the row is scrolled. At its left, on grey, a card place wide: its title (the split's icon and
+    name, Split 1, then the **2 | 3** switch, which splits it in two bands or three: its tooltip says which, and the
     wheel switches it too), which drags the split with its bands and its join along the line (between the main line's
     cards only), the chevron left of its × folding the container to a strip as an effect card folds, and its ×
     taking the split out. With nothing on its bands it just goes; with effects there it asks first ("Remove the
@@ -1784,8 +1788,8 @@ what it started goes on.
     left in the room the card leaves: beside a card one place wide the graph reaches further right, and a wide card
     (the Param EQ's, the 3-band dynamics') takes some of its room. The graph scrolls as far as it needs beside the
     widest card, so picking a node never moves it: scrolled to its end beside a narrow card, a little room shows
-    after OUT. Its hint at the top right reads "click node: edit · drag
-    node: move · click wire: insert". Behind it, as behind the routing graph, the accent glows from OUT (one and a
+    after OUT. While the mouse is over a node or a wire, its hint at the top right reads "click a
+    node to edit · drag it to move · click a wire to insert". Behind it, as behind the routing graph, the accent glows from OUT (one and a
     half times as strong, from the smaller box, with the same loudness, reach and Glow setting, its distances worked
     out again as OUT moves) inside its box's rounded corners, and three orbit rings go round OUT, closer together
     (108, 204 and 300 px out) and fainter on the box's darker ground; they move with OUT as the graph scrolls. The
@@ -2105,8 +2109,9 @@ what it started goes on.
   own shortcuts keep working everywhere else.
 - **Inspector** (left): a lens, a card floating over the routing panel's left end a little in from its edges, on a
   soft shadow, the graph's backdrop faintly through it, outlined in the color of the node it shows at 35 % (in Spectrum
-  and Porcelain, as their cards, on its shadow alone, without an outline; a filter's response and a shaper's curve on
-  it a shade darker than the displays elsewhere in Porcelain, whose displays are nearly the lens's own face); while
+  and Porcelain, as their cards, on its shadow alone, without an outline; the displays on its pages, an operator's
+  tabs', a filter's response, a shaper's curve and their I/O lists, a shade darker than the displays elsewhere in
+  Porcelain and Light, whose displays are nearly the lens's own face); while
   the graph shows that node, a notch on the card's right side meets the leader from it. Tabs A–F, F1 and F2, and S1
   and S2, in three groups with a hairline between two, on a band a shade darker across the card's top with a
   hairline under it parting them from the page, pick what it shows; tabs of switched-off nodes are
@@ -2260,10 +2265,11 @@ what it started goes on.
     second. The same goes for the mod envelopes' displays. In the graph, an operator with unison is drawn as a stack of rings.
   - Shapers: the summary (its curve, what feeds it, the filters it feeds, whether it goes out and the operators it
     modulates, as a filter's has), its curve's list with the link switch beside it, and for a Custom curve the
-    curve's edit button (a pencil) and the symmetric switch between them (as on the shaper effect's card), the Drive,
-    Output and Mix knobs, centered under them
-    (what goes straight out is its line to OUT's label),
-    and its transfer curve; a Custom curve shows its points and bends there to drag, like a shaper effect's card, and its
+    curve's edit button (a pencil) and the symmetric switch between them (as on the shaper effect's card), its
+    transfer curve under them, then the Drive, Output and Mix knobs, centered under it, as an effect's card has its
+    display over its knobs
+    (what goes straight out is its line to OUT's label);
+    a Custom curve shows its points and bends there to drag, like a shaper effect's card, and its
     edit button opens the big curve editor over the routing panel, the shaper's page staying beside it, the button lit
     while it is open. Underneath, in a well of its own, its I/O list, as an operator's I/O tab has it (see below):
     under INPUTS the routes into it, each its node's name and title and its depth, its own route into itself last
@@ -2280,12 +2286,12 @@ what it started goes on.
     as on the filter effect's card (its button the model's short name, without arrows or icon; its list each model's
     small picture before its name), the wheel stepping it held at the ends, or a morph's notch switch (the notch's
     icon) in its place, and the slope's list at the row's right end, each where it is whatever the type (so the type's
-    arrows stay put as it steps); then cutoff, resonance (a formant's Shift and Q; a formant's Vowel or a morph's Morph
+    arrows stay put as it steps); then a live response curve, and under it, as an effect's card has its knobs under its display, cutoff, resonance (a formant's Shift and Q; a formant's Vowel or a morph's Morph
     after them, the six knobs a little closer together), key tracking, drive and mix (its output level is its line to
     OUT's
-    label), and a live response curve, drawn as its Mix blends what goes in back in (a notch at 50 % dips about 6 dB,
+    label). The curve is drawn as its Mix blends what goes in back in (a notch at 50 % dips about 6 dB,
     a low-pass leveling off 6 dB down past its cutoff), whose
-    handle drags cutoff (sideways) and resonance (up/down), centered under the knobs, as tall as a shaper's curve and
+    handle drags cutoff (sideways) and resonance (up/down), centered under the list's row, as tall as a shaper's curve and
     as wide. The slope's list offers 6, 12, 18 or 24 dB, as the filter effect's and a split's do (a band-pass's or notch's shows 6 and 18 faintly and can't pick them, and shows
     what plays; for a comb it is faint and doesn't open). With its cutoff or resonance modulated, faint curves
     show how far the modulation takes it either way, and while notes play the curve follows where the newest
@@ -2475,7 +2481,7 @@ what it started goes on.
   glyphs, the number then taking a smaller size if it must; a number too long even so (Mult's ×0.001) leaves only the
   one under the mouse showing, moving off it. The cursor is a hand over − and +, up and down over the number (and
   while it is dragged), and the arrow elsewhere on it. Its field is under the knob's place, as wide as the widgets
-  beside it leave room for (36 to 56 px, the end of a row half the way to the next knob), and in the header under
+  beside it leave room for (36 to 66 px, the end of a row half the way to the next knob; a unit after the number, as st or bars, drawn smaller and dimmer), and in the header under
   its label. A modulation's reach shows along its steps in its source's color (the ticks within it taking that color,
   the one set keeping its own), and a white dot where the newest voice is.
 - **Everywhere**: drag up/down to change values (hold Shift for fine steps, a knob then moving a fiftieth as fast; sliders such as the depth bars, the
@@ -2578,7 +2584,8 @@ what it started goes on.
   its own macro's handle nor one that would loop, which says why as it is let go of; its dot then shows where the
   newest voice's modulation takes it, or with no note playing where the other macros and the mod wheel take it. Until a
   macro modulates something or scales a modulation as its aux, its handle, its knob's arc and its name are faint
-  (less so than a switched-off control, so they can still be found and read in every theme), and hovering the handle shows a "Drag to assign" tooltip (so do the note source's, the wheels' and
+  (less so than a switched-off control, so they can still be found and read in every theme; in Porcelain, whose
+  knobs are pale tints on white already, less still), and hovering the handle shows a "Drag to assign" tooltip (so do the note source's, the wheels' and
   velocity's). The right-click menu of its knob,
   handle or name makes it **Unipolar** or **Bipolar** (and the handle's or name's clears its targets); a bipolar
   macro's arc starts from the knob's middle, where it moves nothing, and a double-click on its
@@ -2752,7 +2759,7 @@ what it started goes on.
       the presets keep it, nothing written to their files, and it lists among the categories presets have that the
       list doesn't know, in grey, until it is added again. The sidebar scrolls under the wheel, by its scrollbar at its right edge (the thumb dragged, or the track clicked to
       jump there) and dragged with the middle button.
-    - The **list** shows the folder's presets, and with **Subfolders** on (the switch in the search row, on to begin
+    - The **list** shows the folder's presets, and with **Subfolders** on (the switch in the search row, lit while on as every switch is, on to begin
       with, greyed out for All, Favorites, Recent and Factory) its subfolders' too, each then with its folder's name before it; the folder's path over it leads back up,
       a click on a part showing that folder, and the category filters show beside it as chips, a click taking one off.
       With more presets than fit, a scrollbar at its right shows where the list is, its thumb never shorter than the
@@ -2929,12 +2936,14 @@ what it started goes on.
   a split's container and its card in the effects graph likewise, on the same shadow as the cards beside them, the
   band it shows faintly in its color behind its cards; a knob's arc, and faintly its track, in the color of what it
   belongs to (its card's; in the inspector a filter's and a shaper's, and the routes into them on an operator's I/O tab, in
-  that node's color, as its switches are, an operator's in the accent), modulated or not: a modulation ring whose
+  that node's color, as its switches are, and an operator's in its operator's color, as all its page is: its
+  displays, its waves, its Ratio readout and its switches), modulated or not: a modulation ring whose
   source's color is like the arc's is drawn lighter (in Spectrum) or darker (in Porcelain), keeping its hue, so it
   stands apart from the arc, while the others keep their sources' colors; and its pointer a dot; an LFO's shape filled on
   its card; a lit switch filled solid with its color, rows of them set in a well (the LFO's clock and polarity icons
-  a little smaller there; in Spectrum's header, whose dark bottom the well would melt into, on a raised face
-  instead), and so the split's 2 | 3, the scope's cycle counts, the Param EQ's band chips (the picked
+  a little smaller there; in Spectrum's header, whose dark bottom the well would melt into, and on the inspector's
+  displays, which are the wells' own color there, on a raised face instead, as the output scope in that header is),
+  and so the split's 2 | 3, the scope's cycle counts, the Param EQ's band chips (the picked
   one tinted with its band's color), the octave buttons and the dialogs' buttons; list buttons, the lists and menus
   they open, tooltips, the name tags and the messages (on a soft shadow, white in
   Porcelain and a step lighter than the rows in Spectrum, their rows shaded under the mouse), the title bar's
@@ -2958,7 +2967,8 @@ what it started goes on.
   and effect responses) glow, drawing them a little thinner: the higher, the stronger and wider the halo. It sets the
   halos that sounding operators and the effects graph's nodes and wires feather out with too: as they are drawn at 75
   %, stronger and wider above it, fainter below. In a light theme (Light, Porcelain) a grey wire of the effects graph
-  glows in the color of the effect it comes out of (or the accent), since a grey glow would read as a shadow there. At
+  glows in the color of the effect it comes out of (or the accent), and IN, OUT, the splits and the joins glow in
+  the accent, since a grey glow would read as a shadow there. At
   Off the effects graph shows no level (and the editor doesn't repaint for it), and an operator's halo is a plain
   ring.
   The editor shows it while it is dragged and keeps it when it is let go, as it does Hue and Lines; a double-click on

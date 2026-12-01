@@ -1039,7 +1039,7 @@ constexpr Point kShaperList = ins(1009.0f, 205.0f);
 constexpr Point kShaperSym = ins(1096.0f, 205.0f);
 constexpr Point kShaperLink = ins(1146.0f, 205.0f);
 Point shaperKnob(int knob) {
-    return ins(884.0f + 150.0f + 268.0f / 4.0f * (knob - 1.0f), 242.0f); // Drive, Output, Mix
+    return ins(884.0f + 150.0f + 268.0f / 4.0f * (knob - 1.0f), 334.0f); // Drive, Output, Mix, under the curve
 }
 // A curve's row in a shaper's list, which offers them in its own order (detail::kClipModesOffered): Stack before
 // Custom.
@@ -1927,7 +1927,7 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     view.poll();
 
     // A modulated filter: its response shows how far the modulation reaches, and follows it while notes play.
-    drag(view, sourceHandle(0), ins(918.0f, 242.0f)); // onto its Cutoff knob
+    drag(view, sourceHandle(0), ins(918.0f, 334.0f)); // onto its Cutoff knob
     bool cutoffModulated = false;
     for (int slot = 0; slot < kSlots; ++slot)
         cutoffModulated = cutoffModulated || slotTarget(model.value(slotTargetIndex(0, slot))) == paramIndex(0, FilterParam::Cutoff);
@@ -4210,33 +4210,190 @@ void renderNewEffects(const std::filesystem::path &dir, Renderer &renderer) {
     }
 }
 
-// In Porcelain, whose displays are nearly the inspector's lens's own face, a filter's response and a shaper's curve on
-// the lens are drawn a shade apart from it, as in the other themes (read off the rendered pixels).
+// How far apart two pixels are: their channels' differences, summed.
+int pixelsApart(uint32_t a, uint32_t b) {
+    int sum = 0;
+    for (int shift = 0; shift < 24; shift += 8)
+        sum += std::abs(static_cast<int>((a >> shift) & 0xFF) - static_cast<int>((b >> shift) & 0xFF));
+    return sum;
+}
+
+// And a pixel from a color.
+int pixelApart(uint32_t a, Color color) {
+    return std::abs(static_cast<int>(a >> 16 & 0xFF) - static_cast<int>(std::lround(color.r * 255.0f))) +
+           std::abs(static_cast<int>(a >> 8 & 0xFF) - static_cast<int>(std::lround(color.g * 255.0f))) +
+           std::abs(static_cast<int>(a & 0xFF) - static_cast<int>(std::lround(color.b * 255.0f)));
+}
+
+// In Porcelain and Light, whose displays are nearly the inspector's lens's own face, an operator's tab's display (its
+// I/O tab's), a filter's response and a shaper's curve on the lens are drawn a shade apart from it, as in the other
+// themes (read off the rendered pixels).
 void checkLensDisplays(const std::filesystem::path &dir, Renderer &renderer) {
-    auto apart = [](uint32_t a, uint32_t b) {
-        int sum = 0;
-        for (int shift = 0; shift < 24; shift += 8)
-            sum += std::abs(static_cast<int>((a >> shift) & 0xFF) - static_cast<int>((b >> shift) & 0xFF));
-        return sum;
-    };
     for (const char *theme : {"Porcelain", "Spectrum", "Midnight", "Light"}) {
         FakeController model;
         model.themeName = theme;
         View view(model);
         int least = 1000;
-        for (const int node : {kOps, kOps + kFilters}) { // F1, then S1: switched on, its page shown
-            click(view, nodeTab(node));
+        for (const int node : {0, kOps, kOps + kFilters}) { // A, shown to begin with, then F1 and S1: switched on, shown
+            if (node == 0) {
+                model.ui.opTab = InspectorTab::Inputs;
+                view.poll();
+            } else {
+                click(view, nodeTab(node));
+            }
             view.mouseMove({600.0f, 900.0f}, {});
             if (!renderer.save(view, dir / (std::string("14x-lens-display-") + theme + ".png")))
                 least = 0;
+            // Just inside the display's corner, clear of its grid, curve and rows, and on the lens left of it.
+            if (node == 0) {
+                const Rect well = detail::kOpWellTall;
+                least = std::min(least, pixelsApart(renderer.pixel({well.x + 5.0f, well.bottom() - 5.0f}),
+                                                    renderer.pixel({well.x - 6.0f, well.bottom() - 30.0f})));
+                continue;
+            }
             const Rect display = node == kOps ? detail::kFilterDisplay : detail::kShaperDisplay;
-            // Just inside the display's top left corner, clear of its grid and curve, and on the lens left of it.
-            least = std::min(least, apart(renderer.pixel({display.x + 5.0f, display.y + 5.0f}),
-                                          renderer.pixel({display.x - 6.0f, display.y + 30.0f})));
+            least = std::min(least, pixelsApart(renderer.pixel({display.x + 5.0f, display.y + 5.0f}),
+                                                renderer.pixel({display.x - 6.0f, display.y + 30.0f})));
         }
         std::printf("      %s: the lens's displays %d apart from its face\n", theme, least);
         check(least >= 18, (std::string("in ") + theme +
-                            ", a filter's and a shaper's display stand apart from the inspector's lens").c_str());
+                            ", an operator's, a filter's and a shaper's display stand apart from the inspector's lens")
+                               .c_str());
+    }
+}
+
+// The views' hints show only while they help (read off the rendered pixels): the routing graph's and the matrix's
+// while no node feeds another, or while the mouse is over a node or a matrix cell; the effects' while there are some
+// and the mouse is over a card's title in the row, or a node of the graph.
+void checkHints(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    auto region = [&](Rect r) { // every pixel in `r`, to tell a hint drawn there from none
+        std::vector<uint32_t> pixels;
+        for (float y = r.y; y < r.bottom(); y += 1.0f)
+            for (float x = r.x; x < r.right(); x += 1.0f)
+                pixels.push_back(renderer.pixel({x, y}));
+        return pixels;
+    };
+    const Point away{600.0f, 900.0f};
+    auto shot = [&](const char *name, Point mouse, Rect r) {
+        view.mouseMove(mouse, {});
+        renderer.save(view, dir / name);
+        return region(r);
+    };
+    // The routing graph: a new patch has A going out alone, nothing wired between nodes.
+    const Rect routingHint{detail::kRouting.right() - 220.0f, detail::kRouting.y + 10.0f, 204.0f, 22.0f};
+    const std::vector<uint32_t> bare = shot("45a-hint-routing-new.png", away, routingHint);
+    model.set(matrixIndex(1, 0), 0.5); // B into A
+    view.poll();
+    const std::vector<uint32_t> wired = shot("45b-hint-routing-wired.png", away, routingHint);
+    const std::vector<uint32_t> overNode =
+        shot("45c-hint-routing-node.png", nodeCenter(model.layout(), 0), routingHint);
+    check(bare != wired && overNode == bare,
+          "the routing graph's hint shows while no node feeds another, or while the mouse is over a node");
+    // The matrix: its hints under the legend, likewise.
+    click(view, kMatrixTab);
+    const Rect matrixHints{detail::kRouting.right() - 300.0f, detail::kRouting.y + 160.0f, 290.0f, 200.0f};
+    const std::vector<uint32_t> matrixWired = shot("45d-hint-matrix-wired.png", away, matrixHints);
+    const std::vector<uint32_t> overCell =
+        shot("45e-hint-matrix-cell.png", rectCenter(detail::gridCell(2, 3)), matrixHints);
+    model.set(matrixIndex(1, 0), 0.0);
+    view.poll();
+    const std::vector<uint32_t> matrixBare = shot("45f-hint-matrix-new.png", away, matrixHints);
+    check(matrixWired != matrixBare && overCell == matrixBare,
+          "the matrix's hints show while no node feeds another, or while the mouse is over a cell");
+    // The effects: with a delay in the row, its hint only while the mouse is over its title.
+    click(view, kFxTab);
+    addFx(view, FxType::Delay);
+    const Rect fxHint{detail::kFxPanel.x + 200.0f, detail::kFxPanel.y + 10.0f,
+                      detail::fxClearButton().x - 12.0f - detail::kFxPanel.x - 200.0f, 22.0f};
+    const Rect card = detail::fxCard(0.0f);
+    const std::vector<uint32_t> rowRest = shot("45g-hint-fx-rest.png", away, fxHint);
+    const std::vector<uint32_t> rowTitle = shot("45h-hint-fx-title.png", {card.x + 70.0f, card.y + 17.0f}, fxHint);
+    click(view, detail::fxModeButton(1).center());
+    const std::vector<uint32_t> graphRest = shot("45i-hint-fx-graph-rest.png", away, fxHint);
+    const std::vector<uint32_t> graphNode =
+        shot("45j-hint-fx-graph-node.png", detail::fxGridCell(1, 0, 0.0f), fxHint);
+    check(rowRest != rowTitle && graphRest != graphNode,
+          "the effects' hint shows while the mouse is over a card's title, or a node of the graph");
+}
+
+// Where a theme's colors would melt into what is under them, they are kept apart (read off the rendered pixels): in
+// every theme, a switch set on the inspector's display (the WARP tab's scope cycles) and the header's output scope
+// stand apart from what they sit on, and the SEQ roll's keys take the theme's keys' colors, the strip's edge apart
+// from the panel around it; in Spectrum and Porcelain an operator's page is lit in its operator's color (B's wave
+// button), as its node is; and in a light theme the effects graph's IN glows in a color rather than greying the ground.
+void checkThemeContrast(const std::filesystem::path &dir, Renderer &renderer) {
+    auto spread = [](uint32_t c) {
+        const int r = static_cast<int>(c >> 16 & 0xFF), g = static_cast<int>(c >> 8 & 0xFF), b = static_cast<int>(c & 0xFF);
+        return std::max({r, g, b}) - std::min({r, g, b});
+    };
+    for (const char *theme : {"Spectrum", "Porcelain", "Midnight", "Light"}) {
+        const detail::Palette &palette = detail::kThemes[detail::themeIndex(theme)];
+        const std::string name = theme;
+        FakeController model;
+        model.themeName = theme;
+        model.glowLevel = 0.5;
+        View view(model);
+        const Point away{600.0f, 900.0f};
+        // The WARP tab's 1 (2 is lit) on the scope, and the output scope in the header.
+        model.ui.opTab = InspectorTab::Warp;
+        view.poll();
+        view.mouseMove(away, {});
+        renderer.save(view, dir / ("14y-display-switch-" + name + ".png"));
+        const Rect one = detail::scopeCycleButton(0);
+        const int onDisplay = pixelsApart(renderer.pixel({one.x + 3.0f, one.center().y}),
+                                          renderer.pixel({one.x + 3.0f, detail::kScopeRect.y + 2.0f}));
+        // Inside its corner, or by its outline where controls are outlined.
+        const uint32_t header = renderer.pixel({kOutScopeX - 4.0f, kOutScopeY + kOutScopeH * 0.5f});
+        int scope = pixelsApart(renderer.pixel({kOutScopeX + 3.0f, kOutScopeY + 3.0f}), header);
+        for (const float dx : {-1.0f, 0.0f, 1.0f})
+            scope = std::max(scope, pixelsApart(renderer.pixel({kOutScopeX + dx, kOutScopeY + kOutScopeH * 0.5f}), header));
+        // The roll's keys, on a D's row (white, unnamed), the sequencer on so they aren't dimmed.
+        model.set(paramIndex(SeqParam::Enabled), 1.0);
+        click(view, {308.0f, 116.0f});
+        view.mouseMove(away, {});
+        renderer.save(view, dir / ("14y-seq-keys-" + name + ".png"));
+        const float rh = detail::kSeqGrid.h / std::floor(detail::kSeqGrid.h / detail::kSeqRowH);
+        const float y = detail::kSeqGrid.y + detail::kSeqGrid.h - (50 - 48 + 0.5f) * rh;
+        const Rect keys = detail::kSeqKeys;
+        const int white = pixelApart(renderer.pixel({keys.right() - 6.0f, y}), palette.whiteKey);
+        const uint32_t around = renderer.pixel({keys.x - 3.0f, y});
+        const int edge = std::max(pixelsApart(renderer.pixel({keys.x, y}), around),
+                                  pixelsApart(renderer.pixel({keys.x + 1.0f, y}), around));
+        // Operator B shown (switched on by its tab), its Sine lit.
+        click(view, kRoutingTab);
+        click(view, nodeTab(1));
+        view.mouseMove(away, {});
+        renderer.save(view, dir / ("14y-op-color-" + name + ".png"));
+        const Rect sine = detail::waveButton(0);
+        const int opLit = pixelApart(renderer.pixel({sine.x + 3.0f, sine.center().y}), palette.ops[1]);
+        std::printf("      %s: a switch on a display %d apart from it, the output scope %d from the header; a roll's "
+                    "white key %d from the theme's, its edge %d from the panel; B's lit wave %d from its color\n",
+                    theme, onDisplay, scope, white, edge, opLit);
+        check(onDisplay >= 18 && scope >= 18, ("in " + name + ", a switch on the inspector's display and the output "
+                                               "scope in the header stand apart from what they sit on").c_str());
+        check(white <= 6 && edge >= 30,
+              ("in " + name + ", the SEQ roll's keys take the theme's keys' colors, their edge apart from the panel").c_str());
+        if (palette.flat)
+            check(opLit <= 24, ("in " + name + ", an operator's page is lit in its operator's color").c_str());
+        if (palette.background.r + palette.background.g + palette.background.b > 1.5f) { // a light theme
+            // The effects graph with nothing in it, its input loud: IN's glow, above it, tinted, not grey.
+            model.ui.view = RoutingView::Fx;
+            model.ui.fxGraphView = true;
+            model.live.fxPortLevels[kFxPortIn] = 0.5f;
+            for (int i = 0; i < 60; ++i)
+                view.poll();
+            view.mouseMove(away, {});
+            renderer.save(view, dir / ("14y-fx-in-glow-" + name + ".png"));
+            const Point in = detail::fxGridCell(0, 0, 0.0f);
+            const uint32_t halo = renderer.pixel({in.x, in.y - detail::kFxEndHalfH - 5.0f});
+            const uint32_t ground = renderer.pixel({in.x, in.y - detail::kFxEndHalfH - 40.0f});
+            std::printf("      %s: IN's glow %06X (spread %d) over the ground %06X (spread %d)\n", theme,
+                        halo & 0xFFFFFFu, spread(halo), ground & 0xFFFFFFu, spread(ground));
+            check(halo != ground && spread(halo) >= spread(ground) + 6,
+                  ("in " + name + ", the effects graph's IN glows in a color, not grey").c_str());
+        }
     }
 }
 
@@ -5073,7 +5230,7 @@ void testSeqNoteBend(const std::filesystem::path &dir, Renderer &renderer) {
     click(view, rectCenter(detail::seqToolButton(2)));
     view.mouseMove({600.0f, 40.0f}, {});
     renderer.save(view, dir / "36v-seq-bend-unpicked.png");
-    const Point ringAt{at(6.0, 62.0).x - 6.0f, at(6.0, 62.0).y};
+    const Point ringAt = at(6.0, 62.0); // a point picked is filled, and ringed (paintCurvePoint())
     const int unringed = lit(renderer.pixel(ringAt));
     view.mouseDown(at(3.5, 63.5), {});
     view.mouseMove(at(5.0, 61.0), {});
@@ -5311,7 +5468,7 @@ void testSeqCurvePick(const std::filesystem::path &dir, Renderer &renderer) {
     // off the rendered pixels), the 4th not.
     view.mouseMove(bendAt(14.5, 0.9), {});
     renderer.save(view, dir / "36p-seq-curve-unpicked.png");
-    auto ring = [&](int i) { return Point{bendAt(xs[i], ys[i]).x, bendAt(xs[i], ys[i]).y - 6.0f}; };
+    auto ring = [&](int i) { return Point{bendAt(xs[i], ys[i]).x, bendAt(xs[i], ys[i]).y - 7.0f}; };
     const uint32_t before = lit(renderer.pixel(ring(1)));
     view.mouseDown(bendAt(4.0, 0.9), {});
     view.mouseMove(bendAt(6.0, 0.0), {});
@@ -9720,8 +9877,8 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
         std::printf("      mod wheel lane: %.0f points drawn\n", count(SeqCurve::ModWheel));
         check(wheelShot && level && count(SeqCurve::Bend) == 1.0 && model.ui.seqLane == SeqLane::ModWheel,
               "the MOD WHEEL lane's Shift+drag with Draw draws its curve a point a step");
-        // The MACRO tab: as the tabs beside it, nothing behind it but the panel until it is picked, then the same highlight
-        // as a tab picked, out to its edge, no border of another color (read off the rendered pixels). Its label and its
+        // The MACRO tab: as the tabs beside it, nothing behind it but the panel, and marked by the line along its foot a
+        // tab picked has only while it is picked (read off the rendered pixels). Its label and its
         // arrow light apart under the mouse (read off the rendered pixels); a click on the label shows the macro it names,
         // the list left shut, and one on the arrow opens the list of macros over it; row 3 picks Macro 3's
         // curve, and with Draw a click puts a point down on it alone, an undo step. Open again, a macro with a curve shows it
@@ -9732,26 +9889,37 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
             const SeqCurve macroCurve = seqMacroCurve(2);
             auto laneOf = [](int macro) { return static_cast<SeqLane>(static_cast<int>(SeqLane::Macro1) + macro); };
             const Rect tab = detail::kSeqMacroTab, list = detail::kSeqMacroList;
-            const Point tabCorner{tab.x + 3.0f, tab.y + 3.0f}, tabEdge{tab.center().x, tab.y + 0.5f};
+            const Rect labelPart = detail::seqMacroLabel(tab), arrowPart = detail::seqMacroArrow(tab);
+            // A tab is marked by a line along its foot (paintTab()): the MACRO tab's, at its label's middle, and the
+            // MOD WHEEL tab's, picked, and CHANCE's, not, at their middles.
+            const float markY = tab.bottom() - 1.5f;
+            const Point tabMark{labelPart.center().x, markY}, tabCorner{tab.x + 3.0f, tab.y + 3.0f};
             const Point listInside{list.x + 60.0f, list.y + 3.0f};
             auto shotInk = [&](const char *name, Point p) {
                 view.mouseMove({600.0f, 600.0f}, {});
                 renderer.save(view, dir / name);
                 return renderer.pixel(p);
             };
-            const uint32_t panelInk = renderer.pixel({kSeqGrid.x + 76.0f + 3.0f, detail::kSeqLaneTabs.y + 5.0f}); // CHANCE's corner
-            const uint32_t litTabInk = renderer.pixel({kSeqGrid.x + 3.0f * 76.0f + 3.0f, detail::kSeqLaneTabs.y + 5.0f});
-            const uint32_t restInk = renderer.pixel(tabCorner), noListInk = renderer.pixel(listInside);
-            const bool plainAtRest = restInk == panelInk && renderer.pixel(tabEdge) == panelInk && litTabInk != panelInk;
+            auto region = [&](Rect r) { // every pixel in `r`, to tell its ink lit from at rest
+                std::vector<uint32_t> pixels;
+                for (float y = r.y + 1.0f; y < r.bottom() - 1.0f; y += 1.0f)
+                    for (float x = r.x + 1.0f; x < r.right() - 1.0f; x += 1.0f)
+                        pixels.push_back(renderer.pixel({x, y}));
+                return pixels;
+            };
+            const uint32_t panelInk = renderer.pixel({kSeqGrid.x + 76.0f + 34.0f, markY}); // CHANCE's foot
+            const uint32_t litTabInk = renderer.pixel({kSeqGrid.x + 3.0f * 76.0f + 34.0f, markY}); // MOD WHEEL's mark
+            const uint32_t restInk = renderer.pixel(tabMark), noListInk = renderer.pixel(listInside);
+            const bool plainAtRest = restInk == panelInk && renderer.pixel(tabCorner) == renderer.pixel({kSeqGrid.x + 76.0f + 3.0f, tab.y + 3.0f}) &&
+                                     litTabInk != panelInk;
+            const std::vector<uint32_t> labelRest = region(labelPart), arrowRest = region(arrowPart);
 
-            const Rect labelPart = detail::seqMacroLabel(tab), arrowPart = detail::seqMacroArrow(tab);
-            const Point arrowCorner{arrowPart.right() - 3.0f, arrowPart.y + 3.0f};
             view.mouseMove(rectCenter(labelPart), {});
             renderer.save(view, dir / "36h-seq-macro-label-hot.png");
-            const bool labelHot = renderer.pixel(tabCorner) != panelInk && renderer.pixel(arrowCorner) == panelInk;
+            const bool labelHot = region(labelPart) != labelRest && region(arrowPart) == arrowRest;
             view.mouseMove(rectCenter(arrowPart), {});
             renderer.save(view, dir / "36h-seq-macro-arrow-hot.png");
-            const bool arrowHot = renderer.pixel(arrowCorner) != panelInk && renderer.pixel(tabCorner) == panelInk;
+            const bool arrowHot = region(arrowPart) != arrowRest && region(labelPart) == labelRest;
             click(view, rectCenter(labelPart));
             const bool labelShows = model.ui.seqLane == laneOf(0) &&
                                     shotInk("36h-seq-macro-label.png", listInside) == noListInk;
@@ -9784,7 +9952,7 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
             const bool undoneMacro = count(macroCurve) == 0.0;
             const uint32_t tabDotBare = shotInk("36h-seq-macro-bare.png", tabDot);
             view.redo();
-            const bool tabLit = shotInk("36h-seq-macro.png", tabCorner) == litTabInk && renderer.pixel(tabEdge) == litTabInk;
+            const bool tabLit = shotInk("36h-seq-macro.png", tabMark) == litTabInk;
             const bool tabDotFull = brightness(renderer.pixel(tabDot)) > brightness(tabDotBare) + 60;
 
             click(view, rectCenter(arrowPart));
@@ -9823,7 +9991,7 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
             const bool knobMoved = knobPixels() != knobRest && model.value(paramIndex(2, MacroParam::Value)) == knobWas;
             model.live.seqMacro[2] = 0.0f;
             view.poll();
-            check(plainAtRest && tabLit, "the MACRO tab looks as the lane's other tabs do, lit only while picked, with no border");
+            check(plainAtRest && tabLit, "the MACRO tab looks as the lane's other tabs do, marked only while picked");
             check(labelHot && arrowHot && labelShows && opened,
                   "the MACRO tab's label and arrow light apart; the label shows its macro and only the arrow opens the list");
             check(downShut && upOpen, "the MACRO tab's arrow points down while its list is shut and up while it is open");
@@ -10628,7 +10796,7 @@ void testMacros(const std::filesystem::path &dir, Renderer &renderer) {
     // cutoff here, and while a note plays its display names it (an A4 bent 30 cents up).
     const Point noteHandle{976.0f, y};
     click(view, kF1Tab);
-    drag(view, noteHandle, ins(918.0f, 242.0f));
+    drag(view, noteHandle, ins(918.0f, 334.0f));
     const bool noteMapped =
         slotTarget(model.value(slotTargetIndex(kNoteSource, 0))) == paramIndex(0, FilterParam::Cutoff);
     model.live.voices = 1;
@@ -10645,7 +10813,7 @@ void testMacros(const std::filesystem::path &dir, Renderer &renderer) {
           "a macro's and the note source's handles, and the note source's curve, are faint until they modulate "
           "something");
     std::string removal;
-    for (const MenuItem &item : view.contextMenu(ins(918.0f, 242.0f)))
+    for (const MenuItem &item : view.contextMenu(ins(918.0f, 334.0f)))
         if (item.label.find(tr(Str::SourceNameNote)) != std::string::npos)
             removal = item.label;
     check(noteMapped && shot && removal == trf(Str::MenuRemoveModulation, {tr(Str::SourceNameNote)}),
@@ -10807,8 +10975,8 @@ void testMacros(const std::filesystem::path &dir, Renderer &renderer) {
         click(view, toggle);
         const bool shorter = model.ui.keysCollapsed && view.height() == open - (detail::kKeyboardH - detail::kKeyboardBarH);
         const bool savedCollapsed = model.savedKeysCollapsed == 1;
-        drag(view, {87.0f, y + 21.0f}, ins(918.0f, 242.0f));
-        drag(view, {47.0f, y + 21.0f}, ins(918.0f, 242.0f));
+        drag(view, {87.0f, y + 21.0f}, ins(918.0f, 334.0f));
+        drag(view, {47.0f, y + 21.0f}, ins(918.0f, 334.0f));
         const bool wheelMapped =
             slotTarget(model.value(slotTargetIndex(kWheelSource, 1))) == paramIndex(0, FilterParam::Cutoff) &&
             slotTarget(model.value(slotTargetIndex(kBendSource, 1))) == paramIndex(0, FilterParam::Cutoff);
@@ -17111,7 +17279,7 @@ void run(const std::filesystem::path &dir, float scale) {
     // the response, lifting it past the cutoff (read off the rendered pixels), and undone it is all filter again.
     {
         const int mix = paramIndex(0, FilterParam::Mix);
-        const Point mixKnob = ins(884.0f + 34.0f + 4.0f * 58.0f, 242.0f);
+        const Point mixKnob = ins(884.0f + 34.0f + 4.0f * 58.0f, 334.0f);
         // The display's right half, well past the cutoff, where the response lifts.
         auto pastCutoff = [&] {
             std::vector<uint32_t> pixels;
@@ -18752,6 +18920,8 @@ void run(const std::filesystem::path &dir, float scale) {
     checkAlgorithms(dir, renderer);
     checkAlgorithmMenu(dir, renderer);
     checkLensDisplays(dir, renderer);
+    checkThemeContrast(dir, renderer);
+    checkHints(dir, renderer);
     renderLfoOnLfo(dir, renderer);
     testFxParamNames(dir, renderer);
     testDelayTimeLabels(dir, renderer);
@@ -18844,6 +19014,7 @@ void run(const std::filesystem::path &dir, float scale) {
     renderPresetThemes(dir, renderer);
     testTempo(dir, renderer);
 }
+
 
 int main(int argc, char **argv) {
     if (argc < 2) {

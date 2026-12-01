@@ -1686,19 +1686,14 @@ void SeqPanel::paintSeqBends(Canvas &c, const std::vector<SeqNote> &notes) {
             continue;
         for (int i = 0; i + 1 < count; ++i)
             if (seqBendSegmentBends(n, points, i)) {
-                const bool segmentHot = hotSegment == BendHit{n.slot, i};
-                c.strokeCircle(seqBendSegmentPos(n, points, i), segmentHot ? 4.0f : 2.5f,
-                               ink.alpha(segmentHot ? 1.0f : 0.7f), 1.2f);
+                paintCurveBend(c, seqBendSegmentPos(n, points, i), ink, hotSegment == BendHit{n.slot, i}, 2.5f);
             }
-        for (int i = 0; i < count; ++i) {
+        for (int i = 0; i < count; ++i) { // as every display's points (paintCurvePoint()), small on the rows
             const SeqCurvePoint &q = points[static_cast<size_t>(i)];
             const Point dot{seqStepX(n.start + q.x), seqBendY(n, q.y)};
-            c.fillCircle(dot, 3.5f, wellColor());
-            c.strokeCircle(dot, 3.5f, ink.alpha(q.x > n.length + 1e-9 ? 0.4f : 1.0f), 1.5f);
-            if (hotPoint == BendHit{n.slot, i})
-                c.strokeCircle(dot, 6.0f, kText, 1.5f);
-            else if (std::find(pickedPoints.begin(), pickedPoints.end(), BendHit{n.slot, i}) != pickedPoints.end())
-                c.strokeCircle(dot, 6.0f, ink, 1.5f); // picked: ringed
+            paintCurvePoint(c, dot, ink.alpha(q.x > n.length + 1e-9 ? 0.4f : 1.0f), hotPoint == BendHit{n.slot, i},
+                            std::find(pickedPoints.begin(), pickedPoints.end(), BendHit{n.slot, i}) != pickedPoints.end(),
+                            3.5f);
         }
     }
     // The box being dragged, picking the points it holds.
@@ -3658,7 +3653,7 @@ void SeqPanel::paintBack(Canvas &c) {
                 c.popLayer();
         }
     } dim(c, !seqOn());
-    c.text({kSeqCardX, kSeqTitleY, 200.0f, 22.0f}, tr(Str::HeadingSequencer), kTextBody, kText, Align::Left, true);
+    c.text({kSeqCardX, kSeqTitleY, 200.0f, 22.0f}, tr(Str::HeadingSequencer), kTextBody, kDim, Align::Left, true); // a heading, as MODULATION
     auto label = [&](float y, Str name, float x = kSeqCardX, float w = 60.0f) {
         c.text({x, y, w, 22.0f}, tr(name), kTextLabel, kDim, Align::Left, true);
     };
@@ -3669,7 +3664,7 @@ void SeqPanel::paintBack(Canvas &c) {
     c.text(kSeqSnapLabel, tr(Str::LabelSeqSnap), kTextLabel, kDim, Align::Right, true);
     // The overview's title; its tiles are widgets (see paintSeqTile()).
     if (full())
-        c.text({kSeqCardX, kSeqOverviewTitleY, 200.0f, 22.0f}, tr(Str::HeadingSeqPatterns), kTextBody, kText,
+        c.text({kSeqCardX, kSeqOverviewTitleY, 200.0f, 22.0f}, tr(Str::HeadingSeqPatterns), kTextBody, kDim,
                Align::Left, true);
 
     // The roll.
@@ -3781,8 +3776,8 @@ void SeqPanel::paintBack(Canvas &c) {
         if (n.slide) // a hook off its end, into the next note
             c.curve({r.right(), r.center().y}, {r.right() + 4.0f, r.center().y}, {r.right() + 6.0f, r.y - 2.0f},
                     kText.alpha(0.8f), 1.2f);
-        if (n.chance < 1.0 && r.w > 26.0f && rh >= 9.0f)
-            c.text({r.x + 3.0f, r.y, r.w - 4.0f, r.h}, std::to_string(std::lround(n.chance * 100.0)) + "%",
+        if (n.chance < 1.0 && r.w > 30.0f && rh >= 9.0f) // room for "50 %"
+            c.text({r.x + 3.0f, r.y, r.w - 4.0f, r.h}, std::to_string(std::lround(n.chance * 100.0)) + " %",
                    kTextSmall, kText, Align::Left);
     }
     paintSeqBends(c, notes);
@@ -3811,10 +3806,14 @@ void SeqPanel::paintBack(Canvas &c) {
                    outside ? kFaint : rows[i] % 12 == root % 12 ? kText : kDim, Align::Right);
         }
     } else {
-        const Color white = lightTheme() ? Color::hex(0xFFFFFF) : Color::hex(0xD6D9E4);
-        const Color blackKey = Color::hex(0x1B1C25);
-        const Color seam = Color::hex(0x8E92A6);
+        // In the theme's keys' colors, as the keyboard strip's (View::paintKey()); the seams between them, and the
+        // strip's edge, halfway to their labels' color, so the strip keeps its shape where the theme's white keys are
+        // the panel's white.
+        const Color white = look.whiteKey;
+        const Color blackKey = look.blackKey;
+        const Color seam = mix(look.whiteKey, look.keyLabel, 0.5f);
         c.fillRect(roll().keys, white);
+        c.strokeRect(roll().keys.inset(0.5f), seam, 1.0f);
         const float bw = roll().keys.w * 0.6f;
         for (size_t i = 0; i < rows.size(); ++i) {
             const int pitch = rows[i];
@@ -3827,7 +3826,7 @@ void SeqPanel::paintBack(Canvas &c) {
                 c.fillRect({roll().keys.x - 3.0f, y + 0.6f, bw + 3.0f, rh - 1.2f}, blackKey, kRadiusMark);
             }
             if (pc == 0)
-                c.text({roll().keys.x, y, roll().keys.w - 4.0f, rh}, pitchName(pitch), kTextSmall, Color::hex(0x5D6075),
+                c.text({roll().keys.x, y, roll().keys.w - 4.0f, rh}, pitchName(pitch), kTextSmall, look.keyLabel,
                        Align::Right, true);
         }
     }
@@ -3894,17 +3893,12 @@ void SeqPanel::paintBack(Canvas &c) {
                                         : seqCurveBendAt(host_.mouse());
             for (int i = 0; i < seqCurveSegments(points); ++i) {
                 if (seqCurveBends(points, i))
-                    c.strokeCircle(seqCurveBendPos(points, curve, i), i == hoveredBend ? 4.0f : 2.5f,
-                                   curveInk.alpha(i == hoveredBend ? 1.0f : 0.7f), 1.2f);
+                    paintCurveBend(c, seqCurveBendPos(points, curve, i), curveInk, i == hoveredBend, 2.5f);
             }
-            for (int i = 0; i < static_cast<int>(points.size()); ++i) {
+            for (int i = 0; i < static_cast<int>(points.size()); ++i) { // as every display's (paintCurvePoint())
                 const SeqCurvePoint &q = points[static_cast<size_t>(i)];
-                const Point at{seqStepX(q.x), seqCurveY(curve, q.y)};
-                c.fillCircle(at, 3.5f, curveInk);
-                if (i == hoveredPoint)
-                    c.strokeCircle(at, 6.0f, kText, 1.5f);
-                else if (std::find(picked.begin(), picked.end(), i) != picked.end()) // picked: ringed in its color
-                    c.strokeCircle(at, 6.0f, curveInk, 1.5f);
+                paintCurvePoint(c, {seqStepX(q.x), seqCurveY(curve, q.y)}, curveInk, i == hoveredPoint,
+                                std::find(picked.begin(), picked.end(), i) != picked.end(), 3.5f);
             }
         }
         // The box being dragged across the lane, picking the points it reaches.
@@ -4140,7 +4134,7 @@ bool SeqPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
             const std::string text = w.param == paramIndex(SeqParam::Pattern)
                                          ? seqPatternName(w.b)
                                          : std::string(tr(plays[std::clamp(w.b, 0, 2)]));
-            c.text(w.rect, text, kTextLabel, on ? litInk(kText) : kDim, Align::Center, on);
+            c.text(w.rect, text, kTextLabel, on ? litInk(kText) : hovered ? kText : kDim, Align::Center, on);
         }
         return true;
     }
@@ -4188,13 +4182,12 @@ bool SeqPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     }
     case Kind::SeqSnap: {
         const bool lit = hovered || seqSnapMenu_;
-        c.fillRect(w.rect, look.flat ? wellColor() : (lit ? kAccent.alpha(0.18f) : kRaised), kRadiusControl);
-        if (!look.flat)
-            c.strokeRect(w.rect, kAccent.alpha(lit ? 0.9f : 0.45f), 1.0f, kRadiusControl);
+        paintListFace(c, w.rect, lit, kAccent); // as every list's button
         const int snap = std::clamp(layout.seqSnap, 0, kSeqSnapCount - 1);
         c.text({w.rect.x + 10.0f, w.rect.y, w.rect.w - 26.0f, w.rect.h},
                kSeqSnapNames[snap] ? kSeqSnapNames[snap] : tr(Str::ValueOff), kTextBody, lit ? kText : kDim, Align::Left);
-        paintChevron(c, {w.rect.right() - 13.0f, w.rect.center().y}, lit ? kText : kDim);
+        paintChevron(c, {w.rect.right() - 13.0f, w.rect.center().y}, lit ? kText : kDim,
+                     seqSnapMenu_ ? ChevronWay::Up : ChevronWay::Down);
         return true;
     }
     case Kind::SeqSnapMenu:
@@ -4210,19 +4203,20 @@ bool SeqPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         return true;
     }
     case Kind::SeqMacroTab: {
-        // Its label, as the tabs before it: lit only while the lane shows a macro, with a dot in the macro's color
-        // (faint while the macro has no curve in this pattern); under the mouse, faintly lit apart from the arrow.
+        // Its label, as the tabs before it (paintTab()): marked only while the lane shows a macro, with a dot in the
+        // macro's color (faint while the macro has no curve in this pattern); under the mouse, lit apart from the arrow.
         const int macro = seqTabMacro();
         auto get = [this](int index) { return value(index); };
         const bool curve = seqCurvePointCount(get, seqPattern(), seqMacroCurve(macro)) > 0;
         const bool shown = seqLaneMacro(layout.seqLane);
-        if (shown || hovered)
-            c.fillRect(w.rect, kAccent.alpha(shown ? 0.2f : 0.1f), kRadiusMark);
         const Color ink = shown || hovered ? kText : kDim;
         const float y = w.rect.center().y;
         c.fillCircle({w.rect.x + 10.0f, y}, 3.5f, look.sources[kMaxSources + macro].alpha(curve ? 1.0f : kSeqBareMacroDot));
         c.text({w.rect.x + 18.0f, w.rect.y, w.rect.w - 20.0f, w.rect.h}, trf(Str::SeqLaneMacro, {std::to_string(macro + 1)}),
                kTextSmall, ink, Align::Left, true);
+        if (shown)
+            c.line({w.rect.x + 4.0f, w.rect.bottom() - 1.0f}, {w.rect.right() - 4.0f, w.rect.bottom() - 1.0f}, kAccent,
+                   2.0f);
         return true;
     }
     case Kind::SeqMacroArrow: {
@@ -4230,8 +4224,6 @@ bool SeqPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         // parting the two while either is lit.
         const bool labelLit = seqLaneMacro(layout.seqLane) ||
                               (host_.hovered() && host_.hovered()->kind == Kind::SeqMacroTab);
-        if (seqMacroMenu_ || hovered)
-            c.fillRect(w.rect, kAccent.alpha(seqMacroMenu_ ? 0.2f : 0.1f), kRadiusMark);
         if (seqMacroMenu_ || hovered || labelLit)
             c.line({w.rect.x + 0.5f, w.rect.y + 3.0f}, {w.rect.x + 0.5f, w.rect.bottom() - 3.0f}, kFaint, 1.0f);
         paintChevron(c, w.rect.center(), seqMacroMenu_ || hovered ? kText : kDim,
@@ -4320,30 +4312,18 @@ bool SeqPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
             host_.paintButtonFace(c, w, true, hovered, kAccent, 0.22f, kRadiusControl);
         else
             c.fillRect(w.rect, hovered ? wellHover() : wellColor(), kRadiusControl);
-        c.text(w.rect, tr(Str::SwitchFold), kTextLabel, layout.seqFold ? litInk(kText) : kDim, Align::Center,
+        c.text(w.rect, tr(Str::SwitchFold), kTextLabel, layout.seqFold ? litInk(kText) : hovered ? kText : kDim, Align::Center,
                layout.seqFold);
         return true;
     }
-    case Kind::SeqLaneTab: {
-        const bool on = static_cast<int>(layout.seqLane) == w.b;
-        if (on)
-            c.fillRect(w.rect, kAccent.alpha(0.2f), kRadiusMark);
+    case Kind::SeqLaneTab: { // a tab, as every view's (paintTab())
         const Str names[] = {Str::SeqLaneVelocity, Str::SeqLaneChance, Str::SeqLaneBend, Str::SeqLaneWheel};
-        c.text(w.rect, tr(names[std::clamp(w.b, 0, static_cast<int>(SeqLane::Macro1) - 1)]), kTextSmall,
-               on ? kText : hovered ? kText : kDim, Align::Center, true);
+        paintTab(c, w.rect, tr(names[std::clamp(w.b, 0, static_cast<int>(SeqLane::Macro1) - 1)]),
+                 static_cast<int>(layout.seqLane) == w.b, hovered, kAccent, kTextSmall);
         return true;
     }
-    case Kind::SeqZoom: {
-        // In a well in a flat theme, whose raised face doesn't show, so they don't read as the arrows beside them.
-        if (look.flat)
-            c.fillRect(w.rect, hovered ? wellHover() : wellColor(), kRadiusControl);
-        else
-            paintActionFace(c, w.rect, hovered);
-        const Point m = w.rect.center();
-        const Color ink = hovered ? kText : kDim;
-        c.line({m.x - 4.0f, m.y}, {m.x + 4.0f, m.y}, ink, 1.4f);
-        if (w.b % 2 == 1)
-            c.line({m.x, m.y - 4.0f}, {m.x, m.y + 4.0f}, ink, 1.4f);
+    case Kind::SeqZoom: { // a step's button, as the octave's
+        paintPlusMinus(c, w.rect.center(), w.b % 2 == 1, paintStepFace(c, w.rect, hovered));
         return true;
     }
     case Kind::SeqScroll:
@@ -4353,7 +4333,7 @@ bool SeqPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         const Rect thumb = across ? seqScrollThumb() : seqScrollYThumb();
         const bool lit = hovered || (dragging() &&
                                      seqDrag_.mode == (across ? SeqDrag::Mode::Scroll : SeqDrag::Mode::ScrollY));
-        paintScrollbar(c, track, thumb, kTrack, lit ? kText : kDim, lit);
+        paintScrollbar(c, track, thumb, lit);
         return true;
     }
     case Kind::SeqRuler:

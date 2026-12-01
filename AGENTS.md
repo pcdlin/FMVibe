@@ -42,7 +42,11 @@ changing a feature. How to use it, for the plugin's users, is in the user manual
   and a text size one of the `kText...` sizes. New drawing uses them rather than literals.
 - A button looks as what it does (the list above `paintActionFace()` in `src/gui/theme.h`): an action is an icon on
   `paintActionFace()`, a param's switch `View::paintButtonFace()`, a button that opens a list its name and
-  `paintChevron()`. A new button takes its role's painter rather than drawing a face of its own.
+  `paintChevron()`. A new button takes its role's painter rather than drawing a face of its own. So do the other
+  elements drawn in many places, each with one painter there: a tab (`paintTab()`), a list's button
+  (`paintListFace()`), a cross (`paintCross()`), a plus or minus and the small buttons stepping something
+  (`paintPlusMinus()`, `paintStepFace()`), a point to drag on a display and a segment's bend (`paintCurvePoint()`,
+  `paintCurveBend()`), a tooltip (`paintTooltip()`), a meter (`paintMeter()`) and a scrollbar (`paintScrollbar()`).
 - Every param a modulation can take (`isModTarget()`) is offered in the MODS view's target menu
   (`ModsPanel::cascadeCategories()`), but for those `fieldInUse()` says the patch leaves unused: a new modulatable param
   gets its entry there, and `testModsTargets()` in `tools/uishot.cpp` fails on one the menu leaves out.
@@ -815,7 +819,7 @@ the plain CMake commands and installing into a host are in the [README](README.m
     a click on one of several picked picking it alone, Ctrl+A and Delete removing all but the two kept, undoably, and a
     click on empty space letting them go; on a symmetric voice shaper's page the middle point picked with another
     staying in the middle; with the Curve card still widened beside the SEQ view, Ctrl+A over the roll picking its
-    notes, not the shape's points, and Delete removing them; and on the SEQ view's BEND lane, with Select, a box picking its points (ringed, read off
+    notes, not the shape's points, and Delete removing them; and on the SEQ view's BEND lane, with Select, a box picking its points (filled and ringed, read off
     the rendered pixels), moved together and stopping at a neighbor, undoably, Shift+click adding one, with Draw a
     picked point moving the others too, Ctrl+A over the lane and Delete removing them, undoably, and a click off the
     lane letting them go, as Ctrl+A over the roll does (Delete then removing the notes);
@@ -1097,8 +1101,15 @@ the plain CMake commands and installing into a host are in the [README](README.m
   - a card's fold drawn only while the mouse is over the card and its x always, in Midnight and Spectrum, the hidden
     fold still folding it, and showing with no mouse once a finger has touched the editor (read off the rendered
     pixels);
-  - in every theme, Porcelain among them, a filter's and a shaper's display on the inspector's lens standing apart from
-    the lens's face (read off the rendered pixels);
+  - in every theme, Porcelain and Light among them, an operator's tab's display, a filter's and a shaper's on the
+    inspector's lens standing apart from the lens's face (read off the rendered pixels);
+  - in every theme, a switch set on the inspector's display (the WARP tab's scope cycles) and the header's output scope
+    standing apart from what they sit on, and the SEQ roll's keys in the theme's keys' colors, the strip's edge apart
+    from the panel; in Spectrum and Porcelain an operator's page lit in its operator's color (B's wave button); and in
+    Porcelain and Light the effects graph's IN glowing in a color, not grey (read off the rendered pixels);
+  - the views' hints showing only while they help: the routing graph's and the matrix's while no node feeds another,
+    or while the mouse is over a node or a matrix cell, and the effects' while the mouse is over a card's title or a
+    node of the graph (read off the rendered pixels);
   - in Spectrum, a modulated knob's arc keeping the accent and a ring from a source of a like color (LFO 1's) drawn
     lighter, and Midnight's ring in its source's own color (read off the rendered pixels);
   - in the flat themes, every source in a color of its own and no effect in the dim text's, and an aux that is set
@@ -1160,7 +1171,7 @@ the plain CMake commands and installing into a host are in the [README](README.m
     and the arrow, a press there putting a point down on the line, a note without a bend showing its line flat along
     its pitch (read off the rendered pixels), which takes the mouse and a press as a bend's line does, the notes faint with
     Bend and the bend of the note under the mouse lit (read off the rendered pixels), a bar its bend has left taking no
-    press and showing the arrow; and bend points picked by a box (ringed, read off the rendered pixels), moved
+    press and showing the arrow; and bend points picked by a box (filled and ringed, read off the rendered pixels), moved
     together, Shift+click letting one go, Ctrl+A and Delete removing them, each an undo step, and a point dragged past
     the roll's top scrolling the rows, the point going along;
   - the SEQ view's PATTERNS: a pattern's notes drawn in its tile where an empty one's has none (read off the rendered
@@ -1205,7 +1216,7 @@ the plain CMake commands and installing into a host are in the [README](README.m
     onto the grid (the cursor moving over it), undoably, with Draw a click putting one down where the mouse is (a pen)
     and a double-click there leaving it, a segment's middle dragged up bending it (the cursor up and down) and
     double-clicked straightening it, the last segment's too, round the pattern's end, with Select a point double-clicked going, and the curve drawn where the lane was
-    bare (read off the rendered pixels); on MOD WHEEL Draw's Shift+drag drawing a point a step; the MACRO tab looking as the lane's other tabs do, lit only while picked and with no border (read off the rendered pixels), its label and arrow lit apart under the mouse (read off the rendered pixels), a click on the label showing its macro with the list shut and one on the arrow opening it, the arrow pointing down while it is shut and up while it is open (read off the rendered pixels), its list of macros picking the one the lane shows, a point drawn on its curve alone, undoably, a macro with a curve showing it small in its row and its dot full where one without has it faint, on the tab and in the list (read off the rendered pixels), a click around the list and Escape closing it, the wheel stepping the tab along the macros, and where the curve holds the macro's knob showing on the knob with no param edited (read off the rendered pixels); a double-click on the ruler looping the whole pattern; the scale's list picking Minor and FOLD showing
+    bare (read off the rendered pixels); on MOD WHEEL Draw's Shift+drag drawing a point a step; the MACRO tab looking as the lane's other tabs do, marked by the line along its foot only while picked (read off the rendered pixels), its label and arrow lit apart under the mouse (read off the rendered pixels), a click on the label showing its macro with the list shut and one on the arrow opening it, the arrow pointing down while it is shut and up while it is open (read off the rendered pixels), its list of macros picking the one the lane shows, a point drawn on its curve alone, undoably, a macro with a curve showing it small in its row and its dot full where one without has it faint, on the tab and in the list (read off the rendered pixels), a click around the list and Escape closing it, the wheel stepping the tab along the macros, and where the curve holds the macro's knob showing on the knob with no param edited (read off the rendered pixels); a double-click on the ruler looping the whole pattern; the scale's list picking Minor and FOLD showing
     only its rows, and a note off it keeping its row, hatched (read off the rendered pixels); the snap's list, and the roll's lines falling at its length and as strong as the GRID setting
     says (read off the rendered pixels); no copy button by PATTERN, A's tile dragged onto an empty B copying A there; and the bin clearing the pattern,
     asking first, undoably.

@@ -42,6 +42,12 @@ public:
     bool covered() const;
     // The operator whose scope shows (its WARP tab, while it shows), whose output the audio thread captures; or -1.
     int scopeShown() const;
+    // The operator whose page shows, or -1 (a filter's or a shaper's, or none while covered): the View paints the
+    // widgets on it in its color (see AccentAs).
+    int opPageShown() const;
+    // Whether `r` sits on the well of the page shown (an operator's tab's display, or a filter's or a shaper's I/O
+    // list), where a dark flat theme's switches lift off it (see View::paintButtonFace()).
+    bool onPageWell(Rect r) const;
     // The list of more waves closes, as an open list does as something scrolls under the middle button.
     void closeWaveMenu() { waveMenu_ = -1; }
 
@@ -99,6 +105,7 @@ private:
     std::vector<Assignment> assignments() const;
     // The tab an operator's page shows: the one picked, but a noise operator's envelope for the scope it hasn't.
     InspectorTab opTabShown(int op) const;
+    Rect opWell(int op) const; // the well its tab shown is drawn in
     bool opEnvDrawn(int op) const; // its ENVELOPE tab shows its drawn envelope (Curve), not its AHDSR
     bool opEnvRates(int op) const; // or its Rate/Level envelope
     // Whether a source modulates one of the knobs on an operator's tab, which shows a ring on the tab.

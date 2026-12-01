@@ -213,12 +213,6 @@ Color buttonFace(Canvas &c, Rect r, bool primary, bool hovered, bool enabled = t
     return enabled ? (hovered ? kText : kDim) : kFaint;
 }
 
-// An x, to close.
-void paintCross(Canvas &c, Point m, float r, Color color) {
-    c.line({m.x - r, m.y - r}, {m.x + r, m.y + r}, color, 1.5f);
-    c.line({m.x - r, m.y + r}, {m.x + r, m.y - r}, color, 1.5f);
-}
-
 // A caret on a popup's top edge, pointing up at what opened it.
 void paintCaret(Canvas &c, Rect panel, float x) {
     const Point tip[] = {{x - 7.0f, panel.y + 0.5f}, {x, panel.y - 6.5f}, {x + 7.0f, panel.y + 0.5f}};
@@ -960,11 +954,12 @@ void PresetBrowser::paintBrowser(Canvas &c) {
     const int favorites = favoriteCount();
     const std::vector<int> categoryCounts = browserCategoryCounts();
     const std::vector<int> treeCounts = browserTreeCounts();
+    // The folder or the list shown marked in the accent, as a tab is; one under the mouse shaded as a menu's row is.
     auto rowFace = [&](Rect r, bool on, bool hovered) {
         if (on)
             c.fillRect(r, kAccent.alpha(look.flat ? 0.16f : 0.2f), kRadiusControl);
-        else if (hovered)
-            c.fillRect(r, kText.alpha(0.06f), kRadiusControl);
+        else
+            paintMenuRow(c, r, hovered, false);
     };
     auto count = [&](Rect r, int n) {
         c.text({r.right() - 40.0f, r.y, 32.0f, r.h}, std::to_string(n), kTextSmall, kFaint, Align::Right);
@@ -1014,13 +1009,9 @@ void PresetBrowser::paintBrowser(Canvas &c) {
             else if (item.a == 12)
                 c.line({r.x, r.y + 0.5f}, {r.right(), r.y + 0.5f}, kBorder, 1.0f);
             break;
-        case Kind::BrowserNew: {
-            if (hovered)
-                c.fillRect(r, kTrack, kRadiusMark);
-            const Point m = r.center();
-            const Color ink = hovered ? kText : kDim;
-            c.line({m.x - 4.5f, m.y}, {m.x + 4.5f, m.y}, ink, 1.4f);
-            c.line({m.x, m.y - 4.5f}, {m.x, m.y + 4.5f}, ink, 1.4f);
+        case Kind::BrowserNew: { // a small action in a heading's row, as a card's x
+            paintTitleActionFace(c, r, hovered);
+            paintPlusMinus(c, r.center(), true, hovered ? kText : kDim);
             break;
         }
         case Kind::BrowserCatClear:
@@ -1076,12 +1067,8 @@ void PresetBrowser::paintBrowser(Canvas &c) {
                     row.rect = other.rect;
             if (!hovered && !host_.isHovered(row))
                 break;
-            if (hovered)
-                c.fillCircle(r.center(), 8.0f, kText.alpha(0.1f));
-            const Point m = r.center();
-            const Color ink = hovered ? kText : kDim;
-            c.line({m.x - 3.0f, m.y - 3.0f}, {m.x + 3.0f, m.y + 3.0f}, ink, 1.3f);
-            c.line({m.x - 3.0f, m.y + 3.0f}, {m.x + 3.0f, m.y - 3.0f}, ink, 1.3f);
+            paintTitleActionFace(c, r, hovered); // a small action in a row, as a card's x
+            paintCross(c, r.center(), hovered ? kText : kDim);
             break;
         }
         default:
@@ -1094,7 +1081,7 @@ void PresetBrowser::paintBrowser(Canvas &c) {
         probe.kind = Kind::BrowserSideScroll;
         probe.rect = browserSideTrack().inset(-3.0f);
         const bool lit = host_.isHovered(probe) || host_.isActive(probe);
-        paintScrollbar(c, browserSideTrack(), browserSideThumb(), kTrack.alpha(0.5f), lit ? kDim : kFaint, lit);
+        paintScrollbar(c, browserSideTrack(), browserSideThumb(), lit);
     }
 
     // The folder's parts, each a click away, then the category filters, each a click off.
@@ -1139,7 +1126,7 @@ void PresetBrowser::paintBrowser(Canvas &c) {
         const Color fill = categories[i].name.empty() ? kFaint : categoryColor(categories[i].color);
         c.fillRect(r, hovered ? mix(fill, kText, 0.2f) : fill, kRadiusMark);
         c.text({r.x + 8.0f, r.y, r.w - 22.0f, r.h}, categories[i].label, kTextLabel, kPillInk, Align::Left, true);
-        paintCross(c, {r.right() - 9.0f, r.center().y}, 2.5f, kPillInk);
+        paintCross(c, {r.right() - 9.0f, r.center().y}, kPillInk, 2.5f); // small, on a category's tag
         browserChipRects_.push_back({i, r});
     }
     for (size_t i = 0; i < parts.size(); ++i) {
@@ -1196,13 +1183,10 @@ void PresetBrowser::paintBrowser(Canvas &c) {
         star.kind = Kind::BrowserFav;
         star.rect = starOf(r);
         const bool picked = browserPick_ == i, hovered = host_.isHovered(probe) || host_.isHovered(star);
-        if (picked) {
+        if (picked) // marked in the accent, as the sidebar's folder shown; under the mouse shaded as a menu's row is
             c.fillRect(r, kAccent.alpha(look.flat ? 0.16f : 0.2f), kRadiusControl);
-            if (outlined())
-                c.strokeRect(r, kAccent.alpha(0.6f), 1.0f, kRadiusControl);
-        } else if (hovered) {
-            c.fillRect(r, kText.alpha(0.06f), kRadiusControl);
-        }
+        else
+            paintMenuRow(c, r, hovered, false);
         const bool starred = favorite(i);
         paintStar(c, star.rect.center(), 5.5f,
                   starred ? Color::hex(0xF2C14E) : (host_.isHovered(star) ? kText : kFaint.alpha(hovered ? 1.0f : 0.6f)),
@@ -1252,7 +1236,7 @@ void PresetBrowser::paintBrowser(Canvas &c) {
         probe.rect = browserListTrack().inset(-3.0f);
         probe.a = 1;
         const bool lit = host_.isHovered(probe) || host_.isActive(probe);
-        paintScrollbar(c, browserListTrack(), browserListThumb(), kBorder.alpha(0.5f), lit ? kDim : kFaint, lit);
+        paintScrollbar(c, browserListTrack(), browserListThumb(), lit);
     }
 
     // The strip: the preset picked, its category, name, author and folder over its description.
@@ -1628,7 +1612,7 @@ void PresetBrowser::paintSaveFolderList(Canvas &c, const SaveLayout &l) {
         probe.rect = saveFolderTrack(l).inset(-3.0f);
         probe.a = 2;
         const bool lit = host_.isHovered(probe) || host_.isActive(probe);
-        paintScrollbar(c, saveFolderTrack(l), saveFolderThumb(l), kBorder.alpha(0.5f), lit ? kDim : kFaint, lit);
+        paintScrollbar(c, saveFolderTrack(l), saveFolderThumb(l), lit);
     }
     c.line({l.list.x + 1.0f, l.listNew.y - 4.5f}, {l.list.right() - 1.0f, l.listNew.y - 4.5f}, kBorder, 1.0f);
     for (const Widget &w : widgets)
@@ -1897,16 +1881,12 @@ bool PresetBrowser::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         return true;
     }
     case Kind::BrowserSubfolders: {
-        // Greyed out, keeping its setting, but for a folder of the user's: All, Favorites, Recent and Factory have none.
-        // A switch and its label on the panel, without a button's face; the label lit under the mouse.
+        // A switch, as every switch is (paintButtonFace()), lit while on. Greyed out, keeping its setting, but for a
+        // folder of the user's: All, Favorites, Recent and Factory have none.
         const bool on = browserScope_ == BrowserScope::Folder;
-        const Color ink = !on ? kFaint : hovered ? kText : kDim;
-        const Rect track{w.rect.x + 10.0f, w.rect.center().y - 6.5f, 24.0f, 13.0f};
-        c.fillRect(track, browserSubfolders_ ? (on ? kAccent : kAccent.alpha(0.35f)) : kBorder, track.h * 0.5f);
-        c.fillCircle({browserSubfolders_ ? track.right() - 6.5f : track.x + 6.5f, track.center().y}, 4.5f,
-                     !on ? kFaint : browserSubfolders_ ? litInk(kText) : kDim);
-        c.text({track.right() + 8.0f, w.rect.y, w.rect.right() - track.right() - 10.0f, w.rect.h},
-               tr(Str::PresetsSubfolders), kTextLabel, ink, Align::Left);
+        host_.paintButtonFace(c, w, browserSubfolders_, hovered && on, on ? kAccent : kFaint, 0.22f, kRadiusControl);
+        const Color ink = browserSubfolders_ ? litInk(on ? kText : kDim) : !on ? kFaint : hovered ? kText : kDim;
+        c.text(w.rect, tr(Str::PresetsSubfolders), kTextLabel, ink, Align::Center, browserSubfolders_);
         return true;
     }
     case Kind::BrowserClose: { // the way ahead, in the accent
@@ -1964,16 +1944,14 @@ bool PresetBrowser::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         c.strokeRect(w.rect, hovered || open ? kAccent : kBorder, 1.0f, kRadiusControl, true);
         const Color ink = hovered || open ? kText : kDim;
         const Point m{w.rect.x + 24.0f, w.rect.center().y};
-        c.line({m.x - 4.0f, m.y}, {m.x + 4.0f, m.y}, ink, 1.3f);
-        c.line({m.x, m.y - 4.0f}, {m.x, m.y + 4.0f}, ink, 1.3f);
+        paintPlusMinus(c, m, true, ink);
         c.text({m.x + 9.0f, w.rect.y, w.rect.right() - m.x - 12.0f, w.rect.h}, tr(Str::SaveNew), kTextLabel, ink,
                Align::Left);
         return true;
     }
-    case Kind::SaveFolderList: { // as a field, the folder in it, then a chevron
+    case Kind::SaveFolderList: { // a list's button (paintListFace()): the folder in it, then a chevron
         const bool open = saveFolderList_;
-        c.fillRect(w.rect, kBackground, kRadiusControl);
-        c.strokeRect(w.rect, open ? kAccent : hovered ? mix(kBorder, kText, 0.25f) : kBorder, 1.0f, kRadiusControl);
+        paintListFace(c, w.rect, hovered || open, kAccent);
         paintFolderIcon(c, {w.rect.x + 10.0f, w.rect.center().y - 6.5f}, hovered || open ? kText : kDim, false, false);
         const float x = w.rect.x + 30.0f, right = w.rect.right() - 28.0f;
         c.text({x, w.rect.y, right - x, w.rect.h},
@@ -1986,9 +1964,7 @@ bool PresetBrowser::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     case Kind::SaveNewFolder: { // the list's last row: a plus, then its name, in the accent
         paintMenuRow(c, w.rect, hovered, false);
         const Color ink = hovered ? kText : kAccent;
-        const Point m{w.rect.x + 15.5f, w.rect.center().y};
-        c.line({m.x - 4.0f, m.y}, {m.x + 4.0f, m.y}, ink, 1.3f);
-        c.line({m.x, m.y - 4.0f}, {m.x, m.y + 4.0f}, ink, 1.3f);
+        paintPlusMinus(c, {w.rect.x + 15.5f, w.rect.center().y}, true, ink);
         c.text({w.rect.x + 30.0f, w.rect.y, w.rect.w - 34.0f, w.rect.h}, tr(Str::SaveNewFolder), kTextBody, ink,
                Align::Left);
         return true;
@@ -2006,9 +1982,8 @@ bool PresetBrowser::paintWidget(Canvas &c, const Widget &w, bool hovered) {
                Align::Center, save);
         return true;
     }
-    case Kind::SaveClose:
-        c.fillRect(w.rect, hovered ? kTrack : kPanel, kRadiusControl);
-        paintCross(c, w.rect.center(), 5.0f, hovered ? kText : kDim);
+    case Kind::SaveClose: // an action, as the settings' x
+        paintCross(c, w.rect.center(), paintActionFace(c, w.rect, hovered), kCrossArmLarge);
         return true;
     case Kind::NameColor: {
         const bool on = nameColor_ == w.a;
