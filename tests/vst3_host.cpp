@@ -1089,6 +1089,53 @@ int main(int argc, char **argv) {
     MemoryStream garbage;
     garbage.data = {1, 2, 3, 4, 5, 6, 7};
     check(plugin.component->setState(&garbage) != kResultOk, "load rejects a foreign blob");
+
+    // A macro given a name in the editor names its params hosts are given by it in place of its number, the host told
+    // to read the titles again; a state without it names them by their number again.
+    {
+        auto loadNaming = [&](const std::string &name) {
+            ParamValues values;
+            for (int i = 0; i < kParamCount; ++i)
+                values[i] = paramTable()[i].def;
+            gui::UiLayout layout;
+            layout.macroNames[0] = name;
+            MemoryStream named;
+            const clap_ostream_t out{&named, [](const clap_ostream_t *s, const void *buffer, uint64_t n) -> int64_t {
+                                         auto *stream = static_cast<MemoryStream *>(s->ctx);
+                                         const auto *bytes = static_cast<const uint8_t *>(buffer);
+                                         stream->data.insert(stream->data.end(), bytes, bytes + n);
+                                         return static_cast<int64_t>(n);
+                                     }};
+            writePatch(&out, values, layout);
+            handler.restarts = 0;
+            const bool loaded = plugin.component->setState(&named) == kResultOk;
+            pumpMessages(50);
+            return loaded && (handler.restarts & kParamTitlesChanged) != 0;
+        };
+        auto titleOf = [&](int index) {
+            for (int32 i = 0; i < plugin.controller->getParameterCount(); ++i) {
+                ParameterInfo info{};
+                if (plugin.controller->getParameterInfo(i, info) == kResultOk && info.id == idOfIndex(index))
+                    return narrow(info.title);
+            }
+            return std::string();
+        };
+        const int knob = paramIndex(0, MacroParam::Value), depth = slotAmountIndex(kMaxSources, 2);
+        const std::string number = trf(Str::ParamMacro, {"1"}), slot = " " + trf(Str::ParamAmount, {"3"});
+        const bool named = loadNaming("Bite");
+        const std::string knobNamed = titleOf(knob), depthNamed = titleOf(depth);
+        const std::string otherNamed = titleOf(paramIndex(1, MacroParam::Value));
+        const bool unnamed = loadNaming("");
+        std::printf("      named: \"%s\", \"%s\"; then \"%s\", \"%s\"\n", knobNamed.c_str(), depthNamed.c_str(),
+                    titleOf(knob).c_str(), titleOf(depth).c_str());
+        check(named && knobNamed == "Bite" && depthNamed == "Bite" + slot &&
+                  otherNamed == trf(Str::ParamMacro, {"2"}) && unnamed && titleOf(knob) == number &&
+                  titleOf(depth) == number + slot,
+              "a named macro names its params by its name (kParamTitlesChanged), and by its number once unnamed");
+        saved.pos = 0;
+        plugin.component->setState(&saved); // as the tests before left it
+        pumpMessages(50);
+    }
     plugin.processor->setProcessing(true);
 
     // --- Editor: embed it in a (hidden) host window, resize it, drag the Volume knob, close.

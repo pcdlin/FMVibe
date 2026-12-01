@@ -301,6 +301,8 @@ protected:
     virtual void hostValuesChanged() = 0;
     // The sections changed (see shapesSections()): the remote pages follow.
     virtual void hostSectionsChanged() {}
+    // Params' names changed (a macro's, see hostParamName()): hosts read them again.
+    virtual void hostNamesChanged() {}
     // The project has changes to save.
     virtual void hostMarkDirty() = 0;
     // The voice limit changed.
@@ -320,8 +322,10 @@ protected:
     // The host was told param `index`'s value just now (see setHostValue()).
     void told(int index, int64_t now) { toldAt_[index].store(now, std::memory_order_relaxed); }
 
-    // Main thread: tells the host when the remote pages differ.
+    // Main thread: tells the host when the remote pages or the params' names differ.
     void sectionsChanged();
+    // Main thread: param `index`'s name as hosts are told it, a macro's by the name it was given (see hostParamName()).
+    std::string hostName(int index) const { return hostParamName(index, shownMacroNames_); }
 
     // Main thread, once the plugin knows its host: in a host that lets the editor set its tempo, the synth's own tempo
     // starts at the host's (fmvibe-uihost's --tempo).
@@ -469,6 +473,8 @@ private:
     // Main thread: what the sections were when hosts were last told: whether each operator is fixed, then which
     // source each place holds and the sources' order.
     std::array<int64_t, kOps + 2 * kMaxSources> shownSections_{};
+    // Main thread: the macros' names as hosts were last told them (see hostParamName()).
+    std::array<std::string, kMacros> shownMacroNames_{};
     gui::UiLayout layout_;
     std::unique_ptr<gui::Editor> editor_;
     // The preset library as last scanned, with each entry's file (the patch's own is the Controller's).

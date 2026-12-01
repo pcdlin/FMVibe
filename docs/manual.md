@@ -843,7 +843,9 @@ The eight macros sit in the keyboard strip, each a knob (0–100 %) with a color
 
 - A macro moves its targets for every voice and the effects alike. Hosts can automate macros, which makes them the
   main way to give a DAW control over the sound.
-- **Rename** a macro by double-clicking its name.
+- **Rename** a macro by double-clicking its name. Your host shows the macro's parameters under that name too
+  ("Bite" and "Bite Amount 3" in place of "Macro 1" and "Macro 1 Amount 3"), so automation lanes and remote control
+  pages carry it.
 - Right-click the knob, handle or name to make it **Unipolar** or **Bipolar** (the handle's and name's menus also
   clear its targets). A bipolar macro moves nothing at 50 %; double-clicking its knob returns it there.
 - A macro's **knob is itself a target**: other sources, including other macros, can modulate it. A macro cannot

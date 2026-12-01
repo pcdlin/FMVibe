@@ -475,6 +475,7 @@ protected:
     }
     // Asked for later, on the main thread: a host may be in the middle of handing over a state.
     void hostValuesChanged() override { restart(kParamValuesChanged); }
+    void hostNamesChanged() override { restart(kParamTitlesChanged); }
     void hostMarkDirty() override {
         if (handler2_)
             handler2_->setDirty(true);
@@ -1325,7 +1326,7 @@ tresult PLUGIN_API Plugin::getParameterInfo(int32 index, ParameterInfo &info) {
     index = hostParamIndex(index); // the params hosts are given, then the MIDI controllers'
     const ParamDef &def = paramTable()[index];
     info.id = def.id;
-    copyText(info.title, 128, def.name);
+    copyText(info.title, 128, hostName(index));
     info.stepCount = stepCount(index);
     info.defaultNormalizedValue = toNormalized(index, def.def);
     info.unitId = units().unitOf[index];

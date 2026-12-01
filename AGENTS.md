@@ -241,7 +241,9 @@ the plain CMake commands and installing into a host are in the [README](README.m
   by as much as the range shrank, a version 7 state's chain order loading as the effects graph's line (a version
   8 state's retired one doing nothing, its places putting the effects in order), a layout as large as one gets among them (and one of NaNs,
   which loads as the defaults), a slot's aux keeping its source by the number it is stored by (a version 15 state's
-  Macro 1 and operator A, and the 17th place, each saved back as it was), and checks that
+  Macro 1 and operator A, and the 17th place, each saved back as it was), a state naming a macro naming its knob and
+  its slots' depths by it (an info rescan from the main-thread callback, none for the same names) and by its number
+  once unnamed, and checks that
   every remote control page has an id of its own, a source in the last place given its page. It also reports CPU cost: on the development machine, 16 voices × 6
   operators take about 13 % of one core at the default 2x oversampling and about 30 % with every operator at 8
   unison copies (the smoke test prints the figures). Time a change to the voices' loop in this build, with one copy
@@ -1254,7 +1256,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
     `setActive()` out of memory answering `kOutOfMemory` and going through once there is room;
   - the state: the CLAP plugin's bytes, through a stream that moves 5 bytes at a time, the controller's own state
     empty, a value from the host taken while not processing, loading bringing the saved value back and having the
-    host read the values again, and a foreign blob refused;
+    host read the values again, a macro's name in a state naming its params (`kParamTitlesChanged`) and its number
+    once it has none, and a foreign blob refused;
   - the editor in a hidden host window: one at a time, resized keeping its aspect ratio, a preset loaded by the
     preset bar's arrow with no edits (kParamValuesChanged and the project marked changed instead), the Volume knob dragged
     (beginEdit, performEdit, endEdit, and an older value the host hands back right after not taken), a state with
@@ -1786,7 +1789,9 @@ itself.
   feedback's route modes and the retired fields), every slot's target, aux, curve and bypass, the effect slots'
   fields, the effects graph (its splits, joins and wires), the source places' own fields (a place's slot
   depths are listed, whatever it holds) and the sequencer's root, scale, patterns' lengths and loops, notes, their bends and curves. Nothing hosts
-  see changes with an effect's or a source's type: the CLAP and VST3 plugins hide none of their params. The remote
+  see changes with an effect's or a source's type: the CLAP and VST3 plugins hide none of their params. A macro's
+  name from the editor names its listed params in place of its number (`hostParamName()`), hosts told as it changes
+  (CLAP's info rescan, VST3's `kParamTitlesChanged`). The remote
   pages follow the sources and the operators switched fixed. CLAP's `count()`/`get_info()` and VST3's
   `getParameterCount()`/`getParameterInfo()` index that list; a value sent for any known id is still taken. The
   state, presets, undo and the editor's modulation cover every param. The core tells hosts of edits to listed ones

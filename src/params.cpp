@@ -1487,6 +1487,34 @@ int hostParamIndex(int hostIndex) {
 
 bool hostListed(int index) { return index >= 0 && index < kParamCount && hostList().host[index] >= 0; }
 
+int hostNamedMacro(int index) {
+    // By the names the table gives them: a macro's knob is named its number, and its other params start with it.
+    static const std::vector<int8_t> named = [] {
+        std::vector<int8_t> macros(kParamCount, -1);
+        const ParamTable &table = paramTable();
+        for (int macro = 0; macro < kMacros; ++macro) {
+            const std::string number = trf(Str::ParamMacro, {std::to_string(macro + 1)});
+            for (int h = 0; h < hostParamCount(); ++h) {
+                const int i = hostParamIndex(h);
+                const std::string &name = table[i].name;
+                if (name.compare(0, number.size(), number) == 0 &&
+                    (name.size() == number.size() || name[number.size()] == ' '))
+                    macros[i] = static_cast<int8_t>(macro);
+            }
+        }
+        return macros;
+    }();
+    return index >= 0 && index < kParamCount ? named[index] : -1;
+}
+
+std::string hostParamName(int index, const std::array<std::string, kMacros> &macroNames) {
+    const std::string &name = paramTable()[index].name;
+    const int macro = hostNamedMacro(index);
+    if (macro < 0 || macroNames[macro].empty())
+        return name;
+    return macroNames[macro] + name.substr(trf(Str::ParamMacro, {std::to_string(macro + 1)}).size());
+}
+
 bool isRetired(int index) {
     if (index < kOpBase || index >= kOpBase + kOps * kOpParamCount)
         return false;

@@ -4,7 +4,9 @@
 
 #include <clap/clap.h>
 
+#include "gui/controller.h" // UiLayout, to write a state with a macro named
 #include "params.h"    // param ids only; everything else goes through CLAP
+#include "state.h"     // to write a state of its own
 #include "uistrings.h" // the wordings the plugin names its pages with
 #include "usersettings.h" // built in here too, to share the settings file between processes of this test
 
@@ -19,6 +21,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <string>
@@ -33,6 +36,7 @@ int failures = 0;
 int restartRequests = 0;
 int processRequests = 0;
 int valueRescans = 0; // the params extension's rescan with CLAP_PARAM_RESCAN_VALUES
+int infoRescans = 0;  // and with CLAP_PARAM_RESCAN_INFO
 int dirtyMarks = 0;   // the state extension's mark_dirty
 
 void check(bool ok, const char *what) {
@@ -59,6 +63,8 @@ const clap_host_params_t kHostParams = {
     [](const clap_host_t *, clap_param_rescan_flags flags) {
         if (flags & CLAP_PARAM_RESCAN_VALUES)
             ++valueRescans;
+        if (flags & CLAP_PARAM_RESCAN_INFO)
+            ++infoRescans;
     },
     [](const clap_host_t *, clap_id, clap_param_clear_flags) {}, // clear
     [](const clap_host_t *) {},                                   // request_flush
@@ -5614,6 +5620,52 @@ int main(int argc, char **argv) {
     MemoryStream garbage;
     garbage.data = {1, 2, 3, 4, 5, 6, 7};
     check(!state->load(plugin, &garbage.in), "load rejects a foreign blob");
+
+    // A macro given a name in the editor names its params hosts are given by it in place of its number, the host told
+    // to read their info again (once it is done loading); a state without it names them by their number again.
+    {
+        // The info rescans the state's load asks for, once the host has run its main-thread callback (-1 for a state
+        // refused or a rescan while it loads).
+        auto loadNaming = [&](const std::string &name) {
+            auto values = std::make_unique<ParamValues>();
+            for (int i = 0; i < kParamCount; ++i)
+                (*values)[i] = paramTable()[i].def;
+            gui::UiLayout layout;
+            layout.macroNames[0] = name;
+            MemoryStream named;
+            writePatch(&named.out, *values, layout);
+            infoRescans = 0;
+            const bool loaded = state->load(plugin, &named.in);
+            const bool early = infoRescans == 0;
+            plugin->on_main_thread(plugin); // the host would, after the plugin asked for it
+            return loaded && early ? infoRescans : -1;
+        };
+        auto nameOf = [&](int index) {
+            for (uint32_t i = 0; i < params->count(plugin); ++i) {
+                clap_param_info_t info{};
+                if (params->get_info(plugin, i, &info) && info.id == idOfIndex(index))
+                    return std::string(info.name);
+            }
+            return std::string();
+        };
+        const int knob = paramIndex(0, MacroParam::Value), depth = slotAmountIndex(kMaxSources, 2);
+        const std::string number = trf(Str::ParamMacro, {"1"}), slot = " " + trf(Str::ParamAmount, {"3"});
+        const bool named = loadNaming("Bite") == 1;
+        const std::string knobNamed = nameOf(knob), depthNamed = nameOf(depth);
+        const std::string otherNamed = nameOf(paramIndex(1, MacroParam::Value));
+        const bool same = loadNaming("Bite") == 0; // nothing to tell
+        const bool unnamed = loadNaming("") == 1;
+        std::printf("      named: \"%s\", \"%s\"; then \"%s\", \"%s\"\n", knobNamed.c_str(), depthNamed.c_str(),
+                    nameOf(knob).c_str(), nameOf(depth).c_str());
+        check(named && knobNamed == "Bite" && depthNamed == "Bite" + slot &&
+                  otherNamed == trf(Str::ParamMacro, {"2"}) && same && unnamed && nameOf(knob) == number &&
+                  nameOf(depth) == number + slot,
+              "a named macro names its params by its name (an info rescan, once a name changes), and by its number "
+              "once unnamed");
+        saved.readPos = 0;
+        state->load(plugin, &saved.in); // as the tests before left it
+        plugin->on_main_thread(plugin);
+    }
 
     // A patch with a delay and a shaper in the first two slots, as a host hands it
     // back: (id, value) pairs, in any order and not necessarily all of them.

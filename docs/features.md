@@ -3044,6 +3044,13 @@ saved with the project and in presets like the others, the editor's sources modu
 them, but hosts can't automate them and don't record their edits: an edit of one marks the project changed
 instead.
 
+A macro given a name in the editor names its parameters hosts are given by it in place of its number: its knob
+("Bite" for "Macro 1") and its modulations' depths and Amounts ("Bite Amount 3"), their module staying "Macros/Macro
+1". Whenever the names change (a rename, its undo, a preset or a project loaded), the host is told to read the names
+again, from the main thread: CLAP's params rescan with `CLAP_PARAM_RESCAN_INFO`, VST3's
+`restartComponent(kParamTitlesChanged)` (`PluginCore::sectionsChanged()`, `hostParamName()` in `src/params.h`). The
+ids stay, so automation stays on its parameter; a macro whose name is emptied goes back to its number.
+
 What the VST3 plugin does its own way:
 
 - **MIDI**: VST3 hands plugins notes, but no controllers. FMVibe asks hosts to map every controller, channel pressure

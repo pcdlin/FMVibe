@@ -3161,6 +3161,11 @@ int hostParamCount();
 int hostParamIndex(int hostIndex);
 // Whether hosts are given param `index`. A value a host sends for one it isn't given is still taken.
 bool hostListed(int index);
+// The macro whose number names param `index` among those hosts are given ("Macro 2", "Macro 2 Amount 3"), or -1.
+int hostNamedMacro(int index);
+// Param `index`'s name as hosts see it: a macro given a name in the editor (`macroNames`, empty for none) names its
+// params hosts are given by that name in place of its number ("Bite", "Bite Amount 3").
+std::string hostParamName(int index, const std::array<std::string, kMacros> &macroNames);
 
 bool isStepped(ParamKind kind);
 // Dragged and scrolled in whole steps in the editor: the stepped kinds, the operators' pitch and the notes.

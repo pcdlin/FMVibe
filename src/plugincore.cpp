@@ -520,6 +520,11 @@ void PluginCore::valuesInto(ParamValues &values) const {
 }
 
 void PluginCore::sectionsChanged() {
+    // The macros' names, which name their params (a state's, a preset's, an edit's or an undo's).
+    if (layout_.macroNames != shownMacroNames_) {
+        shownMacroNames_ = layout_.macroNames;
+        hostNamesChanged();
+    }
     std::array<int64_t, kOps + 2 * kMaxSources> now{};
     for (int op = 0; op < kOps; ++op)
         now[op] = values_[paramIndex(op, OpParam::Fixed)].load() >= 0.5;
