@@ -1849,7 +1849,8 @@ what it started goes on.
   - **Mods**: takes the place of both too: every modulation as a row of a table, by source (the LFOs and envelopes
     in the order their cards show, then the macros, the note source, the mod wheel, velocity and the pitch bend), the
     first of a
-    source's rows naming it with its handle's look and the others a line in its color down the source's column.
+    source's rows naming it with its handle's look and the others leaving the source's column blank, a faint line in
+    its color joining the source's rows' bypass dots (in its color too) from the first to the last.
     A row names an effect's param by the effect after FX, not by its slot's number as hosts do ("FX Chorus Rate" for
     "FX 7 Chorus Rate"), numbered along the line only where it holds more than one effect of that type ("FX Chorus 2
     Rate"), so a shaper or filter effect stands apart from a voice's ("FX Shaper 1 Drive", "Shaper 1 Drive"); so do
@@ -1867,7 +1868,9 @@ what it started goes on.
     - the **source** and the **target**, and between them, after the source's name on the first of its rows, the
       source's **polarity** switch: a wave about a middle line while the source is bipolar and humps on a baseline
       while it is unipolar (the LFO's UNIPOLAR icon), flipping it between the two for all of its modulations, as its
-      right-click menu does. A click on the source or the target opens a cascading menu, the next level opening beside
+      right-click menu does. Under the mouse, a row after a source's first names the source dimly, and
+      the source and the target show a chevron after their names. A click on the source or the target opens a
+      cascading menu, the next level opening beside
       an entry under the mouse. The source's lists the sources by category (LFOs, the Random and Curve sources among them, Envelopes,
       Note & MIDI for the MIDI sources, Macros, Keyboard:
       Note, Velocity, Mod Wheel and Pitch Bend, and Operators: Op A to Op F; a category of more than 16 sources, and the

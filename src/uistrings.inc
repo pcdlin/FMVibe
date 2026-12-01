@@ -1577,7 +1577,7 @@ STR(CascadeNoise, "NOISE")
 STR(CascadeFields, "SETTINGS") // a source's own knobs, before the depths of its modulations
 STR(CascadeDepths, "DEPTHS")
 STR(CascadeFeedback, "Feedback") // a node into itself, in the matrix's list
-STR(CascadeAlready, "on it already") // a source that modulates the row's target already
+STR(CascadeAlready, "already assigned") // a source that modulates the row's target already, or that target
 STR(CascadeSlotsFull, "no slot free")
 STR(CascadeItself, "itself") // a row's own source, which can't be its aux
 STR(CascadeOwnKnob, "its own knob")

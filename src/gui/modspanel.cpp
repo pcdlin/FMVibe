@@ -832,6 +832,18 @@ void ModsPanel::paintBack(Canvas &c) {
         if (m.slot < 0) // an empty modulation: a hollow dot, until it has a source and a target
             c.strokeCircle(modsCell(r, kModsBypass).center(), 3.2f, kFaint, 1.2f);
     }
+    // A source's rows joined by a line in its color between their bypass dots, from its first row's to its last's;
+    // from the row above the list's top, whose source may go on. It stops at the dots' edges, so a hollow one (a
+    // bypassed modulation, an empty one) stays hollow; the dots are widgets, but for an empty modulation's above.
+    const int lineEnd = std::min(top + static_cast<int>(kModsList.h / kModsRowStep) + 2, static_cast<int>(rows.size()));
+    for (int row = std::max(top - 1, 0); row + 1 < lineEnd; ++row) {
+        const int source = rows[row].source;
+        if (source < 0 || rows[row + 1].source != source)
+            continue;
+        const Point from = modsCell(modsRow(static_cast<float>(row) - first), kModsBypass).center();
+        const Point to = modsCell(modsRow(static_cast<float>(row + 1) - first), kModsBypass).center();
+        c.line({from.x, from.y + 3.2f}, {to.x, to.y - 3.2f}, kSourceColors[source].alpha(0.45f), 1.6f);
+    }
     c.popClip();
 }
 
@@ -953,9 +965,10 @@ bool ModsPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     case Kind::SearchClear: // the target menu's search's, drawn with its menu
         return w.a == static_cast<int>(Field::CascadeSearch);
     case Kind::ModsSource: {
-        // The first of a source's rows has its handle's look and its name, the others a line in its color; under the
-        // mouse, or while its menu is open, a chevron says it opens one. An empty modulation without a source has a
-        // dashed handle and asks for one.
+        // The first of a source's rows has its handle's look and its name; the others nothing (their bypass dots, in
+        // its color, are joined by a line drawn with the rows' backgrounds) but, under the mouse or while its menu is
+        // open, its name dimly. Then a chevron after the name says it opens one. An empty modulation without a source
+        // has a dashed handle and asks for one.
         const bool open = cascade_ && cascade_->kind == CascadeKind::Source && cascade_->source == w.a &&
                           cascade_->slot == w.b;
         if (w.a < 0) {
@@ -982,11 +995,12 @@ bool ModsPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
                 paintChevron(c, {x + 4.0f, w.rect.center().y}, kDim, ChevronWay::Down, true);
             }
         } else {
-            c.line({w.rect.x + 7.0f, w.rect.y - 2.0f}, {w.rect.x + 7.0f, w.rect.bottom() + 2.0f}, color.alpha(0.35f),
-                   2.0f);
-            if (hovered || open)
-                c.text({w.rect.x + 20.0f, w.rect.y, w.rect.w - 20.0f, w.rect.h}, mods_.sourceName(w.a), kTextBody, kDim,
-                       Align::Left);
+            if (hovered || open) {
+                const std::string name = mods_.sourceName(w.a);
+                c.text({w.rect.x + 20.0f, w.rect.y, w.rect.w - 34.0f, w.rect.h}, name, kTextBody, kDim, Align::Left);
+                const float x = w.rect.x + 24.0f + std::min(c.textWidth(name, kTextBody), w.rect.w - 40.0f);
+                paintChevron(c, {x + 4.0f, w.rect.center().y}, kDim, ChevronWay::Down, true);
+            }
         }
         break;
     }

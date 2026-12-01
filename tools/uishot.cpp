@@ -12415,6 +12415,10 @@ void testMods(const std::filesystem::path &dir, Renderer &renderer) {
     view.mouseMove({600.0f, 468.0f}, {});
     const bool shot = renderer.save(view, dir / "35-mods.png");
     check(model.ui.view == RoutingView::Mods && shot, "the MODS tab shows every modulation as a row");
+    // A row after a source's first, under the mouse, names its source dimly with the chevron of the menu it opens.
+    view.mouseMove({100.0f, 212.0f}, {});
+    renderer.save(view, dir / "35-mods-row-source-hover.png");
+    view.mouseMove({600.0f, 468.0f}, {});
     const float y = 182.0f;
     auto slotIs = [&](int source, int slot, int target) {
         return slotTarget(model.value(slotTargetIndex(source, slot))) == target;
