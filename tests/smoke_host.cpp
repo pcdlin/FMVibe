@@ -5435,6 +5435,39 @@ int main(int argc, char **argv) {
                 std::printf("      keyboard fold resize: %u x %u\n", w, h);
             check(haveWorkArea && resizeRequests.size() == 2 && within,
                   "folding the keyboard asks for sizes within the screen's work area");
+
+            // A host that keeps its window at other proportions than the editor's (maximized, the editor drawn in its
+            // middle) keeps it so through layout edits: a state loaded with the keyboard as it was asks for no size,
+            // and the fold asks for the size at the width the editor is drawn at, not one from the window's width,
+            // which would be far taller (held to the screen, a window as large as it).
+            uint32_t shownWidth = 0, shownHeight = 0;
+            gui->get_size(plugin, &shownWidth, &shownHeight);
+            const uint32_t widened = shownWidth * 3 / 2;
+            SetWindowPos(editor, nullptr, 0, 0, static_cast<int>(widened), static_cast<int>(shownHeight),
+                         SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE);
+            resizeRequests.clear();
+            MemoryStream layoutKept;
+            const bool layoutLoaded = state->save(plugin, &layoutKept.out) && state->load(plugin, &layoutKept.in);
+            const bool stateAskedNothing = resizeRequests.empty();
+            const float scale = static_cast<float>(shownWidth) / 1200.0f;
+            const LPARAM at =
+                MAKELPARAM(std::lround((widened - shownWidth) * 0.5f + 74.0f * scale), std::lround(815.0f * scale));
+            SendMessageW(editor, WM_MOUSEMOVE, 0, at);
+            SendMessageW(editor, WM_LBUTTONDOWN, MK_LBUTTON, at);
+            SendMessageW(editor, WM_LBUTTONUP, 0, at);
+            const auto foldAsked = resizeRequests;
+            for (const auto &[w, h] : foldAsked)
+                std::printf("      keyboard fold in a %u x %u window: %u x %u\n", widened, shownHeight, w, h);
+            if (!foldAsked.empty())
+                gui->set_size(plugin, foldAsked.back().first, foldAsked.back().second);
+            toggleKeys(); // unfolded again, as the tests after want it
+            if (resizeRequests.size() > foldAsked.size())
+                gui->set_size(plugin, resizeRequests.back().first, resizeRequests.back().second);
+            check(layoutLoaded && stateAskedNothing && foldAsked.size() == 1 &&
+                      std::abs(static_cast<int>(foldAsked[0].first) - static_cast<int>(shownWidth)) <= 1 &&
+                      foldAsked[0].second < shownHeight,
+                  "a window kept wider than the editor stays as it is through a state with the same layout, and the "
+                  "keyboard's fold asks for the size at the width the editor is drawn at");
         }
 
         gui->hide(plugin);

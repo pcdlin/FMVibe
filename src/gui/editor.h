@@ -48,10 +48,14 @@ public:
     // size to go from takes the width.
     static void constrain(uint32_t &width, uint32_t &height, float viewHeight, uint32_t fromWidth = 0,
                           uint32_t fromHeight = 0);
+    // The width a view `viewHeight` tall is drawn at in a window `width` x `height`: the window's, or less where the
+    // window is wider than the view's proportions (the view drawn centered).
+    static uint32_t drawnWidth(uint32_t width, uint32_t height, float viewHeight);
     static constexpr uint32_t kMinWidth = 600;
     static constexpr uint32_t kMaxWidth = 3600;
-    // Asks the host for the size the view's proportions want, held within the monitor's work area: a state, a fold or
-    // a DPI change may make the window another size.
+    // Once the view's proportions changed (the keyboard strip folded, by the editor or a state), asks the host for the
+    // size they want at the width the view is drawn at, held within the monitor's work area. A layout edit that leaves
+    // them as they were asks for nothing: a host's window of other proportions (maximized, say) stays as it is.
     void fitLayout();
     bool setSize(uint32_t width, uint32_t height);
     bool show(bool visible);
@@ -121,6 +125,7 @@ private:
     bool resized_ = false; // the user changed the size, which new instances then open at
     float dpiScale_ = 1.0f; // the DPI the size is worked out for, over 96: the system's, then the window's
     uint32_t askedWidth_ = 0; // the width the editor last asked for: a size the host sets at it is no new zoom
+    float fittedHeight_ = 0.0f; // the view's height its size was last worked out for (see fitLayout())
     uint32_t width_ = 0;
     uint32_t height_ = 0;
     bool trackingLeave_ = false;
@@ -180,9 +185,10 @@ private:
     float dpiScale_ = 1.0f;
     bool hostScaled_ = false; // the host gave a scale (setScale()), which the desktop's no longer overrides
     uint32_t askedWidth_ = 0; // the width the editor last asked for: a size the host sets at it is no new zoom
+    float fittedHeight_ = 0.0f; // the view's height its size was last worked out for (see fitLayout())
     uint32_t width_ = 0;
     uint32_t height_ = 0;
-    bool whole_ = true;             // the next paint draws every of it
+    bool whole_ = true;            // the next paint draws every of it
     std::vector<Rect> areas_;       // what changed, in the view's coordinates
     int pendingPreset_ = -1;        // a PresetDialog, opened after the mouse gesture is over
     int pendingTuning_ = -1;        // 0 a scale, 1 a keyboard mapping: likewise
@@ -215,6 +221,12 @@ inline void Editor::constrain(uint32_t &width, uint32_t &height, float viewHeigh
     }
     width = std::clamp(width, kMinWidth, kMaxWidth);
     height = static_cast<uint32_t>(std::lround(width * viewHeight / View::kWidth));
+}
+
+inline uint32_t Editor::drawnWidth(uint32_t width, uint32_t height, float viewHeight) {
+    if (height == 0 || viewHeight <= 0.0f)
+        return width;
+    return std::min(width, static_cast<uint32_t>(std::lround(height * View::kWidth / viewHeight)));
 }
 
 } // namespace fmvibe::gui
