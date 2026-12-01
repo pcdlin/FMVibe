@@ -1039,7 +1039,7 @@ constexpr Point kShaperList = ins(1009.0f, 205.0f);
 constexpr Point kShaperSym = ins(1096.0f, 205.0f);
 constexpr Point kShaperLink = ins(1146.0f, 205.0f);
 Point shaperKnob(int knob) {
-    return ins(884.0f + 150.0f + 268.0f / 4.0f * (knob - 1.0f), 242.0f); // Drive, Output, Mix
+    return ins(884.0f + 150.0f + 268.0f / 4.0f * (knob - 1.0f), 334.0f); // Drive, Output, Mix, under the curve
 }
 // A curve's row in a shaper's list, which offers them in its own order (detail::kClipModesOffered): Stack before
 // Custom.
@@ -1927,7 +1927,7 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     view.poll();
 
     // A modulated filter: its response shows how far the modulation reaches, and follows it while notes play.
-    drag(view, sourceHandle(0), ins(918.0f, 242.0f)); // onto its Cutoff knob
+    drag(view, sourceHandle(0), ins(918.0f, 334.0f)); // onto its Cutoff knob
     bool cutoffModulated = false;
     for (int slot = 0; slot < kSlots; ++slot)
         cutoffModulated = cutoffModulated || slotTarget(model.value(slotTargetIndex(0, slot))) == paramIndex(0, FilterParam::Cutoff);
@@ -10740,7 +10740,7 @@ void testMacros(const std::filesystem::path &dir, Renderer &renderer) {
     // cutoff here, and while a note plays its display names it (an A4 bent 30 cents up).
     const Point noteHandle{976.0f, y};
     click(view, kF1Tab);
-    drag(view, noteHandle, ins(918.0f, 242.0f));
+    drag(view, noteHandle, ins(918.0f, 334.0f));
     const bool noteMapped =
         slotTarget(model.value(slotTargetIndex(kNoteSource, 0))) == paramIndex(0, FilterParam::Cutoff);
     model.live.voices = 1;
@@ -10757,7 +10757,7 @@ void testMacros(const std::filesystem::path &dir, Renderer &renderer) {
           "a macro's and the note source's handles, and the note source's curve, are faint until they modulate "
           "something");
     std::string removal;
-    for (const MenuItem &item : view.contextMenu(ins(918.0f, 242.0f)))
+    for (const MenuItem &item : view.contextMenu(ins(918.0f, 334.0f)))
         if (item.label.find(tr(Str::SourceNameNote)) != std::string::npos)
             removal = item.label;
     check(noteMapped && shot && removal == trf(Str::MenuRemoveModulation, {tr(Str::SourceNameNote)}),
@@ -10919,8 +10919,8 @@ void testMacros(const std::filesystem::path &dir, Renderer &renderer) {
         click(view, toggle);
         const bool shorter = model.ui.keysCollapsed && view.height() == open - (detail::kKeyboardH - detail::kKeyboardBarH);
         const bool savedCollapsed = model.savedKeysCollapsed == 1;
-        drag(view, {87.0f, y + 21.0f}, ins(918.0f, 242.0f));
-        drag(view, {47.0f, y + 21.0f}, ins(918.0f, 242.0f));
+        drag(view, {87.0f, y + 21.0f}, ins(918.0f, 334.0f));
+        drag(view, {47.0f, y + 21.0f}, ins(918.0f, 334.0f));
         const bool wheelMapped =
             slotTarget(model.value(slotTargetIndex(kWheelSource, 1))) == paramIndex(0, FilterParam::Cutoff) &&
             slotTarget(model.value(slotTargetIndex(kBendSource, 1))) == paramIndex(0, FilterParam::Cutoff);
@@ -17223,7 +17223,7 @@ void run(const std::filesystem::path &dir, float scale) {
     // the response, lifting it past the cutoff (read off the rendered pixels), and undone it is all filter again.
     {
         const int mix = paramIndex(0, FilterParam::Mix);
-        const Point mixKnob = ins(884.0f + 34.0f + 4.0f * 58.0f, 242.0f);
+        const Point mixKnob = ins(884.0f + 34.0f + 4.0f * 58.0f, 334.0f);
         // The display's right half, well past the cutoff, where the response lifts.
         auto pastCutoff = [&] {
             std::vector<uint32_t> pixels;

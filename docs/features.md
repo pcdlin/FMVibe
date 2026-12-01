@@ -1738,7 +1738,7 @@ what it started goes on.
     A **split** shows in the row as a container card holding its bands, its grey outline a little outside the cards
     in it, so they line up with the row's, and as much more room before and after it as the outline stands out, so
     the arrows on either side are as far from its outline as from any card. At its left, on grey, a card place wide: its title (the split's icon and
-    name, SPLIT 1, then the **2 | 3** switch, which splits it in two bands or three: its tooltip says which, and the
+    name, Split 1, then the **2 | 3** switch, which splits it in two bands or three: its tooltip says which, and the
     wheel switches it too), which drags the split with its bands and its join along the line (between the main line's
     cards only), the chevron left of its × folding the container to a strip as an effect card folds, and its ×
     taking the split out. With nothing on its bands it just goes; with effects there it asks first ("Remove the
@@ -1786,8 +1786,8 @@ what it started goes on.
     left in the room the card leaves: beside a card one place wide the graph reaches further right, and a wide card
     (the Param EQ's, the 3-band dynamics') takes some of its room. The graph scrolls as far as it needs beside the
     widest card, so picking a node never moves it: scrolled to its end beside a narrow card, a little room shows
-    after OUT. Its hint at the top right reads "click node: edit · drag
-    node: move · click wire: insert". Behind it, as behind the routing graph, the accent glows from OUT (one and a
+    after OUT. Its hint at the top right reads "click a node to edit · drag
+    it to move · click a wire to insert". Behind it, as behind the routing graph, the accent glows from OUT (one and a
     half times as strong, from the smaller box, with the same loudness, reach and Glow setting, its distances worked
     out again as OUT moves) inside its box's rounded corners, and three orbit rings go round OUT, closer together
     (108, 204 and 300 px out) and fainter on the box's darker ground; they move with OUT as the graph scrolls. The
@@ -2263,10 +2263,11 @@ what it started goes on.
     second. The same goes for the mod envelopes' displays. In the graph, an operator with unison is drawn as a stack of rings.
   - Shapers: the summary (its curve, what feeds it, the filters it feeds, whether it goes out and the operators it
     modulates, as a filter's has), its curve's list with the link switch beside it, and for a Custom curve the
-    curve's edit button (a pencil) and the symmetric switch between them (as on the shaper effect's card), the Drive,
-    Output and Mix knobs, centered under them
-    (what goes straight out is its line to OUT's label),
-    and its transfer curve; a Custom curve shows its points and bends there to drag, like a shaper effect's card, and its
+    curve's edit button (a pencil) and the symmetric switch between them (as on the shaper effect's card), its
+    transfer curve under them, then the Drive, Output and Mix knobs, centered under it, as an effect's card has its
+    display over its knobs
+    (what goes straight out is its line to OUT's label);
+    a Custom curve shows its points and bends there to drag, like a shaper effect's card, and its
     edit button opens the big curve editor over the routing panel, the shaper's page staying beside it, the button lit
     while it is open. Underneath, in a well of its own, its I/O list, as an operator's I/O tab has it (see below):
     under INPUTS the routes into it, each its node's name and title and its depth, its own route into itself last
@@ -2283,12 +2284,12 @@ what it started goes on.
     as on the filter effect's card (its button the model's short name, without arrows or icon; its list each model's
     small picture before its name), the wheel stepping it held at the ends, or a morph's notch switch (the notch's
     icon) in its place, and the slope's list at the row's right end, each where it is whatever the type (so the type's
-    arrows stay put as it steps); then cutoff, resonance (a formant's Shift and Q; a formant's Vowel or a morph's Morph
+    arrows stay put as it steps); then a live response curve, and under it, as an effect's card has its knobs under its display, cutoff, resonance (a formant's Shift and Q; a formant's Vowel or a morph's Morph
     after them, the six knobs a little closer together), key tracking, drive and mix (its output level is its line to
     OUT's
-    label), and a live response curve, drawn as its Mix blends what goes in back in (a notch at 50 % dips about 6 dB,
+    label). The curve is drawn as its Mix blends what goes in back in (a notch at 50 % dips about 6 dB,
     a low-pass leveling off 6 dB down past its cutoff), whose
-    handle drags cutoff (sideways) and resonance (up/down), centered under the knobs, as tall as a shaper's curve and
+    handle drags cutoff (sideways) and resonance (up/down), centered under the list's row, as tall as a shaper's curve and
     as wide. The slope's list offers 6, 12, 18 or 24 dB, as the filter effect's and a split's do (a band-pass's or notch's shows 6 and 18 faintly and can't pick them, and shows
     what plays; for a comb it is faint and doesn't open). With its cutoff or resonance modulated, faint curves
     show how far the modulation takes it either way, and while notes play the curve follows where the newest
@@ -2478,7 +2479,7 @@ what it started goes on.
   glyphs, the number then taking a smaller size if it must; a number too long even so (Mult's ×0.001) leaves only the
   one under the mouse showing, moving off it. The cursor is a hand over − and +, up and down over the number (and
   while it is dragged), and the arrow elsewhere on it. Its field is under the knob's place, as wide as the widgets
-  beside it leave room for (36 to 56 px, the end of a row half the way to the next knob), and in the header under
+  beside it leave room for (36 to 66 px, the end of a row half the way to the next knob; a unit after the number, as st or bars, drawn smaller and dimmer), and in the header under
   its label. A modulation's reach shows along its steps in its source's color (the ticks within it taking that color,
   the one set keeping its own), and a white dot where the newest voice is.
 - **Everywhere**: drag up/down to change values (hold Shift for fine steps, a knob then moving a fiftieth as fast; sliders such as the depth bars, the

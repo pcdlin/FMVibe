@@ -1755,7 +1755,8 @@ std::vector<View::Widget> View::widgets() const {
     add(Kind::NoteDisplay, velocityDisplay(macros), -1, kVelocitySource);
 
     // The steppers' fields. Under the knob's place, over its depth handles, as wide as the widgets beside it leave room
-    // for (two steppers side by side sharing what is between them), from 36 to 56 px; on a side with nothing beside it
+    // for (two steppers side by side sharing what is between them), from 36 to 66 px (as wide as - and + leave room for
+    // "16 bars" between them, so every stepper shows them alike where it can); on a side with nothing beside it
     // (the end of a row of knobs, whose card's edge is half a column out), half the way to the knob on the other side,
     // less 6 px. In the header and a title row, under its label where the knob and its number were.
     for (size_t i = 0; i < list.size(); ++i) {
@@ -1770,7 +1771,7 @@ std::vector<View::Widget> View::widgets() const {
         const float h = r.w >= 32.0f ? 22.0f : 20.0f;
         const float bottom = r.y + r.w - 5.5f; // clear of the depth handles under it
         const float cx = r.center().x, top = bottom - h;
-        float sides[2] = {28.0f, 28.0f}; // left, right
+        float sides[2] = {33.0f, 33.0f}; // left, right
         bool open[2] = {true, true};
         float column = 0.0f; // to the nearest knob beside it, center to center
         for (size_t j = 0; j < list.size(); ++j) {
@@ -4307,7 +4308,7 @@ void View::paintSource(Canvas &c, float card, int s) {
         if (bipolar)
             c.line({track.center().x, track.y - 4.0f}, {track.center().x, track.bottom() + 4.0f}, kFaint, 1.0f);
         char text[16];
-        std::snprintf(text, sizeof(text), "%.0f%%", (bipolar ? out * 2.0 - 1.0 : out) * 100.0);
+        std::snprintf(text, sizeof(text), "%.0f %%", (bipolar ? out * 2.0 - 1.0 : out) * 100.0);
         if (live)
             c.text({d.x, d.y + 2.0f, d.w - 12.0f, 16.0f}, text, kTextLabel, kDim, Align::Right);
     }
@@ -4487,7 +4488,7 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         else if (opOfField(w.param, OpParam::Sync) >= 0) // NOTE, named in its tooltip
             noteIcon(c, w.rect.center(), on ? litInk(color) : (hovered ? kText : kDim));
         else
-            c.text(w.rect, text, kTextLabel, on ? litInk(kText) : kDim, Align::Center, on);
+            c.text(w.rect, text, kTextLabel, on ? litInk(kText) : hovered ? kText : kDim, Align::Center, on);
         break;
     }
     case Kind::ViewTab: {
@@ -4602,7 +4603,7 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         // Another source modulating this depth shows how far it takes it, under the bar.
         paintModRange(c, {track.x, cy + 6.0f, track.w, 1.5f}, w.param);
         char text[16];
-        std::snprintf(text, sizeof(text), "%+.0f%%", amount * 100.0);
+        std::snprintf(text, sizeof(text), "%+.0f %%", amount * 100.0);
         c.text({w.rect.right() + 2.0f, w.rect.y, 38.0f, w.rect.h}, text, kTextLabel, kDim, Align::Right);
         break;
     }
@@ -5208,7 +5209,7 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         const ModHandleSize &sizes = modHandleSize(controller_.editorSettings().handleSize);
         const float radius = hovered || active ? (w.compact ? sizes.dotCompactHover : sizes.dotHover)
                                                : (w.compact ? sizes.dotCompact : sizes.dot);
-        const Color color = kSourceColors[w.a].alpha(mods_.sourceOn(w.a) ? 1.0f : 0.35f);
+        const Color color = kSourceColors[w.a].alpha(mods_.sourceOn(w.a) ? 1.0f : kDimOpacity);
         if (mods_.slotBypassed(w.a, w.b))
             c.strokeCircle(center, radius - 0.6f, color, 1.2f);
         else
@@ -5231,7 +5232,7 @@ void View::paintWidget(Canvas &c, const Widget &w) {
     case Kind::ModsAuxDepth: {
         // The aux depth's number, lit under the mouse and while dragged (the chip and its bar are its aux's).
         char text[16];
-        std::snprintf(text, sizeof(text), "%.0f%%", value(w.param) * 100.0);
+        std::snprintf(text, sizeof(text), "%.0f %%", value(w.param) * 100.0);
         c.text(w.rect, text, kTextLabel, hovered || active ? kText : kDim, Align::Right);
         break;
     }
@@ -5382,10 +5383,10 @@ void View::paintKnob(Canvas &c, const Widget &w) {
             return;
         }
         ring(m, radius + 2.5f, 2.5f,
-             (m.bipolar ? 0.6f : 0.9f) * (mods_.sourceOn(m.source) && !m.bypassed ? 1.0f : 0.3f));
+             (m.bipolar ? 0.6f : 0.9f) * (mods_.sourceOn(m.source) && !m.bypassed ? 1.0f : kDimOpacity));
     });
     for (const Assignment &f : focus)
-        ring(f, radius + 3.0f, 4.0f, mods_.sourceOn(f.source) && !f.bypassed ? 1.0f : 0.4f);
+        ring(f, radius + 3.0f, 4.0f, mods_.sourceOn(f.source) && !f.bypassed ? 1.0f : kDimOpacity);
 
     // The cap, over a shadow where the theme has one; its pointer a line from the middle, or in a flat theme a dot by
     // its rim.
@@ -5506,7 +5507,7 @@ void View::paintRatio(Canvas &c, const Widget &w) {
     auto reach = [&](const Assignment &m, bool wide) {
         const auto [down, up] = modReach(m);
         const float a = along(n + down), b = along(n + up);
-        const float alpha = (mods_.sourceOn(m.source) && !m.bypassed ? 1.0f : 0.35f) * (wide ? 1.0f : 0.8f);
+        const float alpha = (mods_.sourceOn(m.source) && !m.bypassed ? 1.0f : kDimOpacity) * (wide ? 1.0f : 0.8f);
         const float thick = wide ? 4.0f : 2.0f;
         const Color color = kSourceColors[m.source].alpha(alpha);
         c.fillRect({std::min(a, b), kRatioTrack.center().y - thick * 0.5f, std::max(std::abs(b - a), 1.0f), thick},
@@ -5554,10 +5555,13 @@ void View::paintStepper(Canvas &c, const Widget &w) {
     const double v = value(w.param);
     char text[64];
     formatParam(w.param, v, text, sizeof(text));
+    // A unit after the number, a word (" st", " bars"), drawn smaller and dimmer.
     std::string number = text, unit;
-    if (constexpr std::string_view st = " st"; number.size() > st.size() && number.ends_with(st)) {
-        unit = number.substr(number.size() - st.size() + 1);
-        number.resize(number.size() - st.size());
+    if (const size_t space = number.rfind(' ');
+        space != std::string::npos && space > 0 && space + 1 < number.size() &&
+        std::isalpha(static_cast<unsigned char>(number[space + 1]))) {
+        unit = number.substr(space + 1);
+        number.resize(space);
     }
     float size = w.compact ? kTextValue : kTextBody;
     constexpr float kZone = 14.0f; // each end's button (see stepperButton())
@@ -5632,7 +5636,7 @@ void View::paintStepper(Canvas &c, const Widget &w) {
     forEachMod(w.param, [&](const Assignment &m) {
         const auto [down, up] = modReach(m);
         const bool wide = modFocused(m);
-        const float alpha = (mods_.sourceOn(m.source) && !m.bypassed ? 1.0f : 0.35f) * (wide ? 1.0f : 0.8f);
+        const float alpha = (mods_.sourceOn(m.source) && !m.bypassed ? 1.0f : kDimOpacity) * (wide ? 1.0f : 0.8f);
         (wide ? focus : reaches)
             .push_back({{n + std::min(down, up), n + std::max(down, up)}, kSourceColors[m.source].alpha(alpha)});
     });

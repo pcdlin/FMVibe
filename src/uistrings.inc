@@ -703,7 +703,7 @@ STR(HeadingInputs, "INPUTS")
 STR(HeadingOutputs, "OUTPUTS") // over the routes out of an operator, on its I/O tab
 STR(HeadingLevel, "LEVEL")
 STR(HeadingPhase, "PHASE")
-STR(HeadingGrid, "GRID")
+STR(HeadingGrid, "Grid")
 STR(LabelNote, "Note") // under the note source's display
 STR(LabelVelocitySource, "Velocity") // under the velocity source's display
 
@@ -884,12 +884,12 @@ STR(ButtonOverwrite, "Overwrite")
 
 // --- The editor: hints and notes along the panels
 
-STR(HintRouting, "drag edges to connect")
+STR(HintRouting, "drag an edge to connect")
 STR(HintMatrixRows, "rows feed columns")
 STR(HintMatrixDrag, "drag to adjust")
 STR(HintMatrixToggle, "double-click to toggle")
 STR(HintFx, "drag a title to reorder")
-STR(HintFxGraph, "click node: edit  ·  drag node: move  ·  click wire: insert")
+STR(HintFxGraph, "click a node to edit  ·  drag it to move  ·  click a wire to insert")
 STR(HintFxInspector, "Click a node to edit it") // the graph's inspector, with no node to show
 STR(HintSeqEmpty, "Double-click to add a note") // the SEQ view's roll, with no notes
 STR(HintSeqHost, "Follows the host transport") // what each play mode does, the SEQ view's PLAY buttons' tooltips
@@ -902,13 +902,13 @@ STR(TabBandMid, "Mid") // a three-band split's middle band
 STR(ButtonAddToBand, "Add to") // over the band's name (TabBandLow or TabBandHigh)
 // What the note source's and velocity's curves show:
 // A shape or curve, by how a click works on it and whether its points snap:
-STR(HintShape, "{1}  ·  dots: bend  ·  Ctrl: {2}")
-STR(HintShapePoints, "double-click: add/delete  ·  Alt+click: step")
-STR(HintShapeSteps, "click: step  ·  Alt+click: points")
+STR(HintShape, "{1}  ·  Ctrl to {2}")
+STR(HintShapePoints, "double-click to add or delete  ·  Alt+click for a step")
+STR(HintShapeSteps, "click for a step  ·  Alt+click for points")
 STR(HintCtrlSnap, "snap")
-STR(HintCtrlFree, "free")
+STR(HintCtrlFree, "move freely")
 STR(HintPartials, "drag to draw  ·  double-click to silence")
-STR(HintNoSources, "No modulators yet.")
+STR(HintNoSources, "No sources yet")
 
 // The matrix's legend: a cell takes the color of its row, what the route comes from (OUT's column its own).
 STR(LegendFm, "From an operator")
@@ -916,8 +916,8 @@ STR(LegendFeedback, "Diagonal: feedback")
 STR(LegendFilter, "From a filter")
 STR(LegendShaper, "From a shaper")
 STR(LegendOut, "Straight to the output")
-STR(MatrixClick, "Click a name to open it in the inspector.")
-STR(MatrixClickThen, "Click again to toggle.")
+STR(MatrixClick, "click a name to show it in the inspector")
+STR(MatrixClickThen, "click the one shown to switch it off or on")
 
 // The settings dialog.
 STR(SettingsTitle, "Settings")
@@ -928,12 +928,12 @@ STR(SettingsOversamplingWhat, "Runs the voices at a multiple of the sample rate.
 STR(SettingsOversamplingWhy, "Higher values reduce aliasing but use more CPU.")
 STR(SettingsOversamplingSaved, "Not stored in presets.")
 STR(SettingsMpe, "MPE")
-STR(SettingsMpeBend, "BEND") // the member channels' bend range, beside its buttons
+STR(SettingsMpeBend, "Bend") // the member channels' bend range, beside its buttons
 STR(SettingsMpeRange, "{1} st") // a bend range in semitones, on its button
 STR(SettingsMpeWhat, "Requires MPE in the host, unless it sends CLAP note expressions.")
 STR(SettingsMpeSaved, "Not stored in presets.")
 STR(SettingsTuning, "TUNING (MTS-ESP)")
-STR(SettingsMtsRetune, "RETUNE") // beside Note On | Continuous
+STR(SettingsMtsRetune, "Retune") // beside Note On | Continuous
 STR(SettingsMtsNoteOn, "Note On") // a note keeps the tuning it started in
 STR(SettingsMtsContinuous, "Continuous") // held notes follow the tuning as it changes
 STR(SettingsMtsOff, "Off: ignores MTS-ESP masters and MTS SysEx.")
@@ -944,16 +944,16 @@ STR(SettingsMtsUnnamed, "Unnamed scale")
 STR(SettingsMtsUnavailable, "MTS-ESP not supported in the browser demo.")
 STR(SettingsMtsSaved, "Not stored in presets.")
 STR(SettingsTheme, "THEME") // the heading over the settings dialog's theme buttons
-STR(SettingsHue, "HUE") // the theme's main color, beside its slider
+STR(SettingsHue, "Hue") // the theme's main color, beside its slider
 STR(SettingsHueDefault, "Default") // the hue slider left at the theme's own color, after it
-STR(SettingsGlow, "GLOW")
-STR(SettingsLinks, "LINES") // how strongly a source's dashed lines to its targets are drawn, beside its slider
-STR(SettingsGrid, "GRID") // how strongly the SEQ view's roll draws its grid, beside its slider
-STR(SettingsHandles, "HANDLES") // the depth handles' size, beside its buttons
+STR(SettingsGlow, "Glow")
+STR(SettingsLinks, "Lines") // how strongly a source's dashed lines to its targets are drawn, beside its slider
+STR(SettingsGrid, "Grid") // how strongly the SEQ view's roll draws its grid, beside its slider
+STR(SettingsHandles, "Handles") // the depth handles' size, beside its buttons
 STR(SettingsHandlesSmall, "Small")
 STR(SettingsHandlesMedium, "Medium")
 STR(SettingsHandlesLarge, "Large")
-STR(SettingsCards, "CARDS") // whether a flat theme's cards are tinted with their own color, beside its buttons
+STR(SettingsCards, "Cards") // whether a flat theme's cards are tinted with their own color, beside its buttons
 STR(SettingsCardsPlain, "Plain")
 STR(SettingsCardsTinted, "Tinted")
 STR(SettingsLookSaved,"Applies to all instances.")
@@ -1157,13 +1157,13 @@ STR(SummaryFrom, "from {1}")
 STR(SummaryMods, "mods {1}")
 
 // A node within a sentence.
-STR(NodeOperator, "operator {1}")
-STR(NodeFilter, "filter {1}")
-STR(NodeShaper, "shaper {1}")
+STR(NodeOperator, "Operator {1}")
+STR(NodeFilter, "Filter {1}")
+STR(NodeShaper, "Shaper {1}")
 STR(NodeFxIn, "IN") // the effects graph's input, the voices
 STR(NodeFxOut, "OUT") // its output
-STR(NodeSplit, "SPLIT {1}") // a split in the effects graph, by number
-STR(NodeJoin, "JOIN {1}") // a join in the effects graph, by number, as its split's
+STR(NodeSplit, "Split {1}") // a split in the effects graph, by number
+STR(NodeJoin, "Join {1}") // a join in the effects graph, by number, as its split's
 
 // --- The editor: tooltips
 
@@ -1539,7 +1539,7 @@ STR(ModsCountOne, "1 modulation")
 STR(ModsBypassed, "{1} bypassed")
 STR(ModsAtZero, "{1} at 0 %")
 STR(ModsEmpty, "{1} empty") // modulations without a source or a target yet
-STR(HintNoMods, "No modulations yet. Drag a handle onto a knob to add one.")
+STR(HintNoMods, "No modulations yet: drag a handle onto a knob to add one")
 STR(ModsFilterHint, "Filter by source or target")
 STR(ModsMatching, "{1} of {2}") // the rows the filter shows, of all the modulations
 STR(ModsNoMatch, "No modulation matches \"{1}\"")

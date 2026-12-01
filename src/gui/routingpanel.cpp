@@ -29,12 +29,12 @@ using namespace detail;
 namespace {
 
 // How strongly a node shown dim (off, but still wired: see graphNodes()) and its wires and labels are drawn.
-constexpr float kDimNode = 0.4f;
+constexpr float kDimNode = kDimOpacity; // as every dimmed control
 
 // A route's depth as its label shows it.
 std::string percent(double value) {
     char text[16];
-    std::snprintf(text, sizeof(text), "%.0f%%", value * 100.0);
+    std::snprintf(text, sizeof(text), "%.0f %%", value * 100.0); // a space before the unit, as every value's text
     return text;
 }
 
@@ -1011,7 +1011,7 @@ void RoutingPanel::paintMatrixLabels(Canvas &c) {
             return kText;
         // In a flat theme an operator's name takes its own color too, as its cells, its tab and its plate do.
         const Color color = isBoxNode(node) || look.flat ? nodeColor(node) : (node == selected ? kText : kDim);
-        return routing_.nodeOn(node) ? color : (isBoxNode(node) ? color.alpha(0.35f) : kFaint);
+        return routing_.nodeOn(node) ? color : (isBoxNode(node) ? color.alpha(kDimOpacity) : kFaint);
     };
     const Color plate = nodeColor(selected).alpha(routing_.nodeOn(selected) ? 0.22f : 0.1f);
     const Rect first = gridCell(selected, 0), top = gridCell(0, selected); // the first cells of its row and column
@@ -1083,11 +1083,10 @@ void RoutingPanel::paintMatrixLabels(Canvas &c) {
         const int lines = wrapped(kLegendX + 24.0f, y, width - 24.0f, e.text, kTextBody, kDim);
         y += 26.0f + static_cast<float>(lines - 1) * kLineH;
     }
+    // How to work it: hints, as every panel's (its rows, its cells and its names), a line each.
     y += 8.0f;
-    for (const Str note : {Str::MatrixClick, Str::MatrixClickThen})
-        y += static_cast<float>(wrapped(kLegendX, y, width, tr(note), kTextBody, kFaint)) * kLineH + 4.0f;
-    y += 8.0f;
-    for (const Str hint : {Str::HintMatrixRows, Str::HintMatrixDrag, Str::HintMatrixToggle})
+    for (const Str hint :
+         {Str::HintMatrixRows, Str::HintMatrixDrag, Str::HintMatrixToggle, Str::MatrixClick, Str::MatrixClickThen})
         y += static_cast<float>(wrapped(kLegendX, y, width, tr(hint), kTextLabel, kFaint)) * kLineH;
 }
 
@@ -1447,7 +1446,7 @@ bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
                                : routeColor(w.a, out ? w.a : w.b).alpha(0.12f + (boxes ? 0.5f : 0.55f) * a);
         // The row and column of a node that is off are greyed out; their routes keep their amounts.
         const bool off = !routing_.nodeOn(w.a) || (!out && !routing_.nodeOn(w.b));
-        const float dim = off ? 0.35f : 1.0f;
+        const float dim = off ? kDimOpacity : 1.0f;
         c.fillRect(w.rect, (amount > 0.0 ? fill : kRaised).alpha(dim), kRadiusControl);
         if (w.a == w.b)
             c.strokeRect(w.rect, nodeColor(w.a).alpha(0.35f * dim), 1.0f, kRadiusControl); // feedback diagonal
@@ -1513,7 +1512,7 @@ bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     case Kind::AlgorithmSet: {
         const bool on = algorithmOps_ == w.b;
         host_.paintButtonFace(c, w, on, hovered, kAccent, 0.22f, kRadiusControl);
-        c.text(w.rect, std::to_string(w.b), kTextLabel, on ? litInk(kText) : kDim, Align::Center, on);
+        c.text(w.rect, std::to_string(w.b), kTextLabel, on ? litInk(kText) : hovered ? kText : kDim, Align::Center, on);
         break;
     }
     case Kind::AlgorithmItem: {

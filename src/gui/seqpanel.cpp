@@ -3653,7 +3653,7 @@ void SeqPanel::paintBack(Canvas &c) {
                 c.popLayer();
         }
     } dim(c, !seqOn());
-    c.text({kSeqCardX, kSeqTitleY, 200.0f, 22.0f}, tr(Str::HeadingSequencer), kTextBody, kText, Align::Left, true);
+    c.text({kSeqCardX, kSeqTitleY, 200.0f, 22.0f}, tr(Str::HeadingSequencer), kTextBody, kDim, Align::Left, true); // a heading, as MODULATION
     auto label = [&](float y, Str name, float x = kSeqCardX, float w = 60.0f) {
         c.text({x, y, w, 22.0f}, tr(name), kTextLabel, kDim, Align::Left, true);
     };
@@ -3664,7 +3664,7 @@ void SeqPanel::paintBack(Canvas &c) {
     c.text(kSeqSnapLabel, tr(Str::LabelSeqSnap), kTextLabel, kDim, Align::Right, true);
     // The overview's title; its tiles are widgets (see paintSeqTile()).
     if (full())
-        c.text({kSeqCardX, kSeqOverviewTitleY, 200.0f, 22.0f}, tr(Str::HeadingSeqPatterns), kTextBody, kText,
+        c.text({kSeqCardX, kSeqOverviewTitleY, 200.0f, 22.0f}, tr(Str::HeadingSeqPatterns), kTextBody, kDim,
                Align::Left, true);
 
     // The roll.
@@ -3776,8 +3776,8 @@ void SeqPanel::paintBack(Canvas &c) {
         if (n.slide) // a hook off its end, into the next note
             c.curve({r.right(), r.center().y}, {r.right() + 4.0f, r.center().y}, {r.right() + 6.0f, r.y - 2.0f},
                     kText.alpha(0.8f), 1.2f);
-        if (n.chance < 1.0 && r.w > 26.0f && rh >= 9.0f)
-            c.text({r.x + 3.0f, r.y, r.w - 4.0f, r.h}, std::to_string(std::lround(n.chance * 100.0)) + "%",
+        if (n.chance < 1.0 && r.w > 30.0f && rh >= 9.0f) // room for "50 %"
+            c.text({r.x + 3.0f, r.y, r.w - 4.0f, r.h}, std::to_string(std::lround(n.chance * 100.0)) + " %",
                    kTextSmall, kText, Align::Left);
     }
     paintSeqBends(c, notes);
@@ -4134,7 +4134,7 @@ bool SeqPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
             const std::string text = w.param == paramIndex(SeqParam::Pattern)
                                          ? seqPatternName(w.b)
                                          : std::string(tr(plays[std::clamp(w.b, 0, 2)]));
-            c.text(w.rect, text, kTextLabel, on ? litInk(kText) : kDim, Align::Center, on);
+            c.text(w.rect, text, kTextLabel, on ? litInk(kText) : hovered ? kText : kDim, Align::Center, on);
         }
         return true;
     }
@@ -4312,7 +4312,7 @@ bool SeqPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
             host_.paintButtonFace(c, w, true, hovered, kAccent, 0.22f, kRadiusControl);
         else
             c.fillRect(w.rect, hovered ? wellHover() : wellColor(), kRadiusControl);
-        c.text(w.rect, tr(Str::SwitchFold), kTextLabel, layout.seqFold ? litInk(kText) : kDim, Align::Center,
+        c.text(w.rect, tr(Str::SwitchFold), kTextLabel, layout.seqFold ? litInk(kText) : hovered ? kText : kDim, Align::Center,
                layout.seqFold);
         return true;
     }

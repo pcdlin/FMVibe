@@ -348,8 +348,9 @@ inline Rect filterModelMenuButton(Rect button) {
 // A filter's page: in the row under the summary (where a shaper's curve's list is), its type's list, a place for a
 // family of models' Model list (short, without arrows or icon, as on the filter effect's card) or a morph's notch
 // switch, and its slope's list at the row's right end, each where it is whatever the type, so the type's arrows stay
-// under the mouse; its response under its knobs, then its I/O list (kBoxIoWell). kFilterTypeButton is the whole row,
-// which the type's list opens under.
+// under the mouse; its response under them and its knobs under that, as an operator's page and an effect's card have
+// their display over their knobs, then its I/O list (kBoxIoWell). kFilterTypeButton is the whole row, which the
+// type's list opens under.
 constexpr Rect kFilterTypeButton{kInspector.x + 16.0f, kInspector.y + 62.0f, kInspector.w - 32.0f, 22.0f};
 constexpr float kFilterRowSlopeW = 64.0f, kFilterRowModelW = 58.0f, kFilterRowGap = 6.0f;
 inline Rect filterRowSlopeButton() {
@@ -367,8 +368,10 @@ inline Rect filterTypeButton() {
 // A Formant or Morph filter's six knobs (its Vowel or Morph after Resonance), a little smaller and closer together
 // than the five the others have.
 constexpr float kFilterSixKnobD = 30.0f;
+// A filter's and a shaper's display under their lists' row, and their knobs' row under it.
+constexpr float kBoxDisplayY = kInspector.y + 92.0f, kBoxKnobsY = kInspector.y + 202.0f;
 inline Point filterSixKnob(int i) {
-    return {kInspector.x + 29.0f + i * 48.0f, kInspector.y + 110.0f};
+    return {kInspector.x + 29.0f + i * 48.0f, kBoxKnobsY};
 }
 // A filter type's icon before its name, on a type list's button or one of its rows.
 inline Rect filterTypeIconRect(Rect row) {
@@ -376,11 +379,11 @@ inline Rect filterTypeIconRect(Rect row) {
 }
 // A filter's response and a shaper's curve, alike, centered on the page, narrower than it so neither is stretched flat.
 constexpr float kBoxDisplayW = 184.0f;
-constexpr Rect kFilterDisplay{kInspector.x + 0.5f * (kInspector.w - kBoxDisplayW), kInspector.y + 150.0f, kBoxDisplayW,
-                              84.0f};
+constexpr Rect kFilterDisplay{kInspector.x + 0.5f * (kInspector.w - kBoxDisplayW), kBoxDisplayY, kBoxDisplayW, 84.0f};
 // A shaper's page: its curve's list and the link switch in the row under the summary, with a Custom curve's edit
 // button (a pencil, opening its big editor) and symmetric switch between them, or the Stack curve's Stack stepper,
-// then its transfer curve where a filter's response shows, down to its I/O list (kBoxIoWell).
+// then its transfer curve where a filter's response shows, its knobs under it, as a filter's, then its I/O list
+// (kBoxIoWell).
 constexpr Rect kShaperLinkButton{kInspector.x + kInspector.w - 16.0f - 44.0f, kInspector.y + 62.0f, 44.0f, 22.0f};
 constexpr Rect kShaperSymButton{kShaperLinkButton.x - 50.0f, kShaperLinkButton.y, 44.0f, 22.0f};
 constexpr float kClipEditW = 28.0f; // a Custom curve's edit button beside its list, on a shaper's page and card
@@ -397,8 +400,7 @@ inline Rect shaperModeButton(bool custom, bool stacked = false) {
                                               : 50.0f),
             22.0f};
 }
-constexpr Rect kShaperDisplay{kInspector.x + 0.5f * (kInspector.w - kBoxDisplayW), kInspector.y + 150.0f, kBoxDisplayW,
-                              84.0f};
+constexpr Rect kShaperDisplay{kInspector.x + 0.5f * (kInspector.w - kBoxDisplayW), kBoxDisplayY, kBoxDisplayW, 84.0f};
 // An operator's wave buttons: the common waves, then "..." with a list of the others.
 constexpr OpWave kCommonWaves[] = {OpWave::Sine, OpWave::Triangle, OpWave::Saw, OpWave::Square, OpWave::Noise};
 constexpr OpWave kMoreWaves[] = {OpWave::Pulse,   OpWave::HalfSine, OpWave::AbsSine, OpWave::AltSine,

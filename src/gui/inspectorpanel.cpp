@@ -145,7 +145,7 @@ void InspectorPanel::widgets(std::vector<Widget> &list) const {
     auto knobRow =[&](const int (&params)[5], const char *const (&labels)[5]) {
         for (int i = 0; i < 5; ++i)
             if (params[i] >= 0)
-                knob(params[i], {kInspector.x + 34.0f + i * 58.0f, kInspector.y + 110.0f}, 34.0f, labels[i]);
+                knob(params[i], {kInspector.x + 34.0f + i * 58.0f, kBoxKnobsY}, 34.0f, labels[i]);
     };
     // An operator's block: the left column's two places (-2, -1), then the right column's four (see opKnobCenter()).
     auto opKnobRow = [&](const int (&params)[6], const char *const (&labels)[6]) {
@@ -225,7 +225,7 @@ void InspectorPanel::widgets(std::vector<Widget> &list) const {
         const Str labels[] = {Str::LabelDrive, Str::LabelOutput, Str::LabelMix};
         const float step = (kInspector.w - 32.0f) / 4.0f; // as far apart as four were, the three in the middle
         for (int i = 0; i < 3; ++i)
-            knob(params[i], {kInspector.x + 0.5f * kInspector.w + step * static_cast<float>(i - 1), kInspector.y + 110.0f},
+            knob(params[i], {kInspector.x + 0.5f * kInspector.w + step * static_cast<float>(i - 1), kBoxKnobsY},
                  34.0f, tr(labels[i]));
         if (clipMode(value(paramIndex(shaper, ShaperParam::Mode))) == ClipMode::Custom &&
             shapes_.shapeEditing() != shaperCurve(shaper))
@@ -1316,7 +1316,7 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         const bool enabled = routing_.nodeOn(w.a);
         const Color color = nodeColor(w.a);
         // On the lens, the panel's color, as the nodes in the graph are; a switched-off one's not filled.
-        c.fillRect(w.rect, selected ? color.alpha(enabled ? 1.0f : 0.35f) : (hovered ? kTrack : kPanel.alpha(enabled ? 1.0f : 0.0f)),
+        c.fillRect(w.rect, selected ? color.alpha(enabled ? 1.0f : kDimOpacity) : (hovered ? kTrack : kPanel.alpha(enabled ? 1.0f : 0.0f)),
                    kRadiusControl);
         // An enabled node's name takes a little of its color.
         // On its solid fill, in the ink a flat theme's lit switches take.
@@ -1332,7 +1332,7 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         host_.paintButtonFace(c, w, selected, hovered, kAccent, 0.18f, kRadiusControl); // a part of the waves' row
         const std::vector<Point> points =
             waveIcon(static_cast<OpWave>(w.b), {w.rect.x + 6.0f, w.rect.y + 6.0f, w.rect.w - 12.0f, w.rect.h - 12.0f});
-        c.polyline(points.data(), points.size(), selected ? litInk(kAccent) : kDim, 1.5f);
+        c.polyline(points.data(), points.size(), selected ? litInk(kAccent) : hovered ? kText : kDim, 1.5f);
         break;
     }
     case Kind::WaveMore: {

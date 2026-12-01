@@ -819,13 +819,7 @@ void ModsPanel::paintBack(Canvas &c) {
                           hover->a == m.source && hover->b == m.slot && kModsList.contains(host_.mouse()) &&
                           host_.isHovered(*hover)) ||
                          (cascade_ && cascade_->source == m.source && cascade_->slot == m.slot);
-        c.fillRect(r, lit ? kTrack.alpha(0.7f) : kRaised, kRadiusControl);
-        const Rect arrow = modsCell(r, kModsArrow);
-        const Color faint = kFaint;
-        c.line({arrow.x + 1.0f, arrow.center().y}, {arrow.right() - 3.0f, arrow.center().y}, faint, 1.3f);
-        const Point tip{arrow.right() - 2.0f, arrow.center().y};
-        const Point head2[] = {{tip.x - 4.0f, tip.y - 3.5f}, tip, {tip.x - 4.0f, tip.y + 3.5f}};
-        c.polyline(head2, 3, faint, 1.3f);
+        c.fillRect(r, lit ? kTrack.alpha(0.7f) : kRaised, kRadiusControl); // no arrow before the target: a route's has one
         if (m.slot < 0) // an empty modulation: a hollow dot, until it has a source and a target
             c.strokeCircle(modsCell(r, kModsBypass).center(), 3.2f, kFaint, 1.2f);
     }
@@ -1027,7 +1021,7 @@ bool ModsPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         c.fillCircle({w.rect.x + static_cast<float>(amount) * w.rect.w, cy}, hovered || active ? 4.5f : 3.5f,
                      hovered || active ? kText : color);
         char text[16];
-        std::snprintf(text, sizeof(text), "%.0f%%", amount * 100.0);
+        std::snprintf(text, sizeof(text), "%.0f %%", amount * 100.0);
         c.text({w.rect.right() + 4.0f, w.rect.y, 38.0f, w.rect.h}, text, kTextLabel, kDim, Align::Right);
         break;
     }
