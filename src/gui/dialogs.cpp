@@ -13,6 +13,10 @@ namespace fmvibe::gui {
 
 using namespace detail;
 
+bool View::cardsTintable() const {
+    return kThemes[themeIndex(controller_.editorSettings().theme)].flat;
+}
+
 std::vector<View::Widget> View::settingsWidgets() const {
     const Rect panel = settingsPanel(height());
     std::vector<Widget> list;
@@ -26,19 +30,40 @@ std::vector<View::Widget> View::settingsWidgets() const {
     };
     add(Kind::SettingsBackdrop, {0.0f, 0.0f, View::kWidth, height()}, 0);
     add(Kind::SettingsBackdrop, panel, 1);
-    // Each row of buttons in one pill, as Poly | Mono.
+    for (int tab = 0; tab < kSettingsTabCount; ++tab)
+        add(Kind::SettingsTab, settingsTab(panel, tab), -1, tab);
+    add(Kind::SettingsManual, settingsManual(panel));
+    add(Kind::SettingsClose, settingsClose(panel));
+    // Each row of buttons in one pill, as Poly | Mono. ENGINE: the oversampling and MPE.
     size_t row = list.size();
-    for (int i = 0; i < static_cast<int>(std::size(kOversamplingFactors)); ++i)
-        add(Kind::SettingsOption, settingsOption(panel, i), -1, kOversamplingFactors[i]);
-    mergeButtons(list, row);
-    row = list.size();
-    for (int on = 0; on < 2; ++on)
-        add(Kind::SettingsMpe, settingsMpe(panel, on), -1, on);
-    mergeButtons(list, row);
-    row = list.size();
-    for (int i = 0; i < static_cast<int>(std::size(kMpeBendRanges)); ++i)
-        add(Kind::SettingsMpeRange, settingsMpeRange(panel, i), -1, kMpeBendRanges[i]);
-    mergeButtons(list, row);
+    if (settingsTab_ == kSettingsEngineTab) {
+        for (int i = 0; i < static_cast<int>(std::size(kOversamplingFactors)); ++i)
+            add(Kind::SettingsOption, settingsOption(panel, i), -1, kOversamplingFactors[i]);
+        mergeButtons(list, row);
+        row = list.size();
+        for (int on = 0; on < 2; ++on)
+            add(Kind::SettingsMpe, settingsMpe(panel, on), -1, on);
+        mergeButtons(list, row);
+        row = list.size();
+        for (int i = 0; i < static_cast<int>(std::size(kMpeBendRanges)); ++i)
+            add(Kind::SettingsMpeRange, settingsMpeRange(panel, i), -1, kMpeBendRanges[i]);
+        mergeButtons(list, row);
+        row = list.size();
+        // TUNING's, disabled in a host without MTS-ESP (the browser demo).
+        for (int on = 0; on < 2; ++on) {
+            add(Kind::SettingsMts, settingsMts(panel, on), -1, on);
+            list.back().disabled = !controller_.offersTuning();
+        }
+        mergeButtons(list, row);
+        row = list.size();
+        for (int continuous = 0; continuous < 2; ++continuous) {
+            add(Kind::SettingsMtsRetune, settingsMtsRetune(panel, continuous), -1, continuous);
+            list.back().disabled = !controller_.offersTuning();
+        }
+        mergeButtons(list, row);
+        return list;
+    }
+    // VISUAL: the themes, the sliders, the depth handles' size and the cards.
     for (int i = 0; i < kThemeCount; ++i)
         add(Kind::SettingsTheme, settingsTheme(panel, i), -1, i);
     add(Kind::SettingsHue, settingsHue(panel));
@@ -49,7 +74,12 @@ std::vector<View::Widget> View::settingsWidgets() const {
     for (int size = 0; size < kModHandleSizeCount; ++size)
         add(Kind::SettingsHandles, settingsHandles(panel, size), -1, size);
     mergeButtons(list, row);
-    add(Kind::SettingsClose, settingsClose(panel));
+    row = list.size();
+    for (int tinted = 0; tinted < 2; ++tinted) {
+        add(Kind::SettingsCards, settingsCards(panel, tinted), -1, tinted);
+        list.back().disabled = !cardsTintable(); // dimmed, and the mouse passes it by
+    }
+    mergeButtons(list, row);
     return list;
 }
 
@@ -70,74 +100,141 @@ void View::paintSettings(Canvas &c) {
     paintDialogPanel(c, panel);
     c.text({panel.x + 24.0f, panel.y + 14.0f, 200.0f, 24.0f}, tr(Str::SettingsTitle), kTextHeading, kText, Align::Left, true);
     c.line({panel.x + 1.0f, panel.y + 50.5f}, {panel.right() - 1.0f, panel.y + 50.5f}, kBorder, 1.0f);
-    c.text({panel.x + 24.0f, panel.y + 60.0f, 200.0f, 16.0f}, tr(Str::SettingsOversampling), kTextLabel, kFaint, Align::Left,
-           true);
-    c.text({panel.x + 24.0f, panel.y + 122.0f, panel.w - 48.0f, 16.0f},
-           tr(Str::SettingsOversamplingWhat), kTextLabel, kDim, Align::Left);
-    c.text({panel.x + 24.0f, panel.y + 140.0f, panel.w - 48.0f, 16.0f},
-           tr(Str::SettingsOversamplingWhy), kTextLabel, kDim, Align::Left);
-    c.text({panel.x + 24.0f, panel.y + 158.0f, panel.w - 48.0f, 16.0f},
-           tr(Str::SettingsOversamplingSaved), kTextLabel, kFaint, Align::Left);
-    // MPE: Off | On, then BEND and its ranges, and what it does under them.
-    const float mpeY = panel.y + kSettingsMpeY;
-    c.line({panel.x + 24.0f, mpeY + 0.5f}, {panel.right() - 24.0f, mpeY + 0.5f}, kBorder, 1.0f);
-    c.text({panel.x + 24.0f, mpeY + 8.0f, 200.0f, 16.0f}, tr(Str::SettingsMpe), kTextLabel, kFaint, Align::Left, true);
-    c.text(settingsMpeBendLabel(panel), tr(Str::SettingsMpeBend), kTextLabel, controller_.mpe() ? kDim : kFaint,
-           Align::Left, true);
-    c.text({panel.x + 24.0f, mpeY + 66.0f, panel.w - 48.0f, 16.0f}, tr(Str::SettingsMpeWhat), kTextLabel, kDim,
-           Align::Left);
-    c.text({panel.x + 24.0f, mpeY + 84.0f, panel.w - 48.0f, 16.0f}, tr(Str::SettingsMpeWhy), kTextLabel, kDim,
-           Align::Left);
-    c.text({panel.x + 24.0f, mpeY + 102.0f, panel.w - 48.0f, 16.0f}, tr(Str::SettingsMpeSaved), kTextLabel, kFaint,
-           Align::Left);
-    // LOOK: the themes, their main color's hue, the glow, the sources' lines and the depth handles' size.
-    const float lookY = panel.y + kSettingsLookY;
-    c.line({panel.x + 24.0f, lookY + 0.5f}, {panel.right() - 24.0f, lookY + 0.5f}, kBorder, 1.0f);
-    c.text({panel.x + 24.0f, lookY + 8.0f, 200.0f, 16.0f}, tr(Str::SettingsLook), kTextLabel, kFaint, Align::Left, true);
-    // A slider's name before it, and its amount after (Off at 0).
-    auto slider = [&](Rect track, Str name, float amount) {
-        c.text({panel.x + 24.0f, track.y, kSettingsLabelW, track.h}, tr(name), kTextLabel, kDim, Align::Left, true);
-        char text[16];
-        std::snprintf(text, sizeof(text), "%.0f %%", amount * 100.0f);
-        c.text({track.right() + 14.0f, track.y, panel.right() - 24.0f - track.right() - 14.0f, track.h},
-               amount > 0.0f ? text : tr(Str::ValueOff), kTextLabel, amount > 0.0f ? kText : kDim, Align::Left);
-    };
-    { // HUE, and its hue in degrees after it, or Default while it is the theme's own
-        const Rect track = settingsHue(panel);
-        c.text({panel.x + 24.0f, track.y, kSettingsLabelW, track.h}, tr(Str::SettingsHue), kTextLabel, kDim, Align::Left,
+    // The tabs' line, under VISUAL and ENGINE (painted with the widgets below).
+    c.line({panel.x + 1.0f, panel.y + kSettingsBodyY + 0.5f}, {panel.right() - 1.0f, panel.y + kSettingsBodyY + 0.5f},
+           kBorder, 1.0f);
+    if (settingsTab_ == kSettingsEngineTab) {
+        // ENGINE: OVERSAMPLING and what it does under its buttons.
+        const float bodyY = panel.y + kSettingsBodyY;
+        c.text({panel.x + 24.0f, bodyY + 10.0f, 200.0f, 16.0f}, tr(Str::SettingsOversampling), kTextLabel, kFaint,
+               Align::Left, true);
+        c.text({panel.x + 24.0f, bodyY + 72.0f, panel.w - 48.0f, 16.0f}, tr(Str::SettingsOversamplingWhat), kTextLabel,
+               kDim, Align::Left);
+        c.text({panel.x + 24.0f, bodyY + 90.0f, panel.w - 48.0f, 16.0f}, tr(Str::SettingsOversamplingWhy), kTextLabel,
+               kDim, Align::Left);
+        c.text({panel.x + 24.0f, bodyY + 108.0f, panel.w - 48.0f, 16.0f}, tr(Str::SettingsOversamplingSaved), kTextLabel,
+               kFaint, Align::Left);
+        // MPE: Off | On, then BEND and its ranges, and what it does under them.
+        const float mpeY = panel.y + kSettingsMpeY;
+        c.line({panel.x + 24.0f, mpeY + 0.5f}, {panel.right() - 24.0f, mpeY + 0.5f}, kBorder, 1.0f);
+        c.text({panel.x + 24.0f, mpeY + 8.0f, 200.0f, 16.0f}, tr(Str::SettingsMpe), kTextLabel, kFaint, Align::Left, true);
+        c.text(settingsMpeBendLabel(panel), tr(Str::SettingsMpeBend), kTextLabel, controller_.mpe() ? kDim : kFaint,
+               Align::Left, true);
+        c.text({panel.x + 24.0f, mpeY + 66.0f, panel.w - 48.0f, 16.0f}, tr(Str::SettingsMpeWhat), kTextLabel, kDim,
+               Align::Left);
+        c.text({panel.x + 24.0f, mpeY + 84.0f, panel.w - 48.0f, 16.0f}, tr(Str::SettingsMpeSaved), kTextLabel, kFaint,
+               Align::Left);
+        // TUNING: MTS-ESP Off | On, then RETUNE's Note On | Continuous, and under them where the tuning comes from.
+        const float tuningY = panel.y + kSettingsTuningY;
+        c.line({panel.x + 24.0f, tuningY + 0.5f}, {panel.right() - 24.0f, tuningY + 0.5f}, kBorder, 1.0f);
+        c.text({panel.x + 24.0f, tuningY + 8.0f, 200.0f, 16.0f}, tr(Str::SettingsTuning), kTextLabel, kFaint,
+               Align::Left, true);
+        const bool tuning = controller_.offersTuning();
+        c.text(settingsMtsRetuneLabel(panel), tr(Str::SettingsMtsRetune), kTextLabel,
+               tuning && controller_.mtsOn() ? kDim : kFaint, Align::Left, true);
+        {
+            const TuningStatus &status = tuning_;
+            const Rect line{panel.x + 24.0f, tuningY + 66.0f, panel.w - 48.0f, 16.0f};
+            if (!tuning)
+                c.text(line, tr(Str::SettingsMtsUnavailable), kTextLabel, kDim, Align::Left);
+            else if (!controller_.mtsOn())
+                c.text(line, tr(Str::SettingsMtsOff), kTextLabel, kDim, Align::Left);
+            else if (status.source == TuningSource::Standard || status.source == TuningSource::Patch)
+                c.text(line, tr(Str::SettingsMtsNone), kTextLabel, kDim, Align::Left);
+            else { // a dot, lit for a master, then where the tuning comes from and the scale's name
+                const bool master = status.source == TuningSource::Master;
+                c.fillCircle({line.x + 3.5f, line.center().y}, 3.5f, master ? kAccent : kDim);
+                const std::string scale =
+                    status.scale.empty() ? std::string(tr(Str::SettingsMtsUnnamed)) : status.scale;
+                const std::string from(tr(master ? Str::SettingsMtsMaster : Str::SettingsMtsSysEx));
+                const float fromW = c.textWidth(from, kTextLabel);
+                c.text({line.x + 13.0f, line.y, fromW + 1.0f, line.h}, from, kTextLabel, kDim, Align::Left);
+                c.text({line.x + 17.0f + fromW, line.y, line.w - 17.0f - fromW, line.h}, scale, kTextLabel, kText,
+                       Align::Left, true);
+            }
+        }
+        c.text({panel.x + 24.0f, tuningY + 84.0f, panel.w - 48.0f, 16.0f}, tr(Str::SettingsMtsSaved), kTextLabel,
+               kFaint, Align::Left);
+    } else {
+        // VISUAL: THEME and the themes, their main color's hue, the glow, the sources' lines, the roll's grid, the depth handles'
+        // size and the cards.
+        const float lookY = panel.y + kSettingsLookY;
+        c.text({panel.x + 24.0f, lookY + 8.0f, 200.0f, 16.0f}, tr(Str::SettingsTheme), kTextLabel, kFaint, Align::Left,
                true);
-        const double hue = shownHue();
-        char text[16];
-        std::snprintf(text, sizeof(text), "%.0f\xC2\xB0", hue * 360.0);
-        c.text({track.right() + 14.0f, track.y, panel.right() - 24.0f - track.right() - 14.0f, track.h},
-               hue >= 0.0 ? text : tr(Str::SettingsHueDefault), kTextLabel, hue >= 0.0 ? kText : kDim, Align::Left);
+        // A slider's name before it, and its amount after (Off at 0).
+        auto slider = [&](Rect track, Str name, float amount) {
+            c.text({panel.x + 24.0f, track.y, kSettingsLabelW, track.h}, tr(name), kTextLabel, kDim, Align::Left, true);
+            char text[16];
+            std::snprintf(text, sizeof(text), "%.0f %%", amount * 100.0f);
+            c.text({track.right() + 14.0f, track.y, panel.right() - 24.0f - track.right() - 14.0f, track.h},
+                   amount > 0.0f ? text : tr(Str::ValueOff), kTextLabel, amount > 0.0f ? kText : kDim, Align::Left);
+        };
+        { // HUE, and its hue in degrees after it, or Default while it is the theme's own
+            const Rect track = settingsHue(panel);
+            c.text({panel.x + 24.0f, track.y, kSettingsLabelW, track.h}, tr(Str::SettingsHue), kTextLabel, kDim,
+                   Align::Left, true);
+            const double hue = shownHue();
+            char text[16];
+            std::snprintf(text, sizeof(text), "%.0f\xC2\xB0", hue * 360.0);
+            c.text({track.right() + 14.0f, track.y, panel.right() - 24.0f - track.right() - 14.0f, track.h},
+                   hue >= 0.0 ? text : tr(Str::SettingsHueDefault), kTextLabel, hue >= 0.0 ? kText : kDim, Align::Left);
+        }
+        slider(settingsGlow(panel), Str::SettingsGlow, shownGlow());
+        slider(settingsLinks(panel), Str::SettingsLinks, shownLinks());
+        slider(settingsGrid(panel), Str::SettingsGrid, shownGrid());
+        const Rect handles = settingsHandles(panel, 0);
+        c.text({panel.x + 24.0f, handles.y, kSettingsLabelW, handles.h}, tr(Str::SettingsHandles), kTextLabel, kDim,
+               Align::Left, true);
+        // CARDS, faint in a theme that outlines its cards, where tinting does nothing (its buttons disabled).
+        const Rect cards = settingsCards(panel, 0);
+        c.text({panel.x + 24.0f, cards.y, kSettingsLabelW, cards.h}, tr(Str::SettingsCards), kTextLabel,
+               cardsTintable() ? kDim : kFaint, Align::Left, true);
+        c.text({panel.x + 24.0f, lookY + 278.0f, panel.w - 48.0f, 16.0f}, tr(Str::SettingsLookSaved), kTextLabel, kFaint,
+               Align::Left);
     }
-    slider(settingsGlow(panel), Str::SettingsGlow, shownGlow());
-    slider(settingsLinks(panel), Str::SettingsLinks, shownLinks());
-    slider(settingsGrid(panel), Str::SettingsGrid, shownGrid());
-    const Rect handles = settingsHandles(panel, 0);
-    c.text({panel.x + 24.0f, handles.y, kSettingsLabelW, handles.h}, tr(Str::SettingsHandles), kTextLabel, kDim,
-           Align::Left, true);
-    c.text({panel.x + 24.0f, lookY + 244.0f, panel.w - 48.0f, 16.0f}, tr(Str::SettingsLookSaved), kTextLabel, kFaint,
-           Align::Left);
-    // The version and the license, at the bottom.
-    c.line({panel.x + 24.0f, lookY + 270.5f}, {panel.right() - 24.0f, lookY + 270.5f}, kBorder, 1.0f);
-    const Rect about{panel.x + 24.0f, lookY + 278.0f, panel.w - 48.0f, 16.0f};
+    // The version and the license, at the bottom of either tab.
+    const float footY = panel.y + kSettingsFootY;
+    c.line({panel.x + 24.0f, footY + 0.5f}, {panel.right() - 24.0f, footY + 0.5f}, kBorder, 1.0f);
+    const Rect about{panel.x + 24.0f, footY + 8.0f, panel.w - 48.0f, 16.0f};
     c.text(about, trf(Str::SettingsVersion, {FMVIBE_VERSION}), kTextLabel, kFaint, Align::Left, true);
     c.text(about, tr(Str::SettingsLicense), kTextLabel, kDim, Align::Right);
-    for (const Widget &w : settingsWidgets())
+    // A disabled one (CARDS' buttons in a theme that outlines its cards) under a layer, as the editor dims its disabled
+    // widgets.
+    for (const Widget &w : settingsWidgets()) {
+        if (w.disabled)
+            c.pushLayer({0.0f, 0.0f}, kDimOpacity, w.rect.inset(-2.0f));
         paintWidget(c, w);
+        if (w.disabled)
+            c.popLayer();
+    }
 }
 
-// Save only for a preset loaded from a file and changed since; Save As for any preset, but for Init only once changed.
+// Save only once the patch has changed since its preset (or Init, where it saves as a new preset, as Save As does);
+// Save As for any preset, but for Init only once changed.
 bool View::presetActionOn(PresetAction action) const {
     switch (action) {
     case PresetAction::Save:
-        return controller_.presetHasFile() && controller_.patchEdited();
+        return controller_.patchEdited();
     case PresetAction::SaveAs:
         return controller_.presetHasFile() || controller_.patchEdited();
     default:
         return true;
+    }
+}
+
+void View::pressPreset(PresetAction action) {
+    if (!presetActionOn(action))
+        return;
+    const bool overwrites = presetStore().writesPresetFiles() && presetStore().presetWritable();
+    const bool ask = action == PresetAction::Save     ? overwrites
+                     : action == PresetAction::SaveAs ? false
+                                                      : controller_.patchEdited();
+    if (ask) {
+        confirm_ = static_cast<int>(action);
+        confirmFrom_ = nullptr;
+        hover_.reset();
+    } else {
+        runPreset(action);
     }
 }
 
@@ -147,11 +244,11 @@ void View::runPreset(PresetAction action) {
         presetStore().resetPreset();
         break;
     case PresetAction::Load: // a file (a preset from the library loads through the browser: see PresetBrowser)
-        presetStore().choosePreset(false);
+        presetStore().choosePreset(PresetDialog::Load);
         break;
-    case PresetAction::Save: // over the preset's file; with none to write (the demo, a factory preset), as Save As
+    case PresetAction::Save: // over the preset's file; with none to write (the demo, Init, a factory preset), as Save As
         if (!presetStore().writesPresetFiles())
-            presetStore().choosePreset(true);
+            presetStore().choosePreset(PresetDialog::Save);
         else if (!presetStore().presetWritable())
             presets_.openSave();
         else if (!controller_.overwritePreset()) // saved, it says nothing: Save greys out again
@@ -161,9 +258,48 @@ void View::runPreset(PresetAction action) {
         if (presetStore().writesPresetFiles())
             presets_.openSave();
         else
-            presetStore().choosePreset(true);
+            presetStore().choosePreset(PresetDialog::Save);
+        break;
+    case PresetAction::ImportDx7: // sysex files, whose first voice replaces the patch
+        presetStore().choosePreset(PresetDialog::ImportDx7);
+        break;
+    case PresetAction::ImportOverwrite: { // the sysex files picked, over the folders earlier imports made
+        const std::string said = importDx7Said(presetStore().importDx7(importPaths_), importPaths_.size());
+        if (!said.empty())
+            flash(said);
         break;
     }
+    }
+}
+
+std::string View::importDx7Said(int imported, size_t picked) {
+    if (imported <= 0)
+        return tr(picked > 1 ? Str::DialogNotDx7Files : Str::DialogNotDx7);
+    if (static_cast<size_t>(imported) < picked)
+        return trf(Str::DialogDx7Skipped,
+                   {std::to_string(picked - static_cast<size_t>(imported)), std::to_string(picked)});
+    return {};
+}
+
+bool View::askImportOverwrite(const std::vector<std::wstring> &paths) {
+    std::string folder;
+    int folders = 0;
+    for (const std::wstring &path : paths) {
+        std::string existing = presetStore().existingDx7Folder(path);
+        if (existing.empty())
+            continue;
+        if (folders++ == 0)
+            folder = std::move(existing);
+    }
+    if (folders == 0)
+        return false;
+    importPaths_ = paths;
+    importFolder_ = std::move(folder);
+    importFolders_ = folders;
+    confirm_ = static_cast<int>(PresetAction::ImportOverwrite);
+    confirmFrom_ = nullptr;
+    hover_.reset();
+    return true;
 }
 
 // What a panel's question says is the panel's (the preset browser's: the preset picked from the library that replaces
@@ -177,6 +313,8 @@ std::string View::confirmWhat() const {
         return tr(Str::ConfirmInit);
     if (confirm_ == static_cast<int>(PresetAction::Save))
         return tr(Str::ConfirmOverwrite);
+    if (confirm_ == static_cast<int>(PresetAction::ImportOverwrite))
+        return tr(importFolders_ > 1 ? Str::ConfirmImportFoldersExist : Str::ConfirmImportExists);
     return std::string();
 }
 
@@ -201,8 +339,14 @@ bool View::dialogOpen() const {
 }
 
 bool View::dialogKey(Key key) {
-    if (typing_ || !dialogOpen() || (key != Key::Enter && key != Key::Escape))
+    if (typing_ || (key != Key::Enter && key != Key::Escape))
         return false;
+    if (!dialogOpen()) { // an open list or menu closes at Escape, as at a click around it
+        if (key != Key::Escape || !popupTakesEscape())
+            return false;
+        closeMenus();
+        return true;
+    }
     // The panels' (the preset browser's info card and the browser itself, the panel of algorithms).
     if (!settingsOpen_ && confirm_ < 0)
         for (Panel *panel : panels_)
@@ -364,6 +508,24 @@ void TextField::selectWord(float x) {
     caret = to;
 }
 
+size_t TextField::wordBefore(std::string_view text, size_t at) {
+    at = std::min(at, text.size());
+    while (at > 0 && text[at - 1] == ' ')
+        --at;
+    while (at > 0 && text[at - 1] != ' ')
+        --at;
+    return at;
+}
+
+size_t TextField::wordAfter(std::string_view text, size_t at) {
+    at = std::min(at, text.size());
+    while (at < text.size() && text[at] != ' ')
+        ++at;
+    while (at < text.size() && text[at] == ' ')
+        ++at;
+    return at;
+}
+
 bool TextField::key(Key key, bool extend) {
     const auto [from, to] = selection();
     // The caret to `at`; extending (Shift held), the selection grows or shrinks with it, else there is none.
@@ -389,6 +551,12 @@ bool TextField::key(Key key, bool extend) {
         break;
     case Key::Right:
         moveTo(from != to && !extend ? to : after(caret));
+        break;
+    case Key::WordLeft: // from the caret, as a text field does with Ctrl, a selection or not
+        moveTo(wordBefore(text, caret));
+        break;
+    case Key::WordRight:
+        moveTo(wordAfter(text, caret));
         break;
     case Key::Home:
         moveTo(0);
@@ -534,11 +702,14 @@ void View::paintConfirm(Canvas &c) {
     const Rect panel = bands ? confirmBandsPanel(height()) : confirmPanel(height(), confirmShorter());
     paintDialogPanel(c, panel);
     const bool overwrite = confirm_ == static_cast<int>(PresetAction::Save);
+    const bool import = confirm_ == static_cast<int>(PresetAction::ImportOverwrite);
     // What goes, undo brings back; or a category or folder, which nothing of the patch's needs.
     const bool clear = words && !words->saveFirst;
     c.text({panel.x + 24.0f, panel.y + 18.0f, panel.w - 48.0f, 22.0f},
            words       ? words->title
            : overwrite ? trf(Str::ConfirmOverwriteTitle, {presetStore().presetName()})
+           : import    ? (importFolders_ > 1 ? trf(Str::ConfirmImportFoldersTitle, {std::to_string(importFolders_)})
+                                             : trf(Str::ConfirmOverwriteTitle, {folderLabel(importFolder_)}))
                        : std::string(tr(Str::ConfirmTitle)),
            kTextHeading, kText, Align::Left, true);
     float y = panel.y + 48.0f;
@@ -546,7 +717,11 @@ void View::paintConfirm(Canvas &c) {
         c.text({panel.x + 24.0f, y, panel.w - 48.0f, 16.0f}, what, kTextLabel, kDim, Align::Left);
         y += kConfirmLine;
     }
-    if (!overwrite && !clear) // nothing is thrown away by overwriting but the file, nor by clearing (undo has it)
+    if (import) // the patch was asked about before the file was picked
+        c.text({panel.x + 24.0f, y, panel.w - 48.0f, 16.0f},
+               tr(importFolders_ > 1 ? Str::ConfirmImportFoldersOverwrite : Str::ConfirmImportOverwrite), kTextLabel,
+               kDim, Align::Left);
+    else if (!overwrite && !clear) // nothing is thrown away by overwriting but the file, nor by clearing (undo has it)
         c.text({panel.x + 24.0f, y, panel.w - 48.0f, 16.0f}, tr(Str::ConfirmSaveFirst), kTextLabel, kDim, Align::Left);
     for (const Widget &w : confirmWidgets())
         paintWidget(c, w);

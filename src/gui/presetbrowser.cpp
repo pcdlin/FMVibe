@@ -1,4 +1,4 @@
-// The preset bar's info and its card, the preset browser and the Save dialog: what the editor shows of the preset
+// The preset bar's info and its card, the preset browser and the Save sheet: what the editor shows of the preset
 // library and of a preset's info (see PresetInfo), as a panel of the editor (see presetbrowser.h).
 #include "presetbrowser.h"
 
@@ -138,9 +138,22 @@ std::string fitted(Canvas &c, const std::string &text, float size, bool bold, fl
     return {};
 }
 
-// A folder's last part, or `top` for the preset folder itself.
-std::string folderName(const std::string &folder, std::string_view top) {
-    return folder.empty() ? std::string(top) : folder.substr(folder.rfind('/') + 1);
+// A folder's last part, or User or Import for those themselves.
+std::string folderName(const std::string &folder) {
+    if (rootFolder(folder))
+        return tr(folder.empty() ? Str::PresetsUser : Str::PresetsImport);
+    return folder.substr(folder.rfind('/') + 1);
+}
+
+// How deep a folder is in the tree: User and Import at the top, the preset folder's subfolders under User.
+int folderDepth(const std::string &folder) {
+    const int slashes = static_cast<int>(std::count(folder.begin(), folder.end(), '/'));
+    return folder.empty() ? 0 : importFolder(folder) ? slashes : slashes + 1;
+}
+
+// A folder as a search finds it: the preset folder's by its parts, Import's by its name and its parts.
+std::string searchedFolder(const std::string &folder) {
+    return importFolder(folder) ? tr(Str::PresetsImport) + folder.substr(kImportFolder.size()) : folder;
 }
 
 // A star: filled while it is a favorite, else outlined.
@@ -200,12 +213,6 @@ Color buttonFace(Canvas &c, Rect r, bool primary, bool hovered, bool enabled = t
     return enabled ? (hovered ? kText : kDim) : kFaint;
 }
 
-// An x, to close.
-void paintCross(Canvas &c, Point m, float r, Color color) {
-    c.line({m.x - r, m.y - r}, {m.x + r, m.y + r}, color, 1.5f);
-    c.line({m.x - r, m.y + r}, {m.x + r, m.y - r}, color, 1.5f);
-}
-
 // A caret on a popup's top edge, pointing up at what opened it.
 void paintCaret(Canvas &c, Rect panel, float x) {
     const Point tip[] = {{x - 7.0f, panel.y + 0.5f}, {x, panel.y - 6.5f}, {x + 7.0f, panel.y + 0.5f}};
@@ -214,11 +221,28 @@ void paintCaret(Canvas &c, Rect panel, float x) {
         c.polyline(tip, 3, kBorder, 1.0f);
 }
 
+// The preset `presets[index]` names, copied (a scan of the library moves the others in the list), if there is one.
+std::optional<PresetEntry> entryAt(const std::vector<PresetEntry> &presets, int index) {
+    if (index < 0 || index >= static_cast<int>(presets.size()))
+        return std::nullopt;
+    return presets[static_cast<size_t>(index)];
+}
+
+// Where `entry` is in `presets` (by its folder and name), or -1: a pick found again once the library has been scanned.
+int indexOfEntry(const std::vector<PresetEntry> &presets, const std::optional<PresetEntry> &entry) {
+    if (!entry)
+        return -1;
+    for (size_t i = 0; i < presets.size(); ++i)
+        if (presets[i].factory == entry->factory && presets[i].folder == entry->folder && presets[i].name == entry->name)
+            return static_cast<int>(i);
+    return -1;
+}
+
 } // namespace
 
 PresetBrowser::PresetBrowser(PanelHost &host) : host_(host) {}
 
-// --- What it shows over the editor: the info card, the browser, the Save dialog and the name form over it, each
+// --- What it shows over the editor: the info card, the browser, the Save sheet and the name form over it, each
 // over the one before; the topmost takes every click.
 
 bool PresetBrowser::modal() const {
@@ -278,11 +302,8 @@ void PresetBrowser::paintPresetBar(Canvas &c, const Widget &w, bool hovered) {
     c.fillRect(w.rect, lit ? kTrack : kRaised, kRadiusControl);
     if (outlined())
         c.strokeRect(w.rect, browserOpen_ ? kAccent : kBorder, 1.0f, kRadiusControl);
-    const Point m{w.rect.right() - 14.0f, w.rect.center().y};
-    const Point chevron[] = {{m.x - 4.0f, m.y + (browserOpen_ ? 2.0f : -2.0f)},
-                             {m.x, m.y + (browserOpen_ ? -2.5f : 2.5f)},
-                             {m.x + 4.0f, m.y + (browserOpen_ ? 2.0f : -2.0f)}};
-    c.polyline(chevron, 3, lit ? kText : kDim, 1.5f);
+    paintChevron(c, {w.rect.right() - 14.0f, w.rect.center().y}, lit ? kText : kDim,
+                 browserOpen_ ? ChevronWay::Up : ChevronWay::Down);
     const bool hasFile = controller().presetHasFile();
     const PresetInfo &info = controller().layout().presetInfo;
     const float y = w.rect.center().y;
@@ -368,7 +389,7 @@ void PresetBrowser::paintInfoCard(Canvas &c) {
     if (factory)
         append(tr(Str::PresetsFactory));
     else if (index >= 0 && index < static_cast<int>(presets.size()))
-        append(folderName(presets[index].folder, tr(Str::PresetsUser)));
+        append(folderName(presets[index].folder));
     if (controller().layout().savedTempo > 0.0f) {
         char bpm[16];
         std::snprintf(bpm, sizeof(bpm), "%g", std::round(controller().layout().savedTempo * 10.0f) / 10.0f);
@@ -401,69 +422,60 @@ int PresetBrowser::browserVisible() const {
     return std::max(static_cast<int>((browserListArea().h + 2.0f) / kRowH), 1);
 }
 
+int PresetBrowser::browserListEnd() const {
+    return std::max(static_cast<int>(browserRows().size()) - browserVisible(), 0);
+}
+
+Rect PresetBrowser::browserListTrack() const {
+    const Rect area = browserListArea();
+    return {area.right() + 4.0f, area.y, 6.0f, area.h};
+}
+
+Rect PresetBrowser::browserListThumb() const {
+    const Rect track = browserListTrack();
+    const int end = browserListEnd(), shown = browserVisible();
+    // At least as tall as the sidebar's, however many presets it lists.
+    const float h = std::max(track.h * shown / (shown + end), std::min(24.0f, track.h * 0.5f));
+    const int first = std::clamp(browserScroll_, 0, end);
+    return {track.x, track.y + (end > 0 ? (track.h - h) * first / end : 0.0f), track.w, h};
+}
+
+// On the preset's folder (Factory for a factory preset), every category shown, scrolled to the preset. With none (Init,
+// or a file from elsewhere), where this editor's browser was left, Factory to begin with.
 void PresetBrowser::openBrowser(int preset) {
-    presetStore().rescanPresets();
+    editStore().rescanPresets();
     browserOpen_ = true;
     browserSearching_ = false; // its search takes the keyboard once clicked
     infoCardOpen_ = false;
-    browserCategories_.clear();
     host_.clearField(Field::Browser);
+    browserCategories_.clear();
     const std::vector<PresetEntry> &presets = presetStore().presets();
-    if (preset >= 0 && preset < static_cast<int>(presets.size())) { // a preset to show: in its folder
-        const PresetEntry &entry = presets[preset];
+    const int index = preset >= 0 ? preset : presetStore().presetIndex();
+    if (index >= 0 && index < static_cast<int>(presets.size())) {
+        const PresetEntry &entry = presets[index];
         browserScope_ = entry.factory ? BrowserScope::Factory : BrowserScope::Folder;
         browserFolder_ = entry.folder;
-        rememberBrowserPlace();
-    } else { // where it was left, as the user's settings keep it (Factory to begin with)
-        const std::string place = presetStore().presetBrowserPlace();
-        if (place == "all")
-            browserScope_ = BrowserScope::All;
-        else if (place == "favorites")
-            browserScope_ = BrowserScope::Favorites;
-        else if (place == "recent")
-            browserScope_ = BrowserScope::Recent;
-        else if (place == "factory")
+    } else if (browserScope_ == BrowserScope::Folder && !browserFolder_.empty()) { // a folder since taken away (Import too)
+        const std::vector<std::string> folders = presetStore().presetFolders();
+        if (std::find(folders.begin(), folders.end(), browserFolder_) == folders.end())
             browserScope_ = BrowserScope::Factory;
-        else if (place.starts_with("folder:")) {
-            browserScope_ = BrowserScope::Folder;
-            browserFolder_ = place.substr(7);
-        }
-        if (browserScope_ == BrowserScope::Folder && !browserFolder_.empty()) { // a folder since taken away
-            const std::vector<std::string> folders = presetStore().presetFolders();
-            if (std::find(folders.begin(), folders.end(), browserFolder_) == folders.end())
-                browserScope_ = BrowserScope::Factory;
-        }
     }
     if (browserScope_ == BrowserScope::Folder) { // the folder shown, opened down to it in the tree
         browserOpenFolders_.insert("");
         for (size_t at = browserFolder_.find('/'); at != std::string::npos; at = browserFolder_.find('/', at + 1))
             browserOpenFolders_.insert(browserFolder_.substr(0, at));
     }
-    const int index = preset >= 0 ? preset : presetStore().presetIndex();
     browserPick_ = index;
     browserSideScroll_ = 0.0f;
     revealBrowserRow(index, true);
     host_.resetHover();
 }
 
-void PresetBrowser::rememberBrowserPlace() {
-    switch (browserScope_) {
-    case BrowserScope::All:
-        presetStore().setPresetBrowserPlace("all");
-        break;
-    case BrowserScope::Favorites:
-        presetStore().setPresetBrowserPlace("favorites");
-        break;
-    case BrowserScope::Recent:
-        presetStore().setPresetBrowserPlace("recent");
-        break;
-    case BrowserScope::Factory:
-        presetStore().setPresetBrowserPlace("factory");
-        break;
-    case BrowserScope::Folder:
-        presetStore().setPresetBrowserPlace("folder:" + browserFolder_);
-        break;
-    }
+void PresetBrowser::dropLostCategories() {
+    const std::vector<CategoryRow> rows = browserCategoryList();
+    std::erase_if(browserCategories_, [&](const std::string &key) {
+        return std::none_of(rows.begin(), rows.end(), [&](const CategoryRow &r) { return lowerAscii(r.name) == key; });
+    });
 }
 
 bool PresetBrowser::categoryShown(const PresetEntry &entry) const {
@@ -471,40 +483,44 @@ bool PresetBrowser::categoryShown(const PresetEntry &entry) const {
 }
 
 std::vector<int> PresetBrowser::browserRows(bool byCategory) const {
+    std::optional<std::vector<int>> &kept = byCategory ? memo().rows : memo().rowsAll;
+    if (kept)
+        return *kept;
     const std::vector<std::string> words = browserSearch_.words();
     const std::vector<PresetEntry> &presets = presetStore().presets();
     auto matches = [&](int i) {
         const PresetEntry &e = presets[i];
         if (byCategory && !categoryShown(e))
             return false;
+        if (words.empty())
+            return true;
         const int built = builtInCategory(e.info.category);
         const std::string category = built >= 0 ? std::string(tr(kPresetCategories[built].label)) : e.info.category;
         return TextField::holds(e.name + " " +
-                                    (e.factory ? std::string(tr(Str::PresetsFactory)) : e.folder) + " " +
+                                    (e.factory ? std::string(tr(Str::PresetsFactory)) : searchedFolder(e.folder)) + " " +
                                     e.info.author + " " + category + " " + e.info.description,
                                 words);
     };
     std::vector<int> rows;
     if (browserScope_ == BrowserScope::Recent) {
-        for (int i : presetStore().recentPresets())
+        for (int i : recentPresets())
             if (i >= 0 && i < static_cast<int>(presets.size()) && matches(i))
                 rows.push_back(i);
+        kept = rows;
         return rows;
     }
-    const std::string under = browserFolder_.empty() ? std::string() : browserFolder_ + "/";
     for (int i = 0; i < static_cast<int>(presets.size()); ++i) {
         const PresetEntry &e = presets[i];
         bool in = true;
         switch (browserScope_) {
         case BrowserScope::Favorites:
-            in = presetStore().presetFavorite(i);
+            in = favorite(i);
             break;
         case BrowserScope::Factory:
             in = e.factory;
             break;
         case BrowserScope::Folder:
-            in = !e.factory && (e.folder == browserFolder_ ||
-                                (browserSubfolders_ && (browserFolder_.empty() || e.folder.starts_with(under))));
+            in = !e.factory && (e.folder == browserFolder_ || (browserSubfolders_ && folderHolds(browserFolder_, e.folder)));
             break;
         default:
             break;
@@ -512,7 +528,84 @@ std::vector<int> PresetBrowser::browserRows(bool byCategory) const {
         if (in && matches(i))
             rows.push_back(i);
     }
+    kept = rows;
     return rows;
+}
+
+PresetBrowser::Memo &PresetBrowser::memo() const {
+    const std::vector<PresetEntry> &presets = presetStore().presets();
+    const std::wstring &file = controller().patchFile();
+    const uint64_t revision = presetStore().presetsRevision();
+    if (memo_.edits != libraryEdits_ || memo_.revision != revision || memo_.entries != presets.data() ||
+        memo_.count != presets.size() || memo_.presetFile != file) {
+        memo_ = Memo{};
+        memo_.edits = libraryEdits_;
+        memo_.revision = revision;
+        memo_.entries = presets.data();
+        memo_.count = presets.size();
+        memo_.presetFile = file;
+    }
+    if (memo_.treeOpen != browserOpenFolders_) {
+        memo_.treeOpen = browserOpenFolders_;
+        memo_.tree.reset();
+        memo_.treeCounts.reset();
+    }
+    if (memo_.treeSubfolders != browserSubfolders_) {
+        memo_.treeSubfolders = browserSubfolders_;
+        memo_.treeCounts.reset();
+    }
+    if (memo_.scope != browserScope_ || memo_.folder != browserFolder_ || memo_.subfolders != browserSubfolders_ ||
+        memo_.search != browserSearch_.text || memo_.filters != browserCategories_) {
+        memo_.scope = browserScope_;
+        memo_.folder = browserFolder_;
+        memo_.subfolders = browserSubfolders_;
+        memo_.search = browserSearch_.text;
+        memo_.filters = browserCategories_;
+        memo_.rows.reset();
+        memo_.rowsAll.reset();
+        memo_.categoryCounts.reset();
+    }
+    return memo_;
+}
+
+bool PresetBrowser::favorite(int preset) const {
+    Memo &m = memo();
+    if (!m.favorites) {
+        m.favorites.emplace(m.count, static_cast<char>(0));
+        for (size_t i = 0; i < m.count; ++i)
+            (*m.favorites)[i] = presetStore().presetFavorite(static_cast<int>(i)) ? 1 : 0;
+    }
+    return preset >= 0 && preset < static_cast<int>(m.favorites->size()) && (*m.favorites)[preset];
+}
+
+int PresetBrowser::favoriteCount() const {
+    Memo &m = memo();
+    if (!m.favoriteCount) {
+        favorite(0);
+        m.favoriteCount = static_cast<int>(std::count(m.favorites->begin(), m.favorites->end(), static_cast<char>(1)));
+    }
+    return *m.favoriteCount;
+}
+
+std::vector<int> PresetBrowser::recentPresets() const {
+    Memo &m = memo();
+    if (!m.recent)
+        m.recent = presetStore().recentPresets();
+    return *m.recent;
+}
+
+int PresetBrowser::loadedPreset() const {
+    Memo &m = memo();
+    if (!m.loaded)
+        m.loaded = presetStore().presetIndex();
+    return *m.loaded;
+}
+
+std::vector<std::string> PresetBrowser::presetFolders() const {
+    Memo &m = memo();
+    if (!m.folders)
+        m.folders = presetStore().presetFolders();
+    return *m.folders;
 }
 
 void PresetBrowser::revealBrowserRow(int preset, bool middle) {
@@ -582,7 +675,7 @@ void PresetBrowser::openPreset(int index, bool close) {
         pendingPreset_ = index;
         pendingClose_ = close;
         host_.askConfirm(*this, kConfirmLoad);
-    } else if (presetStore().loadPresetAt(index)) {
+    } else if (editStore().loadPresetAt(index)) {
         if (close)
             browserOpen_ = false;
         host_.resetHover();
@@ -592,26 +685,55 @@ void PresetBrowser::openPreset(int index, bool close) {
 }
 
 std::vector<PresetBrowser::TreeRow> PresetBrowser::browserTree() const {
+    Memo &m = memo();
+    if (m.tree)
+        return *m.tree;
     std::vector<TreeRow> rows;
     rows.push_back({BrowserScope::Factory, {}, 0, false, false});
-    const std::vector<std::string> folders = presetStore().presetFolders();
+    const std::vector<std::string> folders = presetFolders();
     auto hasKids = [&](const std::string &folder) {
-        const std::string under = folder.empty() ? std::string() : folder + "/";
-        return std::any_of(folders.begin(), folders.end(), [&](const std::string &f) { return f.starts_with(under); });
+        return std::any_of(folders.begin(), folders.end(),
+                           [&](const std::string &f) { return f != folder && folderHolds(folder, f); });
     };
     auto open = [&](const std::string &folder) { return browserOpenFolders_.count(folder) > 0; };
+    // User at the top, then its folders; then Import, where it is there, and its folders.
     rows.push_back({BrowserScope::Folder, {}, 0, hasKids(""), open("")});
     for (const std::string &folder : folders) {
+        if (folder == kImportFolder) {
+            rows.push_back({BrowserScope::Folder, folder, 0, hasKids(folder), open(folder)});
+            continue;
+        }
         // Shown while every folder it is in is open.
-        bool shown = open("");
+        bool shown = importFolder(folder) || open("");
         for (size_t at = folder.find('/'); shown && at != std::string::npos; at = folder.find('/', at + 1))
             shown = open(folder.substr(0, at));
         if (!shown)
             continue;
-        const int depth = 1 + static_cast<int>(std::count(folder.begin(), folder.end(), '/'));
-        rows.push_back({BrowserScope::Folder, folder, depth, hasKids(folder), open(folder)});
+        rows.push_back({BrowserScope::Folder, folder, folderDepth(folder), hasKids(folder), open(folder)});
     }
+    m.tree = rows;
     return rows;
+}
+
+// A preset counts in a folder, and with Subfolders on in the folders it is in.
+std::vector<int> PresetBrowser::browserTreeCounts() const {
+    Memo &m = memo();
+    if (m.treeCounts)
+        return *m.treeCounts;
+    const std::vector<PresetEntry> &presets = presetStore().presets();
+    std::vector<int> counts;
+    for (const TreeRow &t : browserTree()) {
+        if (t.scope == BrowserScope::Factory) {
+            counts.push_back(static_cast<int>(
+                std::count_if(presets.begin(), presets.end(), [](const PresetEntry &e) { return e.factory; })));
+            continue;
+        }
+        counts.push_back(static_cast<int>(std::count_if(presets.begin(), presets.end(), [&](const PresetEntry &e) {
+            return !e.factory && (e.folder == t.folder || (browserSubfolders_ && folderHolds(t.folder, e.folder)));
+        })));
+    }
+    m.treeCounts = counts;
+    return counts;
 }
 
 std::vector<PresetBrowser::CategoryRow> PresetBrowser::saveCategoryList() const {
@@ -634,6 +756,8 @@ std::vector<PresetBrowser::CategoryRow> PresetBrowser::saveCategoryList() const 
 // What the list would show of each of browserCategoryList()'s categories: the presets of the place picked in the
 // sidebar that the search finds, whatever the categories filter by.
 std::vector<int> PresetBrowser::browserCategoryCounts() const {
+    if (memo().categoryCounts)
+        return *memo_.categoryCounts;
     const std::vector<CategoryRow> categories = browserCategoryList();
     const std::vector<PresetEntry> &presets = presetStore().presets();
     std::vector<int> counts(categories.size(), 0);
@@ -645,13 +769,14 @@ std::vector<int> PresetBrowser::browserCategoryCounts() const {
                 break;
             }
     }
+    memo().categoryCounts = counts;
     return counts;
 }
 
 int PresetBrowser::presetsInFolder(const std::string &folder) const { // subfolders' too
     const std::vector<PresetEntry> &presets = presetStore().presets();
     return static_cast<int>(std::count_if(presets.begin(), presets.end(), [&](const PresetEntry &e) {
-        return !e.factory && (e.folder == folder || e.folder.starts_with(folder + "/"));
+        return !e.factory && folderHolds(folder, e.folder);
     }));
 }
 
@@ -668,6 +793,8 @@ bool PresetBrowser::ownCategory(const CategoryRow &row) {
 }
 
 std::vector<PresetBrowser::CategoryRow> PresetBrowser::browserCategoryList() const {
+    if (memo().categories)
+        return *memo_.categories;
     std::vector<CategoryRow> rows = saveCategoryList();
     // Then the categories presets have that are neither (from another computer, say), in grey; then None.
     bool first = rows.size() == static_cast<size_t>(kBuiltInCategories);
@@ -685,6 +812,7 @@ std::vector<PresetBrowser::CategoryRow> PresetBrowser::browserCategoryList() con
         first = false;
     }
     rows.push_back({{}, tr(Str::PresetsNoneCategory), -1, true});
+    memo().categories = rows;
     return rows;
 }
 
@@ -709,7 +837,7 @@ std::vector<PresetBrowser::SideItem> PresetBrowser::browserSide() const {
             items.push_back({Kind::BrowserTreeToggle, i, {row.x + 2.0f + tree[i].depth * 12.0f, y + 5.0f, 16.0f, 16.0f}});
         y += kSideRowH;
     }
-    // CATEGORIES, and Clear while one filters (a new category is made in the Save dialog).
+    // CATEGORIES, and Clear while one filters (a new category is made in the Save sheet).
     y += 12.0f;
     items.push_back({Kind::BrowserBackdrop, 11, {row.x, y, row.w, 20.0f}});
     if (!browserCategories_.empty())
@@ -736,7 +864,7 @@ Rect PresetBrowser::browserSideArea() const {
 
 Rect PresetBrowser::browserSideTrack() const {
     const Rect side = sidebar(browserPanelAt(host_.height()));
-    return {side.right() - 7.0f, side.y + 4.0f, 4.0f, side.h - 8.0f};
+    return {side.right() - 8.0f, side.y + 4.0f, 6.0f, side.h - 8.0f};
 }
 
 Rect PresetBrowser::browserSideThumb() const {
@@ -791,6 +919,8 @@ std::vector<Widget> PresetBrowser::browserWidgets() const {
         add(Kind::BrowserRow, r, rows[row]);
         add(Kind::BrowserFav, starOf(r), rows[row]);
     }
+    if (static_cast<int>(rows.size()) > shown) // the list's scrollbar, right of the rows
+        add(Kind::BrowserSideScroll, browserListTrack().inset(-3.0f), 1);
     // Always there, greyed out while nothing is picked (and the file's, for a factory preset, which has none).
     add(Kind::BrowserClose, closeButton(panel));
     if (saveHereShown())
@@ -820,31 +950,22 @@ void PresetBrowser::paintBrowser(Canvas &c) {
     c.pushClip(side);
     const std::vector<TreeRow> tree = browserTree();
     const std::vector<CategoryRow> categories = browserCategoryList();
-    const std::vector<std::string> folders = presetStore().presetFolders();
-    std::vector<int> recent = presetStore().recentPresets();
-    int favorites = 0;
-    for (int i = 0; i < static_cast<int>(presets.size()); ++i)
-        favorites += presetStore().presetFavorite(i) ? 1 : 0;
+    const int recent = static_cast<int>(recentPresets().size());
+    const int favorites = favoriteCount();
     const std::vector<int> categoryCounts = browserCategoryCounts();
-    // A preset counts in a folder, and with Subfolders on in the folders it is in.
-    auto countIn = [&](const TreeRow &t) {
-        if (t.scope == BrowserScope::Factory)
-            return static_cast<int>(std::count_if(presets.begin(), presets.end(), [](const PresetEntry &e) { return e.factory; }));
-        const std::string under = t.folder.empty() ? std::string() : t.folder + "/";
-        return static_cast<int>(std::count_if(presets.begin(), presets.end(), [&](const PresetEntry &e) {
-            return !e.factory && (e.folder == t.folder || (browserSubfolders_ && (t.folder.empty() || e.folder.starts_with(under))));
-        }));
-    };
+    const std::vector<int> treeCounts = browserTreeCounts();
+    // The folder or the list shown marked in the accent, as a tab is; one under the mouse shaded as a menu's row is.
     auto rowFace = [&](Rect r, bool on, bool hovered) {
         if (on)
             c.fillRect(r, kAccent.alpha(look.flat ? 0.16f : 0.2f), kRadiusControl);
-        else if (hovered)
-            c.fillRect(r, kText.alpha(0.06f), kRadiusControl);
+        else
+            paintMenuRow(c, r, hovered, false);
     };
     auto count = [&](Rect r, int n) {
         c.text({r.right() - 40.0f, r.y, 32.0f, r.h}, std::to_string(n), kTextSmall, kFaint, Align::Right);
     };
-    for (const SideItem &item : browserSide()) {
+    const std::vector<SideItem> sideItems = browserSide();
+    for (const SideItem &item : sideItems) {
         const Rect r = item.rect;
         if (r.bottom() < side.y || r.y > side.bottom())
             continue;
@@ -878,7 +999,7 @@ void PresetBrowser::paintBrowser(Canvas &c) {
                    Align::Left, on);
             count(r, scope == BrowserScope::All ? static_cast<int>(presets.size())
                      : scope == BrowserScope::Favorites ? favorites
-                                                        : static_cast<int>(recent.size()));
+                                                        : recent);
             break;
         }
         case Kind::BrowserBackdrop:
@@ -888,13 +1009,9 @@ void PresetBrowser::paintBrowser(Canvas &c) {
             else if (item.a == 12)
                 c.line({r.x, r.y + 0.5f}, {r.right(), r.y + 0.5f}, kBorder, 1.0f);
             break;
-        case Kind::BrowserNew: {
-            if (hovered)
-                c.fillRect(r, kTrack, kRadiusMark);
-            const Point m = r.center();
-            const Color ink = hovered ? kText : kDim;
-            c.line({m.x - 4.5f, m.y}, {m.x + 4.5f, m.y}, ink, 1.4f);
-            c.line({m.x, m.y - 4.5f}, {m.x, m.y + 4.5f}, ink, 1.4f);
+        case Kind::BrowserNew: { // a small action in a heading's row, as a card's x
+            paintTitleActionFace(c, r, hovered);
+            paintPlusMinus(c, r.center(), true, hovered ? kText : kDim);
             break;
         }
         case Kind::BrowserCatClear:
@@ -906,22 +1023,19 @@ void PresetBrowser::paintBrowser(Canvas &c) {
             rowFace(r, on, hovered);
             const float x = r.x + 20.0f + t.depth * 12.0f;
             paintFolderIcon(c, {x, r.y + 6.5f}, on ? kAccent : kDim, on, t.scope == BrowserScope::Factory);
-            const std::string name = t.scope == BrowserScope::Factory ? std::string(tr(Str::PresetsFactory))
-                                                                       : folderName(t.folder, tr(Str::PresetsUser));
+            const std::string name =
+                t.scope == BrowserScope::Factory ? std::string(tr(Str::PresetsFactory)) : folderName(t.folder);
             c.text({x + 19.0f, r.y, r.right() - 40.0f - x - 19.0f, r.h},
                    fitted(c, name, kTextBody, on, r.right() - 44.0f - x - 19.0f), kTextBody,
                    on || hovered ? kText : kDim, Align::Left, on);
-            count(r, countIn(t));
+            count(r, treeCounts[item.a]);
             break;
         }
         case Kind::BrowserTreeToggle: {
             const Point m = r.center();
             const Color ink = hovered ? kText : kDim;
             const bool open = tree[item.a].open;
-            const Point chevron[] = {open ? Point{m.x - 3.5f, m.y - 1.5f} : Point{m.x - 1.5f, m.y - 3.5f},
-                                     open ? Point{m.x, m.y + 2.0f} : Point{m.x + 2.0f, m.y},
-                                     open ? Point{m.x + 3.5f, m.y - 1.5f} : Point{m.x - 1.5f, m.y + 3.5f}};
-            c.polyline(chevron, 3, ink, 1.4f);
+            paintChevron(c, m, ink, open ? ChevronWay::Down : ChevronWay::Right, true);
             break;
         }
         case Kind::BrowserCategory: {
@@ -948,17 +1062,13 @@ void PresetBrowser::paintBrowser(Canvas &c) {
             Widget row;
             row.kind = Kind::BrowserCategory;
             row.a = item.a;
-            for (const SideItem &other : browserSide())
+            for (const SideItem &other : sideItems)
                 if (other.kind == Kind::BrowserCategory && other.a == item.a)
                     row.rect = other.rect;
             if (!hovered && !host_.isHovered(row))
                 break;
-            if (hovered)
-                c.fillCircle(r.center(), 8.0f, kText.alpha(0.1f));
-            const Point m = r.center();
-            const Color ink = hovered ? kText : kDim;
-            c.line({m.x - 3.0f, m.y - 3.0f}, {m.x + 3.0f, m.y + 3.0f}, ink, 1.3f);
-            c.line({m.x - 3.0f, m.y + 3.0f}, {m.x + 3.0f, m.y - 3.0f}, ink, 1.3f);
+            paintTitleActionFace(c, r, hovered); // a small action in a row, as a card's x
+            paintCross(c, r.center(), hovered ? kText : kDim);
             break;
         }
         default:
@@ -966,13 +1076,12 @@ void PresetBrowser::paintBrowser(Canvas &c) {
         }
     }
     c.popClip();
-    if (browserSideEnd() > 0.0f) { // its scrollbar, lit under the mouse and while dragged
+    if (browserSideEnd() > 0.0f) { // its scrollbar, lit and wider under the mouse and while dragged
         Widget probe;
         probe.kind = Kind::BrowserSideScroll;
         probe.rect = browserSideTrack().inset(-3.0f);
         const bool lit = host_.isHovered(probe) || host_.isActive(probe);
-        c.fillRect(browserSideTrack(), kTrack.alpha(0.5f), kRadiusMark);
-        c.fillRect(browserSideThumb(), lit ? kDim : kFaint, kRadiusMark);
+        paintScrollbar(c, browserSideTrack(), browserSideThumb(), lit);
     }
 
     // The folder's parts, each a click away, then the category filters, each a click off.
@@ -982,8 +1091,9 @@ void PresetBrowser::paintBrowser(Canvas &c) {
     float x = crumbs.x + 14.0f;
     std::vector<std::string> parts;
     if (browserScope_ == BrowserScope::Folder) {
-        parts.push_back(tr(Str::PresetsUser));
-        for (size_t at = 0; !browserFolder_.empty() && at <= browserFolder_.size();) {
+        const bool imported = importFolder(browserFolder_);
+        parts.push_back(tr(imported ? Str::PresetsImport : Str::PresetsUser));
+        for (size_t at = imported ? kImportFolder.size() + 1 : 0; !browserFolder_.empty() && at <= browserFolder_.size();) {
             const size_t end = std::min(browserFolder_.find('/', at), browserFolder_.size());
             parts.push_back(browserFolder_.substr(at, end - at));
             at = end + 1;
@@ -1016,7 +1126,7 @@ void PresetBrowser::paintBrowser(Canvas &c) {
         const Color fill = categories[i].name.empty() ? kFaint : categoryColor(categories[i].color);
         c.fillRect(r, hovered ? mix(fill, kText, 0.2f) : fill, kRadiusMark);
         c.text({r.x + 8.0f, r.y, r.w - 22.0f, r.h}, categories[i].label, kTextLabel, kPillInk, Align::Left, true);
-        paintCross(c, {r.right() - 9.0f, r.center().y}, 2.5f, kPillInk);
+        paintCross(c, {r.right() - 9.0f, r.center().y}, kPillInk, 2.5f); // small, on a category's tag
         browserChipRects_.push_back({i, r});
     }
     for (size_t i = 0; i < parts.size(); ++i) {
@@ -1050,7 +1160,7 @@ void PresetBrowser::paintBrowser(Canvas &c) {
         if (!filtered && browserScope_ == BrowserScope::Folder)
             c.text({area.x, area.y + 62.0f, area.w, 18.0f}, tr(Str::PresetsNoneHint), kTextLabel, kFaint);
     }
-    const int loaded = presetStore().presetIndex();
+    const int loaded = loadedPreset();
     // The category pills in a column of their own before the star, each against it, as wide as the widest of those
     // listed (at most 96 px, a longer one cut off), so the descriptions end in line before them.
     float pillsW = 0.0f;
@@ -1073,17 +1183,14 @@ void PresetBrowser::paintBrowser(Canvas &c) {
         star.kind = Kind::BrowserFav;
         star.rect = starOf(r);
         const bool picked = browserPick_ == i, hovered = host_.isHovered(probe) || host_.isHovered(star);
-        if (picked) {
+        if (picked) // marked in the accent, as the sidebar's folder shown; under the mouse shaded as a menu's row is
             c.fillRect(r, kAccent.alpha(look.flat ? 0.16f : 0.2f), kRadiusControl);
-            if (outlined())
-                c.strokeRect(r, kAccent.alpha(0.6f), 1.0f, kRadiusControl);
-        } else if (hovered) {
-            c.fillRect(r, kText.alpha(0.06f), kRadiusControl);
-        }
-        const bool favorite = presetStore().presetFavorite(i);
+        else
+            paintMenuRow(c, r, hovered, false);
+        const bool starred = favorite(i);
         paintStar(c, star.rect.center(), 5.5f,
-                  favorite ? Color::hex(0xF2C14E) : (host_.isHovered(star) ? kText : kFaint.alpha(hovered ? 1.0f : 0.6f)),
-                  favorite);
+                  starred ? Color::hex(0xF2C14E) : (host_.isHovered(star) ? kText : kFaint.alpha(hovered ? 1.0f : 0.6f)),
+                  starred);
         const float pillsRight = star.rect.x - 4.0f;
         if (pillsW > 0.0f && !e.info.category.empty()) {
             const int built = builtInCategory(e.info.category);
@@ -1099,9 +1206,8 @@ void PresetBrowser::paintBrowser(Canvas &c) {
         float nx = r.x + 10.0f;
         const bool elsewhere = browserScope_ != BrowserScope::Folder || e.folder != browserFolder_;
         if (elsewhere && browserScope_ != BrowserScope::Factory) {
-            const std::string where = (e.factory ? std::string(tr(Str::PresetsFactory))
-                                                 : folderName(e.folder, tr(Str::PresetsUser))) +
-                                      " \xE2\x80\xBA";
+            const std::string where =
+                (e.factory ? std::string(tr(Str::PresetsFactory)) : folderName(e.folder)) + " \xE2\x80\xBA";
             const std::string cut = fitted(c, where, kTextLabel, false, (nameRight - nx) * 0.45f);
             const float w = std::ceil(c.textWidth(cut, kTextLabel));
             c.text({nx, r.y + 1.0f, w + 2.0f, r.h}, cut, kTextLabel, kFaint, Align::Left);
@@ -1109,7 +1215,10 @@ void PresetBrowser::paintBrowser(Canvas &c) {
         }
         const std::string name = fitted(c, e.name, kTextBody, picked, nameRight - nx - 14.0f);
         const float nameW = std::ceil(c.textWidth(name, kTextBody, picked));
-        c.text({nx, r.y, nameW + 2.0f, r.h}, name, kTextBody, picked || hovered ? kText : kDim, Align::Left, picked);
+        // At rest well toward the text's color, standing out from the grey author and the faint description, and in
+        // it under the mouse and picked.
+        c.text({nx, r.y, nameW + 2.0f, r.h}, name, kTextBody, picked || hovered ? kText : mix(kDim, kText, 0.65f),
+               Align::Left, picked);
         if (i == loaded)
             c.fillCircle({nx + nameW + 8.0f, r.center().y}, 2.5f, kAccent);
         // Its description, faint, in the room the name leaves.
@@ -1121,12 +1230,13 @@ void PresetBrowser::paintBrowser(Canvas &c) {
                fitted(c, e.info.author.empty() ? std::string("\xE2\x80\x94") : e.info.author, kTextLabel, false, 78.0f),
                kTextLabel, kDim, Align::Left);
     }
-    if (static_cast<int>(rows.size()) > shown) { // where the list is
-        const Rect track{area.right() + 6.0f, area.y, 3.0f, area.h};
-        const float thumb = track.h * shown / rows.size();
-        c.fillRect(track, kBorder.alpha(0.5f), kRadiusMark);
-        c.fillRect({track.x, track.y + (track.h - thumb) * first / (rows.size() - shown), track.w, thumb}, kFaint,
-                   kRadiusMark);
+    if (static_cast<int>(rows.size()) > shown) { // where the list is, its bar lit and wider under the mouse and dragged
+        Widget probe;
+        probe.kind = Kind::BrowserSideScroll;
+        probe.rect = browserListTrack().inset(-3.0f);
+        probe.a = 1;
+        const bool lit = host_.isHovered(probe) || host_.isActive(probe);
+        paintScrollbar(c, browserListTrack(), browserListThumb(), lit);
     }
 
     // The strip: the preset picked, its category, name, author and folder over its description.
@@ -1151,9 +1261,7 @@ void PresetBrowser::paintBrowser(Canvas &c) {
         c.text({sx, strip.y + 10.0f, nameW + 2.0f, 22.0f}, name, kTextValue, kText, Align::Left, true);
         sx += nameW + 10.0f;
         std::string meta = e.info.author.empty() ? std::string() : trf(Str::PresetsBy, {e.info.author});
-        const std::string where = e.factory ? std::string(tr(Str::PresetsFactory))
-                                            : (e.folder.empty() ? std::string(tr(Str::PresetsUser))
-                                                                : std::string(tr(Str::PresetsUser)) + " / " + e.folder);
+        const std::string where = e.factory ? std::string(tr(Str::PresetsFactory)) : folderLabel(e.folder);
         meta += (meta.empty() ? "" : "  \xC2\xB7  ") + where;
         c.text({sx, strip.y + 11.0f, std::max(right - sx, 0.0f), 22.0f}, fitted(c, meta, kTextLabel, false, right - sx),
                kTextLabel, kFaint, Align::Left);
@@ -1169,13 +1277,16 @@ void PresetBrowser::paintBrowser(Canvas &c) {
             host_.paintWidget(c, w);
 }
 
-// --- The Save dialog, which also edits a preset's info
+// --- The Save sheet, which also edits a preset's info and moves it
 
 namespace {
-constexpr float kSaveW = 800.0f;
-constexpr float kSaveRightW = 250.0f;
+// One column: the name and author, the categories, the description and the folder it goes in, a list button whose
+// list of folders opens under it (or over it, where the editor ends).
+constexpr float kSaveW = 540.0f;
 constexpr float kChipW = 90.0f, kChipH = 28.0f, kChipGap = 7.0f;
 constexpr float kFolderRowH = 26.0f;
+constexpr float kFolderListW = 300.0f;
+constexpr int kFolderRowsShown = 8; // the list's rows at most, Factory's among them; more scroll
 
 std::string trimmed(const std::string &text) {
     const size_t from = text.find_first_not_of(' ');
@@ -1187,6 +1298,17 @@ std::string trimmed(const std::string &text) {
 bool fileNameOk(const std::string &name) {
     return !name.empty() && name.back() != '.' && name.find_first_of("\\/:*?\"<>|") == std::string::npos;
 }
+
+// A padlock about `m`: its body filled, its shackle two legs over it joined by a half circle.
+void paintPadlock(Canvas &c, Point m, Color color) {
+    c.fillRect({m.x - 4.5f, m.y - 0.5f, 9.0f, 6.5f}, color, kRadiusMark);
+    Point shackle[13];
+    shackle[0] = {m.x - 2.75f, m.y};
+    for (int k = 0; k <= 10; ++k) // the half circle over the legs, left to right
+        shackle[1 + k] = Canvas::onCircle({m.x, m.y - 2.75f}, 2.75f, kPi * (k / 10.0f - 0.5f));
+    shackle[12] = {m.x + 2.75f, m.y};
+    c.polyline(shackle, 13, color, 1.3f);
+}
 } // namespace
 
 std::vector<std::string> PresetBrowser::saveFolders() const {
@@ -1196,44 +1318,68 @@ std::vector<std::string> PresetBrowser::saveFolders() const {
     return folders;
 }
 
+bool PresetBrowser::saveReplaces() const {
+    const std::string name = trimmed(saveName_.text);
+    if (saveMode_ == SaveMode::Save)
+        return presetStore().presetExists(saveFolder_, name);
+    const std::vector<PresetEntry> &presets = presetStore().presets();
+    return saveMode_ == SaveMode::Info && saveIndex_ >= 0 && saveIndex_ < static_cast<int>(presets.size()) &&
+           saveFolder_ != presets[saveIndex_].folder && presetStore().presetExists(saveFolder_, name);
+}
+
 PresetBrowser::SaveLayout PresetBrowser::saveLayout() const {
     SaveLayout l;
-    const float left = 24.0f, leftW = kSaveW - 48.0f - kSaveRightW - 24.0f;
-    // Where each part sits from the panel's top, then the panel centered on that height.
+    const float left = 24.0f, inner = kSaveW - 2.0f * left;
+    // Where each part sits from the panel's top, then the panel as tall as they take.
     const float body = 52.0f + 18.0f;
     const int chips = static_cast<int>(saveCategoryList().size()) + 2; // with None and + New
-    const int perRow = static_cast<int>((leftW + kChipGap) / (kChipW + kChipGap));
+    const int perRow = static_cast<int>((inner + kChipGap) / (kChipW + kChipGap));
     const int chipRows = (chips + perRow - 1) / perRow;
     const float chipsTop = body + 80.0f;
     const float chipsEnd = chipsTop + chipRows * (kChipH + 8.0f) - 8.0f;
     const float descTop = chipsEnd + 32.0f;
-    const float bodyEnd = descTop + 30.0f;
-    const bool exists = saveMode_ == SaveMode::Save && presetStore().presetExists(saveFolder_, trimmed(saveName_.text));
+    const float folderTop = descTop + 30.0f + 32.0f;
+    const float bodyEnd = folderTop + 30.0f;
+    const bool exists = saveReplaces();
     const float footer = bodyEnd + (exists ? 58.0f : 20.0f);
     const float h = footer + 30.0f + 20.0f;
     // It drops from the preset bar, as the info card does.
     const float x = std::clamp(std::round(kPresetName.center().x - kSaveW * 0.5f), 12.0f, View::kWidth - 12.0f - kSaveW);
     l.panel = {x, kTitleBarH + 6.0f, kSaveW, h};
     const Rect p = l.panel;
-    l.name = {p.x + left, p.y + body + 18.0f, leftW - 12.0f - 170.0f, 30.0f};
+    l.name = {p.x + left, p.y + body + 18.0f, inner - 12.0f - 170.0f, 30.0f};
     l.author = {l.name.right() + 12.0f, l.name.y, 170.0f, 30.0f};
     for (int i = 0; i < chips; ++i)
         l.chips.push_back({p.x + left + (i % perRow) * (kChipW + kChipGap), p.y + chipsTop + (i / perRow) * (kChipH + 8.0f),
                            kChipW, kChipH});
-    l.description = {p.x + left, p.y + descTop, leftW, 30.0f};
-    l.folders = {p.right() - 24.0f - kSaveRightW, p.y + body + 18.0f, kSaveRightW, bodyEnd - body - 18.0f};
+    l.description = {p.x + left, p.y + descTop, inner, 30.0f};
+    l.folder = {p.x + left, p.y + folderTop, inner, 30.0f};
     l.warning = exists ? Rect{p.x + 24.0f, p.y + bodyEnd + 16.0f, p.w - 48.0f, 28.0f} : Rect{};
     l.cancel = {p.right() - 24.0f - 96.0f - 8.0f - 86.0f, p.y + footer, 86.0f, 30.0f};
     l.save = {p.right() - 24.0f - 96.0f, p.y + footer, 96.0f, 30.0f};
     l.toFile = {p.x + 24.0f, p.y + footer, 120.0f, 30.0f};
     l.close = {p.right() - 38.0f, p.y + 14.0f, 24.0f, 24.0f};
+    if (saveFolderList_) { // the rows (Factory's and the folders'), a line, then New Folder
+        const int rows = std::min(static_cast<int>(saveFolders().size()) + 1, kFolderRowsShown);
+        const float rowsH = rows * kFolderRowH, listH = 4.0f + rowsH + 9.0f + kFolderRowH + 4.0f;
+        float y = l.folder.bottom() + 4.0f;
+        if (y + listH > host_.height() - 8.0f)
+            y = l.folder.y - 4.0f - listH;
+        l.list = {l.folder.x, y, kFolderListW, listH};
+        l.listRows = {l.list.x + 4.0f, l.list.y + 4.0f, l.list.w - 8.0f, rowsH};
+        l.listNew = {l.list.x + 4.0f, l.listRows.bottom() + 9.0f, l.list.w - 8.0f, kFolderRowH - 1.0f};
+    }
     return l;
 }
 
 void PresetBrowser::openSave(int index) {
+    // Saving the patch: the folders as they are now, which nothing may have scanned yet (Init, the browser not opened).
+    // Editing a preset's info keeps the list its index is into.
+    if (index < 0)
+        editStore().rescanPresets();
     const std::vector<PresetEntry> &presets = presetStore().presets();
     PresetInfo info;
-    if (index >= 0 && index < static_cast<int>(presets.size())) { // editing a preset's info
+    if (index >= 0 && index < static_cast<int>(presets.size())) { // editing a preset's info, where it is
         const PresetEntry &e = presets[index];
         saveMode_ = SaveMode::Info;
         saveIndex_ = index;
@@ -1241,7 +1387,7 @@ void PresetBrowser::openSave(int index) {
         info = e.info;
         saveFolder_ = e.folder;
         saveFocus_ = Field::SaveDescription;
-    } else { // saving the patch, under its preset's name and in its folder to begin with
+    } else { // saving the patch, under its preset's name
         saveMode_ = SaveMode::Save;
         saveIndex_ = -1;
         const int now = presetStore().presetIndex();
@@ -1249,11 +1395,21 @@ void PresetBrowser::openSave(int index) {
                              ? presetStore().presetName()
                              : std::string();
         info = controller().layout().presetInfo;
-        saveFolder_ = now >= 0 && now < static_cast<int>(presets.size()) && !presets[now].factory ? presets[now].folder
-                                                                                                  : std::string();
+        // In its preset's folder, a preset of the user's; else in the folder this editor's browser was left on; else
+        // in User.
+        saveFolder_.clear();
+        if (now >= 0 && now < static_cast<int>(presets.size()) && !presets[now].factory) {
+            saveFolder_ = presets[now].folder;
+        } else if (browserScope_ == BrowserScope::Folder) {
+            const std::vector<std::string> folders = saveFolders();
+            if (std::find(folders.begin(), folders.end(), browserFolder_) != folders.end())
+                saveFolder_ = browserFolder_;
+        }
         saveFocus_ = Field::SaveName;
     }
-    saveAuthor_.text = info.author; // the preset's own, empty for none
+    // The author: the preset's own; where it has none, the one the user typed last.
+    saveAuthor_.text = info.author.empty() ? presetStore().presetAuthor() : info.author;
+    saveAuthorTyped_ = false;
 
     saveDescription_.text = info.description;
     saveCategory_ = info.category;
@@ -1265,6 +1421,7 @@ void PresetBrowser::openSave(int index) {
     // The name all selected, to type over.
     if (saveFocus_ == Field::SaveName)
         saveName_.anchor = 0;
+    saveFolderList_ = false;
     saveFolderScroll_ = 0.0f;
     browserOpen_ = false;
     infoCardOpen_ = false;
@@ -1284,15 +1441,38 @@ bool PresetBrowser::saveHereOn() const { // as Save As, greyed out on Init until
 void PresetBrowser::openSaveIn(const std::string &folder) {
     openSave();
     const std::vector<std::string> folders = saveFolders();
-    const auto at = std::find(folders.begin(), folders.end(), folder);
-    if (at == folders.end()) // gone since the browser opened
+    if (std::find(folders.begin(), folders.end(), folder) != folders.end()) // not gone since the browser opened
+        saveFolder_ = folder;
+}
+
+float PresetBrowser::saveFolderListEnd() const {
+    const int rows = static_cast<int>(saveFolders().size()) + 1; // Factory's too
+    return std::max(rows - kFolderRowsShown, 0) * kFolderRowH;
+}
+
+Rect PresetBrowser::saveFolderTrack(const SaveLayout &l) const {
+    return {l.listRows.right() - 6.0f, l.listRows.y, 6.0f, l.listRows.h};
+}
+
+Rect PresetBrowser::saveFolderThumb(const SaveLayout &l) const {
+    const Rect track = saveFolderTrack(l);
+    const float end = saveFolderListEnd();
+    const float h = std::max(track.h * track.h / (track.h + end), std::min(24.0f, track.h * 0.5f));
+    return {track.x, track.y + (end > 0.0f ? (track.h - h) * std::clamp(saveFolderScroll_, 0.0f, end) / end : 0.0f),
+            track.w, h};
+}
+
+void PresetBrowser::toggleSaveFolderList() {
+    saveFolderList_ = !saveFolderList_;
+    host_.resetHover();
+    if (!saveFolderList_)
         return;
-    saveFolder_ = folder;
-    // Scrolled just far enough to show its row, which comes after Factory's.
-    const float box = saveLayout().folders.h;
-    const float rowEnd = 8.0f + static_cast<float>(at - folders.begin() + 2) * kFolderRowH;
-    const float content = static_cast<float>(folders.size() + 1) * kFolderRowH + 8.0f;
-    saveFolderScroll_ = std::clamp(rowEnd - box, 0.0f, std::max(content - box, 0.0f));
+    // Scrolled just far enough to show the folder picked, whose row comes after Factory's.
+    const std::vector<std::string> folders = saveFolders();
+    const auto at = std::find(folders.begin(), folders.end(), saveFolder_);
+    const float rowEnd = at == folders.end() ? 0.0f : static_cast<float>(at - folders.begin() + 2) * kFolderRowH;
+    const float shown = static_cast<float>(std::min(static_cast<int>(folders.size()) + 1, kFolderRowsShown)) * kFolderRowH;
+    saveFolderScroll_ = std::clamp(rowEnd - shown, 0.0f, saveFolderListEnd());
 }
 
 std::vector<Widget> PresetBrowser::saveWidgets() const {
@@ -1322,21 +1502,26 @@ std::vector<Widget> PresetBrowser::saveWidgets() const {
             add(Kind::SaveNewCategory, l.chips[i]);
     }
     add(Kind::SearchField, l.description, static_cast<int>(Field::SaveDescription));
-    if (saveMode_ == SaveMode::Save) {
-        add(Kind::SaveNewFolder, {l.folders.right() - 96.0f, l.folders.y - 20.0f, 96.0f, 18.0f});
-        const Rect box{l.folders.x, l.folders.y, l.folders.w, l.folders.h};
-        const std::vector<std::string> folders = saveFolders();
-        for (int i = 0; i < static_cast<int>(folders.size()); ++i) {
-            const Rect r{box.x + 4.0f, box.y + 4.0f + (i + 1) * kFolderRowH - saveFolderScroll_, box.w - 8.0f,
-                         kFolderRowH - 1.0f};
-            if (r.bottom() > box.y && r.y < box.bottom())
-                add(Kind::SaveFolderRow, r, i, box.inset(1.0f));
-        }
-        if (presetStore().writesPresetFiles())
-            add(Kind::SaveToFile, l.toFile);
-    }
+    add(Kind::SaveFolderList, l.folder);
+    if (saveMode_ == SaveMode::Save && presetStore().writesPresetFiles())
+        add(Kind::SaveToFile, l.toFile);
     add(Kind::SaveButton, l.cancel, 0);
     add(Kind::SaveButton, l.save, 1);
+    if (saveFolderList_) { // over the rest, which a click around it leaves alone, closing it
+        add(Kind::SaveBackdrop, {0.0f, 0.0f, View::kWidth, host_.height()}, 2);
+        add(Kind::SaveBackdrop, l.list, 3);
+        const std::vector<std::string> folders = saveFolders();
+        const bool scrolls = saveFolderListEnd() > 0.0f; // the rows stopping short of its scrollbar
+        for (int i = 0; i < static_cast<int>(folders.size()); ++i) {
+            const Rect r{l.listRows.x, l.listRows.y + (i + 1) * kFolderRowH - saveFolderScroll_,
+                         l.listRows.w - (scrolls ? 10.0f : 0.0f), kFolderRowH - 1.0f};
+            if (r.bottom() > l.listRows.y && r.y < l.listRows.bottom())
+                add(Kind::SaveFolderRow, r, i, l.listRows);
+        }
+        if (scrolls)
+            add(Kind::BrowserSideScroll, saveFolderTrack(l).inset(-3.0f), 2);
+        add(Kind::SaveNewFolder, l.listNew);
+    }
     return list;
 }
 
@@ -1372,55 +1557,7 @@ void PresetBrowser::paintSave(Canvas &c) {
     label(l.description, tr(Str::SaveDescription), count);
     host_.paintField(c, Field::SaveDescription, l.description, formFieldTyped(l.description), tr(Str::SaveDescriptionHint), {},
                false);
-
-    // The folder: a tree of every folder, the one it goes into lit; or, editing info, where it is.
-    label(l.folders, tr(Str::SaveFolder));
-    if (saveMode_ == SaveMode::Save) {
-        const Rect box = l.folders;
-        c.fillRect(box, kBackground.alpha(0.6f), kRadiusCard);
-        c.strokeRect(box, kBorder, 1.0f, kRadiusCard);
-        c.pushClip(box.inset(1.0f));
-        // The factory presets' folder, locked: nothing can go in.
-        const Rect factory{box.x + 4.0f, box.y + 4.0f - saveFolderScroll_, box.w - 8.0f, kFolderRowH - 1.0f};
-        paintFolderIcon(c, {factory.x + 10.0f, factory.y + 6.5f}, kFaint, false, true);
-        c.text({factory.x + 30.0f, factory.y, factory.w - 60.0f, factory.h}, tr(Str::PresetsFactory), kTextBody, kFaint,
-               Align::Left);
-        const Point lock{factory.right() - 14.0f, factory.center().y};
-        // A padlock: its body filled, its shackle two legs over it joined by a half circle.
-        c.fillRect({lock.x - 4.5f, lock.y - 0.5f, 9.0f, 6.5f}, kFaint, kRadiusMark);
-        Point shackle[13];
-        shackle[0] = {lock.x - 2.75f, lock.y};
-        for (int k = 0; k <= 10; ++k) // the half circle over the legs, left to right
-            shackle[1 + k] = Canvas::onCircle({lock.x, lock.y - 2.75f}, 2.75f, kPi * (k / 10.0f - 0.5f));
-        shackle[12] = {lock.x + 2.75f, lock.y};
-        c.polyline(shackle, 13, kFaint, 1.3f);
-        const std::vector<std::string> folders = saveFolders();
-        for (int i = 0; i < static_cast<int>(folders.size()); ++i) {
-            const Rect r{box.x + 4.0f, box.y + 4.0f + (i + 1) * kFolderRowH - saveFolderScroll_, box.w - 8.0f,
-                         kFolderRowH - 1.0f};
-            Widget probe;
-            probe.kind = Kind::SaveFolderRow;
-            probe.rect = r;
-            probe.a = i;
-            const bool on = folders[i] == saveFolder_, hovered = host_.isHovered(probe);
-            if (on)
-                c.fillRect(r, kAccent.alpha(look.flat ? 0.16f : 0.2f), kRadiusControl);
-            else if (hovered)
-                c.fillRect(r, kText.alpha(0.06f), kRadiusControl);
-            const int depth = i == 0 ? 0 : 1 + static_cast<int>(std::count(folders[i].begin(), folders[i].end(), '/'));
-            const float x = r.x + 10.0f + depth * 14.0f;
-            paintFolderIcon(c, {x, r.y + 6.5f}, on ? kAccent : kDim, on, false);
-            c.text({x + 20.0f, r.y, r.right() - x - 24.0f, r.h},
-                   fitted(c, folderName(folders[i], tr(Str::PresetsUser)), kTextBody, on, r.right() - x - 26.0f),
-                   kTextBody, on || hovered ? kText : kDim, Align::Left, on);
-        }
-        c.popClip();
-    } else {
-        const std::string where = saveFolder_.empty() ? std::string(tr(Str::PresetsUser))
-                                                      : std::string(tr(Str::PresetsUser)) + " / " + saveFolder_;
-        c.text({l.folders.x, l.folders.y, l.folders.w, 22.0f}, fitted(c, where, kTextBody, false, l.folders.w), kTextBody,
-               kDim, Align::Left);
-    }
+    label(l.folder, tr(Str::SaveFolder));
     // Replacing a preset says so.
     if (l.warning.w > 0.0f) {
         const Color amber = Color::hex(0xF2C14E);
@@ -1434,14 +1571,63 @@ void PresetBrowser::paintSave(Canvas &c) {
                trf(Str::SaveExists, {trimmed(saveName_.text)}), kTextLabel, kText, Align::Left);
     }
     for (const Widget &w : saveWidgets())
-        if (w.kind != Kind::SearchField && w.kind != Kind::SaveBackdrop && w.kind != Kind::SaveFolderRow)
+        if (w.kind != Kind::SearchField && w.kind != Kind::SaveBackdrop && w.kind != Kind::SaveFolderRow &&
+            w.kind != Kind::SaveNewFolder)
+            host_.paintWidget(c, w);
+    if (saveFolderList_)
+        paintSaveFolderList(c, l);
+}
+
+// The list of folders: Factory's locked (nothing can go in), then User and its folders, the one picked marked, then
+// New Folder under a line.
+void PresetBrowser::paintSaveFolderList(Canvas &c, const SaveLayout &l) {
+    paintMenuPanel(c, l.list, kRadiusCard);
+    const Rect box = l.listRows;
+    const float end = saveFolderListEnd();
+    c.pushClip(box);
+    const Rect factory{box.x, box.y - saveFolderScroll_, box.w - (end > 0.0f ? 10.0f : 0.0f), kFolderRowH - 1.0f};
+    paintFolderIcon(c, {factory.x + 10.0f, factory.y + 6.5f}, kFaint, false, true);
+    c.text({factory.x + 30.0f, factory.y, factory.w - 60.0f, factory.h}, tr(Str::PresetsFactory), kTextBody, kFaint,
+           Align::Left);
+    paintPadlock(c, {factory.right() - 14.0f, factory.center().y}, kFaint);
+    const std::vector<std::string> folders = saveFolders();
+    const std::vector<Widget> widgets = saveWidgets();
+    for (const Widget &w : widgets) {
+        if (w.kind != Kind::SaveFolderRow || w.a < 0 || w.a >= static_cast<int>(folders.size()))
+            continue;
+        const Rect r = w.rect;
+        const bool on = folders[w.a] == saveFolder_, hovered = host_.isHovered(w);
+        paintMenuRow(c, r, hovered, on);
+        const float x = r.x + 10.0f + folderDepth(folders[w.a]) * 14.0f;
+        paintFolderIcon(c, {x, r.y + 6.5f}, on ? kAccent : kDim, on, false);
+        c.text({x + 20.0f, r.y, r.right() - x - 24.0f, r.h},
+               fitted(c, folderName(folders[w.a]), kTextBody, on, r.right() - x - 26.0f),
+               kTextBody, on || hovered ? kText : kDim, Align::Left, on);
+    }
+    c.popClip();
+    // More rows than it shows: a scrollbar at its right edge, lit and wider under the mouse and while dragged.
+    if (end > 0.0f) {
+        Widget probe;
+        probe.kind = Kind::BrowserSideScroll;
+        probe.rect = saveFolderTrack(l).inset(-3.0f);
+        probe.a = 2;
+        const bool lit = host_.isHovered(probe) || host_.isActive(probe);
+        paintScrollbar(c, saveFolderTrack(l), saveFolderThumb(l), lit);
+    }
+    c.line({l.list.x + 1.0f, l.listNew.y - 4.5f}, {l.list.right() - 1.0f, l.listNew.y - 4.5f}, kBorder, 1.0f);
+    for (const Widget &w : widgets)
+        if (w.kind == Kind::SaveNewFolder)
             host_.paintWidget(c, w);
 }
 
 void PresetBrowser::saveKey(Key key) {
-    if (key == Key::Enter)
+    if (key == Key::Escape && saveFolderList_) { // the list of folders closes first
+        saveFolderList_ = false;
+        host_.resetHover();
+    } else if (key == Key::Enter) {
+        saveFolderList_ = false;
         runSave();
-    else if (key == Key::Escape) {
+    } else if (key == Key::Escape) {
         saveMode_ = SaveMode::None;
         host_.resetHover();
     } else if (key == Key::Tab || key == Key::BackTab) {
@@ -1449,7 +1635,7 @@ void PresetBrowser::saveKey(Key key) {
     }
 }
 
-// Tab and Shift+Tab: the dialog's next text field or the one before, round its ends, its text all selected to type
+// Tab and Shift+Tab: the sheet's next text field or the one before, round its ends, its text all selected to type
 // over. Editing a preset's info, the name isn't one of them.
 void PresetBrowser::stepSaveField(int step) {
     static constexpr Field kFields[] = {Field::SaveName, Field::SaveAuthor, Field::SaveDescription};
@@ -1471,13 +1657,36 @@ void PresetBrowser::runSave() {
         return;
     }
     const PresetInfo info{trimmed(saveAuthor_.text), saveCategory_, trimmed(saveDescription_.text)};
-    // Saved, it says nothing: the dialog closing shows it. A failure says so, the dialog staying open.
-    const bool saved = saveMode_ == SaveMode::Info ? presetStore().setPresetInfo(saveIndex_, info)
-                                                   : presetStore().savePresetIn(saveFolder_, name, info);
-    if (!saved) {
+    // Saved, it says nothing: the sheet closing shows it. A failure says so, the sheet staying open.
+    if (saveMode_ == SaveMode::Info) { // its info written, then its file moved if another folder is picked
+        if (saveIndex_ < 0 || saveIndex_ >= static_cast<int>(presetStore().presets().size())) {
+            saveMode_ = SaveMode::None; // gone meanwhile
+            host_.resetHover();
+            return;
+        }
+        const PresetEntry entry = presetStore().presets()[saveIndex_]; // a copy: writing scans the library again
+        if (!editStore().setPresetInfo(saveIndex_, info)) {
+            host_.flash(tr(Str::MsgPresetNotSaved));
+            return;
+        }
+        if (saveFolder_ != entry.folder) {
+            const std::vector<PresetEntry> &presets = presetStore().presets();
+            int at = -1;
+            for (int i = 0; i < static_cast<int>(presets.size()); ++i)
+                if (!presets[i].factory && presets[i].folder == entry.folder && presets[i].name == entry.name)
+                    at = i;
+            if (!editStore().movePreset(at, saveFolder_)) {
+                host_.flash(tr(Str::MsgPresetNotMoved));
+                return;
+            }
+        }
+    } else if (!editStore().savePresetIn(saveFolder_, name, info)) {
         host_.flash(tr(Str::MsgPresetNotSaved));
         return;
     }
+    // An author typed in is the one the next preset starts with.
+    if (saveAuthorTyped_ && !info.author.empty())
+        presetStore().setPresetAuthor(info.author);
     saveMode_ = SaveMode::None;
     host_.resetHover();
 }
@@ -1561,10 +1770,10 @@ void PresetBrowser::runNameMenu() {
     if (nameMenu_ == 1) { // a category: a built-in one's name picks that one
         const int built = builtInCategory(name);
         if (built < 0)
-            presetStore().addUserCategory({name, nameColor_});
+            editStore().addUserCategory({name, nameColor_});
         if (saveMode_ != SaveMode::None)
             saveCategory_ = built >= 0 ? kPresetCategories[built].name : name;
-    } else if (nameMenu_ == 4) { // the Save dialog's folder renamed, in the folder it is in
+    } else if (nameMenu_ == 4) { // the browser's folder renamed, in the folder it is in
         if (!fileNameOk(name)) {
             host_.flash(tr(Str::MsgNameInvalid));
             return;
@@ -1581,30 +1790,30 @@ void PresetBrowser::runNameMenu() {
                 host_.flash(tr(Str::MsgFolderExists));
                 return;
             }
-            if (!presetStore().renamePresetFolder(renameFolder_, to)) {
+            std::optional<PresetEntry> picked = entryAt(presetStore().presets(), browserPick_);
+            if (!editStore().renamePresetFolder(renameFolder_, to)) {
                 host_.flash(tr(Str::MsgFolderNotRenamed));
                 return;
             }
-            // What showed the folder or one in it follows it: the folder picked, and the browser's.
+            // What showed the folder or one in it follows it: the browser's tree and the folder it shows, and the
+            // preset picked, found again in the library scanned again (another place in its list).
             auto moved = [&](std::string &f) {
                 if (f == renameFolder_ || f.starts_with(renameFolder_ + "/"))
                     f = to + f.substr(renameFolder_.size());
             };
-            moved(saveFolder_);
+            if (picked && !picked->factory)
+                moved(picked->folder);
+            browserPick_ = indexOfEntry(presetStore().presets(), picked);
             std::set<std::string> opened; // the browser's tree keeps it and those in it opened
             for (std::string f : browserOpenFolders_) {
                 moved(f);
                 opened.insert(f);
             }
             browserOpenFolders_ = std::move(opened);
-            if (browserScope_ == BrowserScope::Folder) {
-                const std::string before = browserFolder_;
+            if (browserScope_ == BrowserScope::Folder)
                 moved(browserFolder_);
-                if (browserFolder_ != before)
-                    rememberBrowserPlace();
-            }
         }
-    } else { // a folder, in the folder shown (the browser) or picked (the Save dialog)
+    } else { // a folder, in the folder shown (the browser) or picked (the Save sheet)
         if (!fileNameOk(name)) {
             host_.flash(tr(Str::MsgNameInvalid));
             return;
@@ -1613,7 +1822,7 @@ void PresetBrowser::runNameMenu() {
                                    : browserScope_ == BrowserScope::Folder ? browserFolder_
                                                                            : std::string();
         const std::string folder = parent.empty() ? name : parent + "/" + name;
-        if (!presetStore().makePresetFolder(folder)) {
+        if (!editStore().makePresetFolder(folder)) {
             host_.flash(tr(Str::MsgFolderNotMade));
             return;
         }
@@ -1625,7 +1834,6 @@ void PresetBrowser::runNameMenu() {
             browserOpenFolders_.insert(parent);
             browserOpenFolders_.insert("");
             browserScroll_ = 0;
-            rememberBrowserPlace();
         }
     }
     nameMenu_ = 0;
@@ -1673,27 +1881,23 @@ bool PresetBrowser::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         return true;
     }
     case Kind::BrowserSubfolders: {
-        // Greyed out, keeping its setting, but for a folder of the user's: All, Favorites, Recent and Factory have none.
-        // A switch and its label on the panel, without a button's face; the label lit under the mouse.
+        // A switch, as every switch is (paintButtonFace()), lit while on. Greyed out, keeping its setting, but for a
+        // folder of the user's: All, Favorites, Recent and Factory have none.
         const bool on = browserScope_ == BrowserScope::Folder;
-        const Color ink = !on ? kFaint : hovered ? kText : kDim;
-        const Rect track{w.rect.x + 10.0f, w.rect.center().y - 6.5f, 24.0f, 13.0f};
-        c.fillRect(track, browserSubfolders_ ? (on ? kAccent : kAccent.alpha(0.35f)) : kBorder, track.h * 0.5f);
-        c.fillCircle({browserSubfolders_ ? track.right() - 6.5f : track.x + 6.5f, track.center().y}, 4.5f,
-                     !on ? kFaint : browserSubfolders_ ? litInk(kText) : kDim);
-        c.text({track.right() + 8.0f, w.rect.y, w.rect.right() - track.right() - 10.0f, w.rect.h},
-               tr(Str::PresetsSubfolders), kTextLabel, ink, Align::Left);
+        host_.paintButtonFace(c, w, browserSubfolders_, hovered && on, on ? kAccent : kFaint, 0.22f, kRadiusControl);
+        const Color ink = browserSubfolders_ ? litInk(on ? kText : kDim) : !on ? kFaint : hovered ? kText : kDim;
+        c.text(w.rect, tr(Str::PresetsSubfolders), kTextLabel, ink, Align::Center, browserSubfolders_);
         return true;
     }
-    case Kind::BrowserClose: {
-        const Color ink = buttonFace(c, w.rect, false, hovered, true, true);
-        c.text(w.rect, tr(Str::PresetsClose), kTextBody, ink, Align::Center);
+    case Kind::BrowserClose: { // the way ahead, in the accent
+        const Color ink = buttonFace(c, w.rect, true, hovered, true, true);
+        c.text(w.rect, tr(Str::PresetsClose), kTextBody, ink, Align::Center, true);
         return true;
     }
     case Kind::BrowserSaveHere: {
         const bool on = saveHereOn();
-        const Color ink = buttonFace(c, w.rect, true, hovered && on, on, true);
-        c.text(w.rect, tr(Str::PresetsSaveHere), kTextBody, ink, Align::Center, on);
+        const Color ink = buttonFace(c, w.rect, false, hovered && on, on, true);
+        c.text(w.rect, tr(Str::PresetsSaveHere), kTextBody, ink, Align::Center);
         return true;
     }
     case Kind::BrowserShowFile: {
@@ -1740,41 +1944,46 @@ bool PresetBrowser::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         c.strokeRect(w.rect, hovered || open ? kAccent : kBorder, 1.0f, kRadiusControl, true);
         const Color ink = hovered || open ? kText : kDim;
         const Point m{w.rect.x + 24.0f, w.rect.center().y};
-        c.line({m.x - 4.0f, m.y}, {m.x + 4.0f, m.y}, ink, 1.3f);
-        c.line({m.x, m.y - 4.0f}, {m.x, m.y + 4.0f}, ink, 1.3f);
+        paintPlusMinus(c, m, true, ink);
         c.text({m.x + 9.0f, w.rect.y, w.rect.right() - m.x - 12.0f, w.rect.h}, tr(Str::SaveNew), kTextLabel, ink,
                Align::Left);
         return true;
     }
-    case Kind::SaveNewFolder:
-    case Kind::SaveToFile: {
-        const bool folder = w.kind == Kind::SaveNewFolder;
+    case Kind::SaveFolderList: { // a list's button (paintListFace()): the folder in it, then a chevron
+        const bool open = saveFolderList_;
+        paintListFace(c, w.rect, hovered || open, kAccent);
+        paintFolderIcon(c, {w.rect.x + 10.0f, w.rect.center().y - 6.5f}, hovered || open ? kText : kDim, false, false);
+        const float x = w.rect.x + 30.0f, right = w.rect.right() - 28.0f;
+        c.text({x, w.rect.y, right - x, w.rect.h},
+               fitted(c, folderLabel(saveFolder_), kTextBody, false, right - x), kTextBody, kText,
+               Align::Left);
+        paintChevron(c, {w.rect.right() - 14.0f, w.rect.center().y}, hovered || open ? kText : kDim,
+                     open ? ChevronWay::Up : ChevronWay::Down);
+        return true;
+    }
+    case Kind::SaveNewFolder: { // the list's last row: a plus, then its name, in the accent
+        paintMenuRow(c, w.rect, hovered, false);
         const Color ink = hovered ? kText : kAccent;
-        float x = w.rect.x;
-        if (folder) {
-            const float tw = std::ceil(c.textWidth(tr(Str::SaveNewFolder), kTextLabel));
-            x = w.rect.right() - tw - 14.0f;
-            const Point m{x + 4.0f, w.rect.center().y};
-            c.line({m.x - 3.5f, m.y}, {m.x + 3.5f, m.y}, ink, 1.3f);
-            c.line({m.x, m.y - 3.5f}, {m.x, m.y + 3.5f}, ink, 1.3f);
-            x += 12.0f;
-        }
-        c.text({x, w.rect.y, w.rect.right() - x, w.rect.h}, tr(folder ? Str::SaveNewFolder : Str::SaveToFile), kTextLabel,
-               ink, Align::Left);
+        paintPlusMinus(c, {w.rect.x + 15.5f, w.rect.center().y}, true, ink);
+        c.text({w.rect.x + 30.0f, w.rect.y, w.rect.w - 34.0f, w.rect.h}, tr(Str::SaveNewFolder), kTextBody, ink,
+               Align::Left);
+        return true;
+    }
+    case Kind::SaveToFile: {
+        const Color ink = hovered ? kText : kAccent;
+        c.text(w.rect, tr(Str::SaveToFile), kTextLabel, ink, Align::Left);
         return true;
     }
     case Kind::SaveButton: {
         const bool save = w.a == 1;
-        const bool replace = save && saveMode_ == SaveMode::Save &&
-                             presetStore().presetExists(saveFolder_, trimmed(saveName_.text));
+        const bool replace = save && saveReplaces();
         const Color ink = buttonFace(c, w.rect, save, hovered);
         c.text(w.rect, tr(!save ? Str::SaveCancel : replace ? Str::SaveReplace : Str::SaveSave), kTextBody, ink,
                Align::Center, save);
         return true;
     }
-    case Kind::SaveClose:
-        c.fillRect(w.rect, hovered ? kTrack : kPanel, kRadiusControl);
-        paintCross(c, w.rect.center(), 5.0f, hovered ? kText : kDim);
+    case Kind::SaveClose: // an action, as the settings' x
+        paintCross(c, w.rect.center(), paintActionFace(c, w.rect, hovered), kCrossArmLarge);
         return true;
     case Kind::NameColor: {
         const bool on = nameColor_ == w.a;
@@ -1838,7 +2047,7 @@ bool PresetBrowser::press(const Widget &w, Point p, Modifiers) {
     case Kind::InfoAction: {
         const int now = presetStore().presetIndex();
         if (w.a == 0)
-            presetStore().setPresetFavorite(now, !presetStore().presetFavorite(now));
+            editStore().setPresetFavorite(now, !presetStore().presetFavorite(now));
         else if (w.a == 1)
             openBrowser(now);
         else if (controller().presetFactory())
@@ -1856,7 +2065,7 @@ bool PresetBrowser::press(const Widget &w, Point p, Modifiers) {
         openPreset(w.a, false);
         return true;
     case Kind::BrowserFav:
-        presetStore().setPresetFavorite(w.a, !presetStore().presetFavorite(w.a));
+        editStore().setPresetFavorite(w.a, !presetStore().presetFavorite(w.a));
         return true;
     case Kind::BrowserSubfolders:
         if (browserScope_ != BrowserScope::Folder) // greyed out
@@ -1868,7 +2077,6 @@ bool PresetBrowser::press(const Widget &w, Point p, Modifiers) {
     case Kind::BrowserLibrary:
         browserScope_ = static_cast<BrowserScope>(w.a);
         browserScroll_ = 0;
-        rememberBrowserPlace();
         return true;
     case Kind::BrowserTree: {
         const std::vector<TreeRow> tree = browserTree();
@@ -1879,7 +2087,6 @@ bool PresetBrowser::press(const Widget &w, Point p, Modifiers) {
         if (tree[w.a].hasKids)
             browserOpenFolders_.insert(tree[w.a].folder);
         browserScroll_ = 0;
-        rememberBrowserPlace();
         return true;
     }
     case Kind::BrowserTreeToggle: {
@@ -1921,21 +2128,46 @@ bool PresetBrowser::press(const Widget &w, Point p, Modifiers) {
     case Kind::BrowserNew:
         openNameMenu(2, {w.rect.x - 8.0f, w.rect.bottom() + 6.0f});
         return true;
-    case Kind::BrowserCrumb: {
+    case Kind::BrowserCrumb: { // the folder's first w.a parts after User, or w.a + 1 with Import's
         std::string folder;
         int parts = 0;
-        for (size_t at = 0; parts < w.a && at <= browserFolder_.size(); ++parts) {
+        for (size_t at = 0; parts < w.a + (importFolder(browserFolder_) ? 1 : 0) && at <= browserFolder_.size(); ++parts) {
             const size_t end = std::min(browserFolder_.find('/', at), browserFolder_.size());
             folder = browserFolder_.substr(0, end);
             at = end + 1;
         }
         browserFolder_ = folder;
         browserScroll_ = 0;
-        rememberBrowserPlace();
         host_.resetHover();
         return true;
     }
     case Kind::BrowserSideScroll: { // on the thumb, drag it; elsewhere on the track it jumps to center on the click
+        saveFolderDragFrom_ = -1.0f;
+        if (w.a == 2) { // the Save sheet's list of folders'
+            const SaveLayout l = saveLayout();
+            const Rect track = saveFolderTrack(l), thumb = saveFolderThumb(l);
+            const float end = saveFolderListEnd();
+            if (p.y < thumb.y || p.y >= thumb.bottom())
+                saveFolderScroll_ =
+                    std::clamp((p.y - thumb.h * 0.5f - track.y) / std::max(track.h - thumb.h, 1.0f) * end, 0.0f, end);
+            host_.startDrag(*this, w, p, false);
+            saveFolderDragFrom_ = saveFolderScroll_;
+            listDragFrom_ = -1;
+            return true;
+        }
+        if (w.a == 1) { // the list's, in whole rows
+            const Rect track = browserListTrack(), thumb = browserListThumb();
+            const int end = browserListEnd();
+            browserScroll_ = std::clamp(browserScroll_, 0, end);
+            if (p.y < thumb.y || p.y >= thumb.bottom())
+                browserScroll_ = std::clamp(static_cast<int>(std::lround((p.y - thumb.h * 0.5f - track.y) /
+                                                                         std::max(track.h - thumb.h, 1.0f) * end)),
+                                            0, end);
+            host_.startDrag(*this, w, p, false);
+            listDragFrom_ = browserScroll_;
+            return true;
+        }
+        listDragFrom_ = -1;
         const Rect track = browserSideTrack(), thumb = browserSideThumb();
         if (p.y < thumb.y || p.y >= thumb.bottom())
             browserSideScroll_ = std::clamp((p.y - thumb.h * 0.5f - track.y) / std::max(track.h - thumb.h, 1.0f) *
@@ -1957,8 +2189,15 @@ bool PresetBrowser::press(const Widget &w, Point p, Modifiers) {
         if (saveHereOn())
             openSaveIn(browserFolder_);
         return true;
-    case Kind::SaveBackdrop:
-        return true; // a stray click around it keeps what is typed
+    case Kind::SaveBackdrop: // a stray click around it keeps what is typed; around the open list, closes the list
+        if (w.a == 2) {
+            saveFolderList_ = false;
+            host_.resetHover();
+        }
+        return true;
+    case Kind::SaveFolderList:
+        toggleSaveFolderList();
+        return true;
     case Kind::SaveCategory: {
         const std::vector<CategoryRow> categories = saveCategoryList();
         saveCategory_ = w.a >= 0 && w.a < static_cast<int>(categories.size()) ? categories[w.a].name : std::string();
@@ -1967,20 +2206,27 @@ bool PresetBrowser::press(const Widget &w, Point p, Modifiers) {
     case Kind::SaveNewCategory:
         openNameMenu(1, {w.rect.x, w.rect.bottom() + 6.0f});
         return true;
-    case Kind::SaveFolderRow: {
+    case Kind::SaveFolderRow: { // picked, the list closing
         const std::vector<std::string> folders = saveFolders();
         if (w.a >= 0 && w.a < static_cast<int>(folders.size()))
             saveFolder_ = folders[w.a];
+        saveFolderList_ = false;
+        host_.resetHover();
         return true;
     }
-    case Kind::SaveNewFolder:
-        openNameMenu(3, {w.rect.right() - 300.0f, w.rect.bottom() + 6.0f});
+    case Kind::SaveNewFolder: { // in the folder picked, under the list's button
+        saveFolderList_ = false;
+        const Rect folder = saveLayout().folder;
+        openNameMenu(3, {folder.x, folder.bottom() + 6.0f});
         return true;
+    }
     case Kind::SaveToFile: // the file dialog, with what is typed as the preset's info
         controller().layout().presetInfo = {trimmed(saveAuthor_.text), saveCategory_, trimmed(saveDescription_.text)};
+        if (saveAuthorTyped_ && !trimmed(saveAuthor_.text).empty())
+            presetStore().setPresetAuthor(trimmed(saveAuthor_.text));
         saveMode_ = SaveMode::None;
         host_.resetHover();
-        presetStore().choosePreset(true);
+        presetStore().choosePreset(PresetDialog::Save);
         return true;
     case Kind::SaveButton:
         if (w.a == 1)
@@ -2008,7 +2254,7 @@ bool PresetBrowser::press(const Widget &w, Point p, Modifiers) {
             nameMenu_ = 0;
         host_.resetHover();
         return true;
-    case Kind::SearchField: // a field of the Save dialog takes the keyboard, and so does the browser's search
+    case Kind::SearchField: // a field of the Save sheet takes the keyboard, and so does the browser's search
         if (w.a == static_cast<int>(Field::SaveName) || w.a == static_cast<int>(Field::SaveAuthor) ||
             w.a == static_cast<int>(Field::SaveDescription))
             saveFocus_ = static_cast<Field>(w.a);
@@ -2046,12 +2292,9 @@ bool PresetBrowser::wheel(Point p, float steps) {
     if (nameMenu_ != 0)
         return true;
     if (saveMode_ != SaveMode::None) {
-        const SaveLayout l = saveLayout();
-        if (saveMode_ == SaveMode::Save && l.folders.contains(p)) {
-            const float content = (saveFolders().size() + 1) * kFolderRowH + 8.0f;
-            saveFolderScroll_ = std::clamp(saveFolderScroll_ - steps * kFolderRowH * 2.0f, 0.0f,
-                                           std::max(content - l.folders.h, 0.0f));
-        }
+        if (saveFolderList_ && saveLayout().list.contains(p))
+            saveFolderScroll_ =
+                std::clamp(saveFolderScroll_ - steps * kFolderRowH * 2.0f, 0.0f, saveFolderListEnd());
         return true;
     }
     if (!browserOpen_)
@@ -2084,7 +2327,7 @@ std::string PresetBrowser::tooltip(const Widget &w) const {
                       ? Str::TipShowFileFactory
                       : Str::TipShowFile);
     case Kind::BrowserSaveHere:
-        return saveHereOn() ? trf(Str::TipSaveHere, {folderName(browserFolder_, tr(Str::PresetsUser))})
+        return saveHereOn() ? trf(Str::TipSaveHere, {folderName(browserFolder_)})
                             : std::string(tr(Str::TipSaveUnchanged));
     case Kind::BrowserNew:
         return tr(Str::TipNewFolder);
@@ -2115,7 +2358,23 @@ void PresetBrowser::pressing(const Widget *hit) {
         browserSearching_ = false;
 }
 
-void PresetBrowser::drag(const DragState &d) { // the sidebar follows its thumb
+void PresetBrowser::drag(const DragState &d) { // the list, the sidebar or the Save sheet's folders follow its thumb
+    if (saveFolderDragFrom_ >= 0.0f) {
+        const SaveLayout l = saveLayout();
+        const float room = saveFolderTrack(l).h - saveFolderThumb(l).h;
+        if (room > 0.0f)
+            saveFolderScroll_ = std::clamp(saveFolderDragFrom_ + (d.now.y - d.start.y) / room * saveFolderListEnd(),
+                                           0.0f, saveFolderListEnd());
+        return;
+    }
+    if (listDragFrom_ >= 0) {
+        const float room = browserListTrack().h - browserListThumb().h;
+        const int end = browserListEnd();
+        if (room > 0.0f)
+            browserScroll_ = std::clamp(listDragFrom_ + static_cast<int>(std::lround((d.now.y - d.start.y) / room * end)),
+                                        0, end);
+        return;
+    }
     const float room = browserSideTrack().h - browserSideThumb().h;
     if (room > 0.0f)
         browserSideScroll_ = std::clamp(sideDragFrom_ + (d.now.y - d.start.y) / room * browserSideEnd(), 0.0f,
@@ -2123,7 +2382,7 @@ void PresetBrowser::drag(const DragState &d) { // the sidebar follows its thumb
 }
 
 // While it is open, only the browser's list (part 0, in whole rows) and its sidebar (part 1, in px) pan, over
-// everything else; the Save dialog, the forms and the info card take none.
+// everything else; the Save sheet, the forms and the info card take none.
 std::optional<std::pair<int, float>> PresetBrowser::panAt(Point p) const {
     if (saveMode_ != SaveMode::None || nameMenu_ != 0 || infoCardOpen_ || !browserOpen_)
         return std::nullopt;
@@ -2152,27 +2411,19 @@ std::optional<float> PresetBrowser::pan(int part, float first, float, float down
     return held;
 }
 
-// A folder of the Save dialog's tree, or of the browser's (not Factory, which is built in).
+// A folder of the browser's tree (not Factory, which is built in).
 bool PresetBrowser::contextMenu(const std::optional<Widget> &hit, Point, std::vector<MenuItem> &items) {
     menuFolder_.reset();
-    if (!hit)
+    if (!hit || !browserOpen_ || (hit->kind != Kind::BrowserTree && hit->kind != Kind::BrowserTreeToggle))
         return false;
-    const bool browserTree = browserOpen_ && (hit->kind == Kind::BrowserTree || hit->kind == Kind::BrowserTreeToggle);
-    if (hit->kind != Kind::SaveFolderRow && !browserTree)
-        return false;
-    if (browserTree) {
-        const std::vector<TreeRow> tree = this->browserTree();
-        if (hit->a >= 0 && hit->a < static_cast<int>(tree.size()) && tree[hit->a].scope == BrowserScope::Folder)
-            menuFolder_ = tree[hit->a].folder;
-    } else if (const std::vector<std::string> folders = saveFolders();
-               hit->a >= 0 && hit->a < static_cast<int>(folders.size())) {
-        menuFolder_ = folders[hit->a];
-    }
+    const std::vector<TreeRow> tree = browserTree();
+    if (hit->a >= 0 && hit->a < static_cast<int>(tree.size()) && tree[hit->a].scope == BrowserScope::Folder)
+        menuFolder_ = tree[hit->a].folder;
     if (menuFolder_) {
         menuFolderRow_ = hit->rect;
         items.push_back({kNewFolderCommand, tr(Str::MenuNewFolder)});
         items.push_back({kOpenFolderCommand, tr(Str::MenuOpenInExplorer)});
-        if (!menuFolder_->empty()) { // a subfolder, not the preset folder itself
+        if (!rootFolder(*menuFolder_)) { // a subfolder, not User or Import themselves
             items.push_back({0, ""});
             items.push_back({kRenameFolderCommand, tr(Str::MenuRenameFolder)});
             items.push_back({kDeleteFolderCommand, tr(Str::MenuDeleteFolder)});
@@ -2182,26 +2433,22 @@ bool PresetBrowser::contextMenu(const std::optional<Widget> &hit, Point, std::ve
 }
 
 bool PresetBrowser::menuCommand(int command) {
-    if (!menuFolder_ || (saveMode_ != SaveMode::Save && !browserOpen_))
+    if (!menuFolder_ || !browserOpen_)
         return false;
-    if (command == kNewFolderCommand && saveMode_ == SaveMode::Save) { // the New Folder form, in the one picked
-        saveFolder_ = *menuFolder_;
-        openNameMenu(3, {menuFolderRow_.x, menuFolderRow_.bottom() + 4.0f});
-    } else if (command == kNewFolderCommand) { // in the browser: in the folder clicked, which it shows
+    if (command == kNewFolderCommand) { // in the folder clicked, which the browser then shows
         browserScope_ = BrowserScope::Folder;
         browserFolder_ = *menuFolder_;
         browserScroll_ = 0;
-        rememberBrowserPlace();
         openNameMenu(2, {menuFolderRow_.x - 8.0f, menuFolderRow_.bottom() + 4.0f});
     } else if (command == kOpenFolderCommand) {
         presetStore().openPresetFolder(*menuFolder_);
-    } else if (command == kRenameFolderCommand && !menuFolder_->empty()) { // its name, all selected, to type over
+    } else if (command == kRenameFolderCommand && !rootFolder(*menuFolder_)) { // its name, all selected, to type over
         renameFolder_ = *menuFolder_;
         openNameMenu(4, {menuFolderRow_.x, menuFolderRow_.bottom() + 4.0f});
         const size_t slash = renameFolder_.rfind('/');
         newName_.set(slash == std::string::npos ? renameFolder_ : renameFolder_.substr(slash + 1));
         newName_.anchor = 0;
-    } else if (command == kDeleteFolderCommand && !menuFolder_->empty()) {
+    } else if (command == kDeleteFolderCommand && !rootFolder(*menuFolder_)) {
         confirmFolder_ = *menuFolder_;
         host_.askConfirm(*this, kConfirmFolderDelete);
     }
@@ -2240,7 +2487,7 @@ TextField *PresetBrowser::field(Field f) {
     }
 }
 
-// The form over the rest has the keyboard: the name form's field, the Save dialog's field picked, or the browser's
+// The form over the rest has the keyboard: the name form's field, the Save sheet's field picked, or the browser's
 // search once clicked.
 bool PresetBrowser::fieldFocus(std::optional<Field> &focus) const {
     if (nameMenu_ != 0)
@@ -2256,6 +2503,8 @@ bool PresetBrowser::fieldFocus(std::optional<Field> &focus) const {
 
 // After what is typed in its search changes: the browser's list from its top, the first preset found picked.
 void PresetBrowser::fieldChanged(Field f) {
+    if (f == Field::SaveAuthor)
+        saveAuthorTyped_ = true;
     if (f != Field::Browser)
         return;
     const std::vector<int> rows = browserRows();
@@ -2310,22 +2559,20 @@ Panel::ConfirmWords PresetBrowser::confirmWords(int kind) const {
 }
 
 void PresetBrowser::confirmed(int kind, int button) {
-    if (kind == kConfirmFolderDelete) { // into the Recycle Bin; the Save dialog picks the folder it was in if it was in it
+    if (kind == kConfirmFolderDelete) { // into the Recycle Bin
         if (button == 1) {
-            if (presetStore().deletePresetFolder(confirmFolder_)) {
+            const std::optional<PresetEntry> picked = entryAt(presetStore().presets(), browserPick_);
+            if (editStore().deletePresetFolder(confirmFolder_)) {
+                // The preset picked found again in the library scanned again (none, if it was in the folder).
+                browserPick_ = indexOfEntry(presetStore().presets(), picked);
                 // The browser showing it, or one in it, shows the folder it was in.
                 if (browserScope_ == BrowserScope::Folder &&
                     (browserFolder_ == confirmFolder_ || browserFolder_.starts_with(confirmFolder_ + "/"))) {
                     const size_t slash = confirmFolder_.rfind('/');
                     browserFolder_ = slash == std::string::npos ? std::string() : confirmFolder_.substr(0, slash);
                     browserScroll_ = 0;
-                    rememberBrowserPlace();
                 }
                 browserSideScroll_ = std::min(browserSideScroll_, browserSideEnd());
-                if (saveFolder_ == confirmFolder_ || saveFolder_.starts_with(confirmFolder_ + "/")) {
-                    const size_t slash = confirmFolder_.rfind('/');
-                    saveFolder_ = slash == std::string::npos ? std::string() : confirmFolder_.substr(0, slash);
-                }
             } else {
                 host_.flash(tr(Str::MsgFolderNotDeleted));
             }
@@ -2333,12 +2580,13 @@ void PresetBrowser::confirmed(int kind, int button) {
         confirmFolder_.clear();
     } else if (kind == kConfirmCategoryRemove) { // out of the list; the presets in it keep it, listed in grey
         if (button == 1) {
-            presetStore().removeUserCategory(confirmCategory_);
+            editStore().removeUserCategory(confirmCategory_);
+            dropLostCategories(); // a filter by it, where no preset keeps it
             browserSideScroll_ = std::min(browserSideScroll_, browserSideEnd());
         }
         confirmCategory_.clear();
     } else if (kind == kConfirmLoad && button == 1) { // the preset from the library (closing the browser, but for a click)
-        if (presetStore().loadPresetAt(pendingPreset_)) {
+        if (editStore().loadPresetAt(pendingPreset_)) {
             if (pendingClose_)
                 browserOpen_ = false;
         }

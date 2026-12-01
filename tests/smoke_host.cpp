@@ -70,6 +70,26 @@ const clap_host_state_t kHostState = {
     [](const clap_host_t *) { ++dirtyMarks; },
 };
 
+// Timers (timer-support), for the instances made while offerTimers is on: the timer the plugin has registered, which
+// the tests tick by hand (on_timer), and how many it has on.
+bool offerTimers = true;
+clap_id registeredTimer = CLAP_INVALID_ID;
+int timersOn = 0;
+const clap_host_timer_support_t kHostTimers = {
+    [](const clap_host_t *, uint32_t, clap_id *id) {
+        static clap_id next = 1;
+        *id = registeredTimer = next++;
+        ++timersOn;
+        return true;
+    },
+    [](const clap_host_t *, clap_id id) {
+        if (id == registeredTimer)
+            registeredTimer = CLAP_INVALID_ID;
+        --timersOn;
+        return true;
+    },
+};
+
 // How often an activate told the host its latency changed.
 int latencyChanges = 0;
 const clap_host_latency_t kHostLatency = {[](const clap_host_t *) { ++latencyChanges; }};
@@ -88,6 +108,8 @@ const clap_host_t kHost = {
             return &kHostState;
         if (std::strcmp(id, CLAP_EXT_LATENCY) == 0)
             return &kHostLatency;
+        if (std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) == 0)
+            return offerTimers ? &kHostTimers : nullptr;
         return std::strcmp(id, CLAP_EXT_GUI) == 0 ? &kHostGui : nullptr;
     },
     [](const clap_host_t *) { ++restartRequests; },
@@ -372,6 +394,8 @@ int settingsProcess(int argc, char **argv) {
         std::replace(userSettings.favorites.begin(), userSettings.favorites.end(), a, b);
     else if (what == "recent")
         userSettings.recent.insert(userSettings.recent.begin(), a);
+    else if (what == "author")
+        userSettings.author = a;
     writeUserSettings();
     return 0;
 }
@@ -453,6 +477,15 @@ void checkSharedSettings(const std::wstring &dir) {
     check(categoryNames() == Names{"Keep", "Gone", "Same"} && userSettings.categories[2].second == 12,
           "settings: a category two processes add under one name is one category");
 
+    // The author typed last into the Save sheet: another process's kept through this one's edit, and read back.
+    start();
+    runSettingsProcess("author Kim");
+    userSettings.favorites.push_back("mine");
+    writeUserSettings();
+    readUserSettings();
+    check(userSettings.author == "Kim" && userSettings.favorites == Names{"a", "b", "mine"},
+          "settings: the author another process typed last is kept through this one's edits");
+
     start();
     runSettingsProcess("favorite theirs");
     readUserSettings();
@@ -466,13 +499,13 @@ void checkSharedSettings(const std::wstring &dir) {
             Sleep(30);
             CloseHandle(held);
         });
-        userSettings.browserPlace = "all";
+        userSettings.author = "Held";
         writeUserSettings();
         letGo.join();
     }
     readUserSettings();
     check(userSettings.theme == "Midnight" && userSettings.favorites.size() == 2 &&
-              userSettings.categories.size() == 2 && userSettings.browserPlace == "all",
+              userSettings.categories.size() == 2 && userSettings.author == "Held",
           "settings: a file held for a moment is waited for, and nothing lost");
 
     start();
@@ -505,8 +538,15 @@ void checkSharedSettings(const std::wstring &dir) {
     check(userSettings.categories.size() == 2 + 4 * 40, "settings: four processes editing at once lose no edit");
 
     userSettings.zoom = 1.5;
+    userSettings.keysCollapsed = true;
     writeUserSettings();
-    check(savedEditorZoom() == 1.5, "settings: a new instance reads the editor's size without taking up the rest");
+    const UserSettings saved = savedUserSettings();
+    check(saved.zoom == 1.5 && saved.keysCollapsed && fileText().find("keysCollapsed=1") != std::string::npos,
+          "settings: a new instance reads the editor's size and the keyboard's fold without taking up the rest");
+    userSettings.keysCollapsed = false;
+    writeUserSettings();
+    check(!savedUserSettings().keysCollapsed && fileText().find("keysCollapsed") == std::string::npos,
+          "settings: the keyboard opened again is written as open");
 }
 
 // A noise operator's first note on an instance of its own: the left channel.
@@ -744,6 +784,9 @@ int main(int argc, char **argv) {
                   listed(slotAmountIndex(kMaxSources, 0)) && listed(slotScaleIndex(0, 0)) &&
                   listed(slotScaleIndex(kVelocitySource, kSlots - 1)) &&
                   listed(slotAmountIndex(kAllSources - 1, kSlots - 1)) && !listed(slotTargetIndex(kOpSource, 0)) &&
+                  listed(slotAmountIndex(kMaxSources - 1, kSlots - 1)) &&
+                  listed(slotScaleIndex(kMaxSources - 1, kSlots - 1)) &&
+                  !listed(slotTargetIndex(kMaxSources - 1, 0)) && !listed(paramIndex(kMaxSources - 1, SourceParam::Rate)) &&
                   listed(paramIndex(0, MacroParam::Value)) &&
                   !listed(paramIndex(GlobalParam::RetiredFxOrder)) && !listed(fxPositionIndex(0)) &&
                   !listed(fxPositionIndex(kFxSlots - 1)) && !listed(paramIndex(kFxSlots - 1, FxParam::Type)) &&
@@ -1041,6 +1084,119 @@ int main(int argc, char **argv) {
               "a released voice runs on while a mod envelope that modulates something releases");
     }
 
+    // Likewise while a Curve in Sustain, let go, plays on to its curve's end: at 1 Hz, looping from a quarter of its
+    // curve to its half, the key going up 0.6 s in (in its loop), it goes on from the half and reports NOTE_END half a
+    // second on, once; with nothing to modulate, at once. Under the sustain pedal it loops on, and its note ends half a
+    // second after the pedal comes up.
+    {
+        const int curve1 = 6;
+        std::vector<clap_event_param_value_t> settings{
+            paramEvent(paramIndex(curve1, SourceParam::Type), static_cast<double>(SourceType::Curve)),
+            paramEvent(paramIndex(curve1, SourceParam::Sync), 0.0),
+            paramEvent(paramIndex(curve1, SourceParam::Rate), normFromRate(1.0)),
+            paramEvent(paramIndex(curve1, SourceParam::CurveSustain), 1.0),
+            paramEvent(paramIndex(curve1, SourceParam::LoopStart), 0.25),
+            paramEvent(paramIndex(curve1, SourceParam::LoopEnd), 0.5),
+            paramEvent(slotTargetIndex(curve1, 0), slotTargetValue(paramIndex(GlobalParam::FmAmount))),
+            paramEvent(shapeCountIndex(curve1), 4.0)};
+        const double points[4][2] = {{0.0, -1.0}, {0.25, 1.0}, {0.5, 0.0}, {0.75, 0.5}};
+        for (int point = 0; point < 4; ++point) {
+            settings.push_back(paramEvent(shapePointIndex(curve1, point, PointField::X), points[point][0]));
+            settings.push_back(paramEvent(shapePointIndex(curve1, point, PointField::Y), points[point][1]));
+        }
+        std::vector<const clap_event_header_t *> setup;
+        for (const clap_event_param_value_t &ev : settings)
+            setup.push_back(&ev.header);
+        runBlock(setup);
+        const clap_event_midi_t pedalDown = midiEvent(0xB0, 64, 127), pedalUp = midiEvent(0xB0, 64, 0);
+        // Seconds from the key (or the pedal) going up to the note's NOTE_END, and how many it reported; -1 if it
+        // ended while the pedal held it.
+        auto endsAfter = [&](double amount, bool pedal, std::ptrdiff_t &ends) {
+            const clap_event_param_value_t depth = paramEvent(slotAmountIndex(curve1, 0), amount);
+            const clap_event_note_t on = noteEvent(CLAP_EVENT_NOTE_ON, 12, 62);
+            const clap_event_note_t off = noteEvent(CLAP_EVENT_NOTE_OFF, 12, 62);
+            runBlock({&depth.header, &on.header});
+            runBlocks(blocksPerSecond * 3 / 5 - 1); // 0.6 s in: 0.35 along its curve, in its loop
+            out.noteEnds.clear();
+            if (pedal) {
+                runBlock({&pedalDown.header, &off.header});
+                runBlocks(blocksPerSecond - 1);
+                if (!out.noteEnds.empty())
+                    return -1.0;
+                runBlock({&pedalUp.header});
+            } else {
+                runBlock({&off.header});
+            }
+            uint32_t blocks = 1;
+            for (; out.noteEnds.empty() && blocks < 2 * blocksPerSecond; ++blocks)
+                runBlock();
+            runBlocks(blocksPerSecond / 2); // any more after it
+            ends = std::count_if(out.noteEnds.begin(), out.noteEnds.end(),
+                                 [](const clap_event_note_t &n) { return n.note_id == 12; });
+            out.noteEnds.clear();
+            return blocks * static_cast<double>(kBlock) / kSampleRate;
+        };
+        std::ptrdiff_t heldEnds = 0, unheldEnds = 0, pedalEnds = 0;
+        const double held = endsAfter(0.3, false, heldEnds), unheld = endsAfter(0.0, false, unheldEnds),
+                     pedaled = endsAfter(0.3, true, pedalEnds);
+        const clap_event_param_value_t clear[] = {paramEvent(slotTargetIndex(curve1, 0), 0.0),
+                                                  paramEvent(slotAmountIndex(curve1, 0), 0.0),
+                                                  paramEvent(paramIndex(curve1, SourceParam::Type), 0.0)};
+        runBlock({&clear[0].header, &clear[1].header, &clear[2].header});
+        std::printf("      NOTE_END %.3f s after the key with a Curve in Sustain going on to its end, %.3f s without a "
+                    "target, %.3f s after the pedal\n",
+                    held, unheld, pedaled);
+        check(held > 0.45 && held < 0.6 && heldEnds == 1 && unheld < 0.1 && unheldEnds == 1,
+              "a released voice runs on while a Curve in Sustain that modulates something plays on to its end");
+        check(pedaled > 0.45 && pedaled < 0.6 && pedalEnds == 1,
+              "the sustain pedal holds a Curve in Sustain in its loop, and it plays on to its end once let up");
+    }
+
+    // An operator's drawn envelope, One-Shot, a second long, up to full in its first quarter and down to half by its
+    // end: let go 0.3 s in, its voice plays on to the shape's end and fades out there, reporting NOTE_END once, about
+    // 0.7 s after the key; as an AHDSR again, at once.
+    {
+        const int base = opEnvShapeIndex(0);
+        const clap_event_param_value_t settings[] = {
+            paramEvent(paramIndex(0, OpParam::EnvMode), 1.0),
+            paramEvent(paramIndex(0, OpParam::EnvSustain), 0.0),
+            paramEvent(paramIndex(0, OpParam::EnvLength), normFromTime(1.0)),
+            paramEvent(base, 3.0),
+            paramEvent(shapeFieldIndex(base, 1, PointField::X), 0.25),
+            paramEvent(shapeFieldIndex(base, 1, PointField::Y), 1.0),
+            paramEvent(shapeFieldIndex(base, 2, PointField::Y), 0.0)};
+        std::vector<const clap_event_header_t *> setup;
+        for (const clap_event_param_value_t &ev : settings)
+            setup.push_back(&ev.header);
+        runBlock(setup);
+        auto endsAfter = [&](std::ptrdiff_t &ends) { // seconds from the key going up to its NOTE_END
+            const clap_event_note_t on = noteEvent(CLAP_EVENT_NOTE_ON, 14, 64);
+            const clap_event_note_t off = noteEvent(CLAP_EVENT_NOTE_OFF, 14, 64);
+            runBlock({&on.header});
+            runBlocks(blocksPerSecond * 3 / 10 - 1);
+            out.noteEnds.clear();
+            runBlock({&off.header});
+            uint32_t blocks = 1;
+            for (; out.noteEnds.empty() && blocks < 3 * blocksPerSecond; ++blocks)
+                runBlock();
+            runBlocks(blocksPerSecond / 2); // any more after it
+            ends = std::count_if(out.noteEnds.begin(), out.noteEnds.end(),
+                                 [](const clap_event_note_t &n) { return n.note_id == 14; });
+            out.noteEnds.clear();
+            return blocks * static_cast<double>(kBlock) / kSampleRate;
+        };
+        std::ptrdiff_t drawnEnds = 0, adsrEnds = 0;
+        const double drawnEnded = endsAfter(drawnEnds);
+        const clap_event_param_value_t adsr = paramEvent(paramIndex(0, OpParam::EnvMode), 0.0);
+        runBlock({&adsr.header});
+        const double adsrEnded = endsAfter(adsrEnds);
+        std::printf("      NOTE_END %.3f s after the key with a drawn envelope playing on to its end, %.3f s as an "
+                    "AHDSR\n",
+                    drawnEnded, adsrEnded);
+        check(drawnEnded > 0.68 && drawnEnded < 0.76 && drawnEnds == 1 && adsrEnded < 0.1 && adsrEnds == 1,
+              "an operator's drawn envelope, let go, plays on to its shape's end, and its voice reports NOTE_END once");
+    }
+
     // An empty place modulates nothing, even with its slots set; once it holds an
     // envelope it does, and switched off it stops again.
     {
@@ -1091,6 +1247,7 @@ int main(int argc, char **argv) {
         double vowel = 0.0; // and its Vowel, Morph and Morph Mode
         double morph = 0.0;
         MorphMode morphMode = MorphMode::Band;
+        double send = 1.0; // A's send into that filter
     };
     // Plays the patch for ~0.1 s; returns the left channel after a short settle.
     auto play = [&](const Patch &patch) {
@@ -1131,7 +1288,7 @@ int main(int argc, char **argv) {
             const bool used = patch.throughFilter && f == patch.filter;
             settings.push_back(paramEvent(paramIndex(f, FilterParam::Enabled),
                                           used || (f == 0 && f1Mods) || (f == last && patch.intoLast) ? 1.0 : 0.0));
-            settings.push_back(paramEvent(sendIndex(0, f), used ? 1.0 : 0.0));
+            settings.push_back(paramEvent(sendIndex(0, f), used ? patch.send : 0.0));
             settings.push_back(paramEvent(paramIndex(f, FilterParam::Out),
                                           (f == 0 && f1Mods) || (used && patch.intoLast) ? 0.0 : 1.0));
         }
@@ -1181,7 +1338,8 @@ int main(int argc, char **argv) {
     };
 
     // A fixed operator plays at its Freq x Mult whatever the note: A at 300 Hz x1 for a C3 and an A4, under a full
-    // bend, with its Pitch and Detune turned and modulated; at 1 kHz x0.1 it plays 100 Hz, at 50 Hz x10 500 Hz.
+    // bend; its Pitch and Detune, turned and modulated, moving it from there (7 semitones and 12 more modulated, and
+    // 40 cents, 19.4 semitones up); at 1 kHz x0.1 it plays 100 Hz, at 50 Hz x10 500 Hz.
     {
         auto playFixed = [&](int key, double freq, int mult, bool moved) {
             const clap_event_param_value_t settings[] = {
@@ -1215,7 +1373,7 @@ int main(int argc, char **argv) {
         };
         const double c3 = lead(playFixed(48, 300.0, 3, false), 300.0, 130.81);
         const double a4 = lead(playFixed(69, 300.0, 3, false), 300.0, 440.0);
-        const double moved = lead(playFixed(69, 300.0, 3, true), 300.0, 440.0 * std::exp2(19.0 / 12.0 + 0.4 / 12.0));
+        const double moved = lead(playFixed(69, 300.0, 3, true), 300.0 * std::exp2(19.4 / 12.0), 300.0);
         const double tenth = lead(playFixed(69, 1000.0, 2, false), 100.0, 1000.0);
         const double tenfold = lead(playFixed(69, 50.0, 4, false), 500.0, 50.0);
         std::printf("      fixed A, at its frequency against elsewhere: C3 %.0fx, A4 %.0fx, bent and pitched %.0fx, "
@@ -1233,7 +1391,78 @@ int main(int argc, char **argv) {
         runBlock({&unfix[0].header, &unfix[1].header, &unfix[2].header, &unfix[3].header, &unfix[4].header,
                   &unmod.header, &unbend.header});
         check(c3 > 30.0 && a4 > 30.0 && moved > 30.0 && tenth > 30.0 && tenfold > 30.0,
-              "a fixed operator plays its Freq x Mult whatever the note, bend, Pitch and Detune");
+              "a fixed operator plays its Freq x Mult whatever the note and bend, its Pitch and Detune moving it");
+    }
+
+    // A saved state's settings chunk: its floats, past the params and layout (oversampling, MPE, its bend range, the
+    // title bar's H, the synth's own tempo, MTS-ESP and its retuning), or none.
+    const auto settingsOf = [&](MemoryStream &saved) -> float * {
+        size_t at = 12 + static_cast<size_t>(kParamCount) * 12;
+        uint32_t chunk[2] = {};
+        if (at + 8 > saved.data.size())
+            return nullptr;
+        std::memcpy(chunk, saved.data.data() + at, sizeof(chunk));
+        at += 8 + chunk[1] * sizeof(float);
+        if (at + 8 + 7 * sizeof(float) > saved.data.size())
+            return nullptr;
+        std::memcpy(chunk, saved.data.data() + at, sizeof(chunk));
+        return chunk[0] == 0x47544553 && chunk[1] >= 7 ? reinterpret_cast<float *>(saved.data.data() + at + 8)
+                                                       : nullptr;
+    };
+    // MTS-ESP switched on or off through the state's settings chunk, as a project holds it.
+    const auto setMts = [&](bool on) {
+        MemoryStream saved;
+        state->save(plugin, &saved.out);
+        float *settings = settingsOf(saved);
+        if (!settings)
+            return false;
+        settings[5] = on ? 1.0f : 0.0f;
+        return state->load(plugin, &saved.in);
+    };
+
+    // MTS SysEx (MIDI Tuning Standard, a single note tuning change in real time to every device) retunes the synth
+    // while no MTS-ESP master is connected, once MTS-ESP is switched on (off to begin with): A4 a quarter tone up (69
+    // and 0x2000 of 0x4000 of a semitone), then put back, and with MTS-ESP off as a new instance has it, not at all.
+    // The pitch from a sine's rising zero crossings, between samples.
+    {
+        MemoryStream fresh;
+        const float *freshSettings = state->save(plugin, &fresh.out) ? settingsOf(fresh) : nullptr;
+        check(freshSettings && freshSettings[5] == 0.0f, "MTS-ESP is off in a new instance");
+        auto tuneA4 = [](uint8_t fraction) {
+            return std::vector<uint8_t>{0xF0, 0x7F, 0x7F, 0x08, 0x02, 0x00, 0x01, 0x45, 0x45, fraction, 0x00, 0xF7};
+        };
+        auto playTuned = [&](const std::vector<uint8_t> &message) {
+            clap_event_midi_sysex_t sysex{};
+            sysex.header = {sizeof(sysex), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI_SYSEX, 0};
+            sysex.buffer = message.data();
+            sysex.size = static_cast<uint32_t>(message.size());
+            const clap_event_note_t on = noteEvent(CLAP_EVENT_NOTE_ON, 23, 69);
+            runBlock({&sysex.header, &on.header});
+            runBlocks(8);
+            std::vector<float> signal;
+            for (int b = 0; b < 64; ++b) {
+                runBlock();
+                signal.insert(signal.end(), left.begin(), left.end());
+            }
+            runBlock({&chokeAll.header});
+            runBlocks(blockerSettle);
+            std::vector<double> at;
+            for (size_t i = 1; i < signal.size(); ++i)
+                if (signal[i - 1] < 0.0f && signal[i] >= 0.0f)
+                    at.push_back(static_cast<double>(i - 1) + signal[i - 1] / (signal[i - 1] - signal[i]));
+            return at.size() < 2 ? NAN : (at.size() - 1) * kSampleRate / (at.back() - at.front());
+        };
+        const double ignored = playTuned(tuneA4(0x40));
+        const bool switchedOn = setMts(true);
+        const double tuned = playTuned(tuneA4(0x40)), back = playTuned(tuneA4(0x00));
+        const bool switchedOff = setMts(false);
+        std::printf("      A4 after MTS SysEx a quarter tone up: %.2f Hz with MTS-ESP off, %.2f Hz on, then put back: "
+                    "%.2f Hz\n",
+                    ignored, tuned, back);
+        check(std::abs(ignored - 440.0) < 0.5, "with MTS-ESP off, as to begin with, MTS SysEx tunes nothing");
+        check(switchedOn && switchedOff && std::abs(tuned - 440.0 * std::exp2(0.5 / 12.0)) < 0.5 &&
+                  std::abs(back - 440.0) < 0.5,
+              "with MTS-ESP on, MTS SysEx retunes the synth, and back");
     }
 
     // Operator A's Ratio takes modulation on its log curve, continuously: a seventh of its range (0.5 to 64 is seven
@@ -1291,14 +1520,15 @@ int main(int argc, char **argv) {
 
     // How a route acts on the operator it goes into (see RouteMode): B at 220 Hz into A at 440 Hz.
     {
-        auto playMode = [&](RouteMode mode, double amount, int blocks, double feedback = 0.0) {
+        auto playMode = [&](RouteMode mode, double amount, int blocks, double feedback = 0.0,
+                            FeedbackMode fbMode = FeedbackMode::Smooth) {
             const clap_event_param_value_t settings[] = {
                 paramEvent(paramIndex(1, OpParam::Enabled), 1.0),
                 paramEvent(paramIndex(1, OpParam::Ratio), normFromRatio(0.5)),
                 paramEvent(matrixIndex(1, 0), amount),
                 paramEvent(routeModeIndex(1, 0), static_cast<double>(mode)),
                 paramEvent(matrixIndex(0, 0), feedback),
-                paramEvent(routeModeIndex(0, 0), static_cast<double>(mode)), // feedback's mode, which does nothing
+                paramEvent(feedbackModeIndex(0), static_cast<double>(fbMode)), // how its feedback hears it
                 paramEvent(paramIndex(0, OpParam::Out), 1.0),
             };
             const clap_event_note_t a4 = noteEvent(CLAP_EVENT_NOTE_ON, 23, 69);
@@ -1335,9 +1565,13 @@ int main(int argc, char **argv) {
         const auto phase = playMode(RouteMode::Phase, 0.4, 64), linear = playMode(RouteMode::LinearFm, 0.4, 64),
                    expo = playMode(RouteMode::ExpFm, 0.5, 64), zero = playMode(RouteMode::LinearFm, 0.75, 16);
         const double linearSides = magnitude(linear, 660.0) / std::max(magnitude(linear, 440.0), 1e-9);
-        // Feedback is always Phase: its mode param changes nothing.
+        // Feedback is always Phase, its mode only how it hears itself: the route's mode leaves it alone, and DX7, at the
+        // DX7's rate, keeps its pitch as Smooth does, sounding otherwise.
         const auto fbPhase = playMode(RouteMode::Phase, 0.0, 8, 0.4), fbRing = playMode(RouteMode::Ring, 0.0, 8, 0.4);
-        const bool feedbackPhase = !fbPhase.empty() && fbPhase == fbRing;
+        const auto fbDx7 = playMode(RouteMode::Phase, 0.0, 64, 0.4, FeedbackMode::Dx7),
+                   fbSmooth = playMode(RouteMode::Phase, 0.0, 64, 0.4);
+        const bool feedbackPhase = !fbPhase.empty() && fbPhase == fbRing && !fbDx7.empty() && fbDx7 != fbSmooth &&
+                                   std::abs(meanHz(fbDx7) - meanHz(fbSmooth)) < 3.0;
         std::printf("      route modes: ring carrier %.4f of 660 Hz (220 Hz %.2f), AM carrier %.2fx 660 Hz; mean Hz phase "
                     "%.1f, linear %.1f (660 Hz %.2f of 440), exp %.1f; through zero peak %.2f\n",
                     ringCarrier, ringSides, amCarrier, meanHz(phase), meanHz(linear), linearSides, meanHz(expo),
@@ -1352,7 +1586,7 @@ int main(int argc, char **argv) {
         check(std::abs(meanHz(phase) - 440.0) < 3.0 && std::abs(meanHz(linear) - 440.0) < 3.0 && linearSides > 0.1 &&
                   std::abs(meanHz(expo) - 494.5) < 6.0 && peakOf(zero) > 0.05,
               "Linear FM keeps an operator's mean pitch, through zero too, and Exp FM lifts it by its octaves");
-        check(feedbackPhase, "feedback is always phase modulation, whatever its mode param says");
+        check(feedbackPhase, "feedback is always phase modulation, whatever the route's mode, its own mode DX7 or Smooth");
     }
 
     // A filter's output modulates an operator the same way: B through an open
@@ -1573,16 +1807,20 @@ int main(int argc, char **argv) {
         check(!free.empty() && !synced.empty() && freeOff > 100.0 && syncedOff < 0.01 && syncedFundamental > 0.2,
               "a synced operator plays the note's harmonic series, not its own pitch");
     }
-    // The Sync warp plays the wave 1 + 7 x |amount| times through each cycle: at 2/7 three times, so an A4 sine
-    // comes out as 1320 Hz alone; at 2.5/7, 3.5 times, cut off where the cycle ends, so what sounds stays on the A4's
-    // harmonics and nothing sounds at 1540 Hz.
+    // The Sync warp plays the wave 1 + 15 x |amount| times through each cycle: at 2/15 three times, so an A4 sine
+    // comes out as 1320 Hz alone; at 2.5/15, 3.5 times, cut off where the cycle ends, so what sounds stays on the A4's
+    // harmonics and nothing sounds at 1540 Hz. At full, 16 times: 7040 Hz alone.
     {
-        const std::vector<float> three = play({.warp = OpWarp::Sync, .warpAmount = 2.0 / 7.0});
-        const std::vector<float> cut = play({.warp = OpWarp::Sync, .warpAmount = 2.5 / 7.0});
+        const std::vector<float> three = play({.warp = OpWarp::Sync, .warpAmount = 2.0 / 15.0});
+        const std::vector<float> cut = play({.warp = OpWarp::Sync, .warpAmount = 2.5 / 15.0});
+        const std::vector<float> sixteen = play({.warp = OpWarp::Sync, .warpAmount = 1.0});
         const double threeOff = magnitude(three, 440.0) / std::max(magnitude(three, 1320.0), 1e-9);
         const double cutOff = magnitude(cut, 1540.0) / std::max(magnitude(cut, 1320.0), 1e-9);
-        std::printf("      Sync warp on a sine: 440/1320 Hz %.4f at x3; 1540/1320 Hz %.4f at x3.5\n", threeOff, cutOff);
-        check(!three.empty() && !cut.empty() && threeOff < 0.01 && cutOff < 0.01,
+        const double fullOff = magnitude(sixteen, 3520.0) / std::max(magnitude(sixteen, 7040.0), 1e-9);
+        std::printf("      Sync warp on a sine: 440/1320 Hz %.4f at x3; 1540/1320 Hz %.4f at x3.5; 3520/7040 Hz %.4f "
+                    "at x16\n",
+                    threeOff, cutOff, fullOff);
+        check(!three.empty() && !cut.empty() && !sixteen.empty() && threeOff < 0.01 && cutOff < 0.01 && fullOff < 0.01,
               "the Sync warp plays the wave several times through each cycle, on the note's harmonics");
     }
     // Squeeze on a square is its pulse width: at 0 a square has no 2nd harmonic; at +50 % (a pulse 72 % wide) and
@@ -1667,11 +1905,12 @@ int main(int argc, char **argv) {
                     ladderBySlope[1], ladderBySlope[2], ladderBySlope[3]);
         check(poles, "the ladder's slopes tap one to four of its one-pole stages");
     }
-    // At full resonance the ladder, the diode and the Sallen-Key's self-oscillate: plucked by a saw that dies away in
-    // 20 ms while its key stays down, each rings on at a tone of its own near its cutoff, steady and finite, where at
-    // 80 % (below where it oscillates) it has fallen silent.
+    // At full resonance the ladder's, the diode and the Sallen-Key's self-oscillate: plucked by a saw that dies away
+    // in 20 ms while its key stays down, each rings on at a tone of its own near its cutoff, steady and finite, where
+    // at 80 % (below where it oscillates) it has fallen silent. How loud each rings is its own (the ladder high-pass's
+    // stages pass the harmonics its saturation makes, which hold it about 5 dB under the low-pass's).
     for (FilterType oscillator : {FilterType::Ladder, FilterType::Diode, FilterType::SallenKeyLow,
-                                  FilterType::SallenKeyHigh}) {
+                                  FilterType::SallenKeyHigh, FilterType::LadderHigh, FilterType::LadderBand}) {
         auto ringing = [&](double resonance) {
             play({.wave = OpWave::Saw, .throughFilter = true, .type = oscillator, .slope = 3, .cutoffHz = 1500.0,
                   .resonance = resonance}); // the routing; the note it plays is over
@@ -1704,7 +1943,7 @@ int main(int argc, char **argv) {
         char what[96];
         std::snprintf(what, sizeof what, "the %s self-oscillates at full resonance near its cutoff, and stays finite",
                       filterTypeName(oscillator));
-        check(!oscillating.empty() && peakOf(oscillating) > 0.05f && peakOf(oscillating) < 4.0f &&
+        check(!oscillating.empty() && peakOf(oscillating) > 0.02f && peakOf(oscillating) < 4.0f &&
                   std::abs(toneHz / 1500.0 - 1.0) < 0.1 && peakOf(resonant) < 0.001f,
               what);
     }
@@ -1728,6 +1967,35 @@ int main(int argc, char **argv) {
               "the diode plays 24 dB whatever its slope says");
         check(std::abs(skLow / twoPoles - 1.0) < 0.12 && skHigh > 1.0,
               "the Sallen-Key low-pass is two poles at its cutoff, and its high-pass lifts the 2nd harmonic");
+    }
+    // The ladder's high-pass and band-pass (its loop around four high-pass stages, and around low- and high-pass
+    // stages in turn): without resonance each of the high-pass's slopes taps one more one-pole high-pass, lifting a
+    // saw's 2nd harmonic against its 1st by that many past a 2 kHz cutoff; the band-pass at 880 Hz, at unity at its
+    // center, takes the 1st harmonic an octave under it down as a two-pole band-pass does at 12 dB and as two of them
+    // do at 24, set to 6 or 18 dB playing 12 or 24. The saw goes in at a quarter of an operator's level, where the
+    // stages' saturation leaves it alone: at full level the high-pass stages pass the saw's jumps as spikes, which each
+    // stage's saturation clips further, taking the 24 dB tap's 2nd harmonic some 19 % down.
+    {
+        std::array<double, kFilterSlopes> high{}, band{};
+        bool poles = true;
+        const double w1 = 440.0 / 2000.0, w2 = 880.0 / 2000.0;
+        for (int slope = 0; slope < kFilterSlopes; ++slope) {
+            high[slope] = secondHarmonicRatio({.wave = OpWave::Saw, .throughFilter = true, .type = FilterType::LadderHigh,
+                                               .slope = slope, .cutoffHz = 2000.0, .send = 0.25});
+            band[slope] = secondHarmonicRatio({.wave = OpWave::Saw, .throughFilter = true, .type = FilterType::LadderBand,
+                                               .slope = slope, .cutoffHz = 880.0, .send = 0.25});
+            const double expected = 0.5 * std::pow(4.0 * (1.0 + w1 * w1) / (1.0 + w2 * w2), 0.5 * (slope + 1));
+            poles = poles && std::abs(high[slope] / expected - 1.0) < 0.12;
+        }
+        // |2s / (1 + s)^2| at half the center is 0.8, and its square for 24 dB: the 2nd harmonic at the center at 1.
+        const double ladderBand12 = 0.5 / 0.8, ladderBand24 = 0.5 / (0.8 * 0.8);
+        std::printf("      saw 880/440 Hz: ladder HP at 2 kHz, 6 to 24 dB, %.3f %.3f %.3f %.3f; ladder BP at 880 Hz, "
+                    "6 to 24 dB, %.3f %.3f %.3f %.3f (12 dB %.3f, 24 dB %.3f)\n",
+                    high[0], high[1], high[2], high[3], band[0], band[1], band[2], band[3], ladderBand12, ladderBand24);
+        check(poles, "the ladder high-pass's slopes tap one to four one-pole high-passes");
+        check(band[0] == band[1] && band[2] == band[3] && std::abs(band[1] / ladderBand12 - 1.0) < 0.12 &&
+                  std::abs(band[3] / ladderBand24 - 1.0) < 0.12,
+              "the ladder band-pass is a two-pole band-pass at 12 dB and two of them at 24, 6 and 18 playing 12 and 24");
     }
     // The Formant type puts noise through a vowel's formants: A's first at 600 Hz, I's at 250 Hz, each louder there
     // than at the other's (with the cutoff at its middle, where the formants aren't moved).
@@ -2249,7 +2517,7 @@ int main(int argc, char **argv) {
     auto unisonStereo = [&](double spread) {
         const clap_event_param_value_t settings[] = {
             paramEvent(paramIndex(0, OpParam::Unison), 4.0),
-            paramEvent(paramIndex(0, OpParam::UnisonDetune), 30.0),
+            paramEvent(paramIndex(0, OpParam::UnisonDetune), normFromUnisonDetune(30.0)),
             paramEvent(paramIndex(0, OpParam::UnisonSpread), spread),
         };
         const clap_event_note_t on = noteEvent(CLAP_EVENT_NOTE_ON, 40, 60);
@@ -2327,6 +2595,25 @@ int main(int argc, char **argv) {
         const Take modulatorPanned = run({{bPan, 1.0}});
         check(modulated.samples == modulatorPanned.samples && modulated.left > 0.05f,
               "a modulator's Pan leaves what it modulates alone");
+        // Keyboard scaling, set by the host: an A4 with A's breakpoint an octave under it (A3) and its right side at
+        // -6 dB an octave comes out at half the level, an exponential side the same an octave out; the breakpoint moved
+        // with no depth leaves it as it was, sample for sample.
+        {
+            const int brk = paramIndex(0, OpParam::KeyBreak), rightDepth = paramIndex(0, OpParam::KeyRightDepth),
+                      rightCurve = paramIndex(0, OpParam::KeyRightCurve);
+            const Take plain = run({{paramIndex(1, OpParam::Enabled), 0.0}, {matrixIndex(1, 0), 0.0}, {bPan, 0.0}});
+            const Take moved = run({{brk, 57.0}});
+            const Take scaled = run({{rightDepth, -6.0}});
+            const Take scaledExp = run({{rightCurve, 1.0}});
+            run({{rightDepth, 0.0}, {rightCurve, 0.0}, {brk, 60.0}});
+            const float halfLevel = std::pow(10.0f, -6.0f / 20.0f);
+            std::printf("      keyboard scaling: an A4 at %.3f, x%.3f an octave over its breakpoint (%.3f exponential)\n",
+                        plain.left, scaled.left / plain.left, scaledExp.left / plain.left);
+            check(plain.left > 0.05f && moved.samples == plain.samples &&
+                      std::abs(scaled.left / plain.left - halfLevel) < 0.01f &&
+                      std::abs(scaledExp.left / plain.left - halfLevel) < 0.01f,
+                  "keyboard scaling set by the host takes an operator's level down above its breakpoint");
+        }
         const clap_event_param_value_t back[] = {paramEvent(bPan, 0.0), paramEvent(matrixIndex(1, 0), 0.0),
                                                  paramEvent(paramIndex(1, OpParam::Enabled), 0.0)};
         runBlock({&back[0].header, &back[1].header, &back[2].header});
@@ -2464,6 +2751,37 @@ int main(int argc, char **argv) {
         std::printf("      synced square LFO at 0.35 s: %.3f at 120 bpm, %.3f at 60 bpm\n", fast, slow);
         check(early == 0.0f && fast > 0.1f && slow == 0.0f, "a synced LFO follows the host tempo");
 
+        // The synth's own tempo, a setting that goes in through the state's settings chunk: with the title bar's H off
+        // and the tempo at 60 BPM, the LFO plays at 60 whatever the host's, muted at 0.35 s with the host at 120; the H
+        // on again, it follows the host's again. A project from before them follows the host.
+        auto setOwnTempo = [&](bool sync, float bpm) {
+            MemoryStream saved;
+            state->save(plugin, &saved.out);
+            float *settings = settingsOf(saved);
+            if (!settings)
+                return false;
+            settings[3] = sync ? 1.0f : 0.0f;
+            settings[4] = bpm;
+            return state->load(plugin, &saved.in);
+        };
+        MemoryStream fresh;
+        state->save(plugin, &fresh.out);
+        const float *freshSettings = settingsOf(fresh);
+        const bool syncedFirst = freshSettings && freshSettings[3] == 1.0f && freshSettings[4] == 140.0f;
+        const bool ownSet = setOwnTempo(false, 60.0f);
+        const float own = levelAt(120.0, 0.35);
+        MemoryStream ownKept;
+        state->save(plugin, &ownKept.out);
+        const float *ownSettings = settingsOf(ownKept);
+        const bool ownSaved = ownSettings && ownSettings[3] == 0.0f && ownSettings[4] == 60.0f;
+        setOwnTempo(true, 60.0f);
+        const float followed = levelAt(120.0, 0.35);
+        std::printf("      synced square LFO at 0.35 s, the host at 120 bpm: %.3f at its own 60, %.3f following the "
+                    "host again\n",
+                    own, followed);
+        check(syncedFirst && ownSet && ownSaved && own == 0.0f && followed > 0.1f,
+              "with host sync off, a synced LFO plays at the synth's own tempo, saved in the state's settings chunk");
+
         // Modulated, its note value moves in steps: a macro at 10 % of the 29 values (8/1 to 1/64T) takes 1/4 to 1/8
         // turned up (2.8 steps, rounded to 3), where 0.35 s in falls in the muted half of its third cycle, and turned a
         // little (0.4 of a step) leaves it at 1/4, still sounding. Host modulation does the same.
@@ -2517,6 +2835,16 @@ int main(int argc, char **argv) {
                     firstHalf, retriggered);
         check(secondHalf > 0.1f && firstHalf == 0.0f && retriggered == 0.0f,
               "an anchored LFO stands where the host's transport puts it");
+        // At a tempo of its own, 240 BPM with the host at 120, it counts the beats from the host's time at its own
+        // tempo: twice as many, beat 2.6 standing at 5.2, in the first half of a cycle (muted), and 3.3 at 6.6 (sounding).
+        setOwnTempo(false, 240.0f);
+        const float ownAt26 = anchoredAt(2.6, true), ownAt33 = anchoredAt(3.3, true);
+        setOwnTempo(true, 240.0f);
+        setParams({{paramIndex(0, SourceParam::Anchor), 0.0}});
+        std::printf("      anchored square LFO at its own 240 bpm, the host at 120: %.3f at beat 2.6, %.3f at 3.3\n",
+                    ownAt26, ownAt33);
+        check(ownAt26 == 0.0f && ownAt33 > 0.1f,
+              "an anchored LFO at the synth's own tempo counts the host's time in its own beats");
         proc.transport = nullptr;
         setParams({{paramIndex(0, SourceParam::Sync), 0.0}});
 
@@ -2613,6 +2941,7 @@ int main(int argc, char **argv) {
         };
         out.noteEnds.clear();
         setParams({{paramIndex(SeqParam::Enabled), 1.0},
+                   {paramIndex(SeqParam::Play), static_cast<double>(SeqPlay::Host)},
                    {seqNoteIndex(0, 0, SeqNoteParam::Start), 0.0},
                    {seqNoteIndex(0, 0, SeqNoteParam::Length), 2.0},
                    {seqNoteIndex(0, 0, SeqNoteParam::Pitch), 69.0}});
@@ -2639,7 +2968,7 @@ int main(int argc, char **argv) {
         check(idle == 0.0f && keyed > 0.05f && heldNoEnd && keyEnded && after == 0.0f,
               "in Key, a key held plays the pattern, and its end is reported as it is let go");
         setParams({{paramIndex(SeqParam::Enabled), 0.0},
-                   {paramIndex(SeqParam::Play), 0.0},
+                   {paramIndex(SeqParam::Play), static_cast<double>(SeqPlay::Key)},
                    {seqNoteIndex(0, 0, SeqNoteParam::Length), 0.0},
                    {seqNoteIndex(0, 0, SeqNoteParam::Pitch), 60.0}});
         out.noteEnds.clear();
@@ -2988,23 +3317,10 @@ int main(int argc, char **argv) {
         // With MPE off, a bend on any channel takes both.
         // MPE and its bend range are settings, not params: they go in through the state's settings chunk.
         {
-            const auto settingsChunk = [&](MemoryStream &saved) -> float * { // its floats, past the params and layout
-                size_t at = 12 + static_cast<size_t>(kParamCount) * 12;
-                uint32_t chunk[2] = {};
-                if (at + 8 > saved.data.size())
-                    return nullptr;
-                std::memcpy(chunk, saved.data.data() + at, sizeof(chunk));
-                at += 8 + chunk[1] * sizeof(float);
-                if (at + 8 + 3 * sizeof(float) > saved.data.size())
-                    return nullptr;
-                std::memcpy(chunk, saved.data.data() + at, sizeof(chunk));
-                return chunk[0] == 0x47544553 && chunk[1] >= 3 ? reinterpret_cast<float *>(saved.data.data() + at + 8)
-                                                               : nullptr;
-            };
             auto setMpe = [&](bool on, float range = 12.0f) {
                 MemoryStream saved;
                 state->save(plugin, &saved.out);
-                float *settings = settingsChunk(saved);
+                float *settings = settingsOf(saved);
                 if (!settings)
                     return false;
                 const float stored[] = {on ? 1.0f : 0.0f, range};
@@ -3014,7 +3330,7 @@ int main(int argc, char **argv) {
             check(setMpe(true), "a state's settings chunk switches MPE on and sets its bend range");
             MemoryStream kept;
             state->save(plugin, &kept.out);
-            const float *settings = settingsChunk(kept);
+            const float *settings = settingsOf(kept);
             check(settings && settings[1] == 1.0f && settings[2] == 12.0f,
                   "the state saves MPE and its bend range in its settings chunk");
             const double a3 = 220.0, a4 = 440.0;
@@ -4619,18 +4935,80 @@ int main(int argc, char **argv) {
         runBlock({&chokeAll.header});
     }
 
-    // Raising it past the allocated voices asks the host for a restart; after
+    // What a host does while a voice limit settles: the main-thread callback the plugin asks for, and its timer's
+    // ticks; and those until the timer is off again, after the restart asked for (about half a second).
+    const auto *timers =
+        static_cast<const clap_plugin_timer_support_t *>(plugin->get_extension(plugin, CLAP_EXT_TIMER_SUPPORT));
+    auto tick = [&] {
+        plugin->on_main_thread(plugin);
+        if (timers && registeredTimer != CLAP_INVALID_ID)
+            timers->on_timer(plugin, registeredTimer);
+    };
+    auto settle = [&] {
+        tick();
+        for (int i = 0; i < 40 && registeredTimer != CLAP_INVALID_ID; ++i) {
+            Sleep(100); // the plugin's timer's period
+            tick();
+        }
+    };
+
+    // Raising it past the allocated voices asks the host for a restart, once it has settled; after
     // reactivating, the voices are there.
     {
         restartRequests = 0;
-        const clap_event_param_value_t forty = paramEvent(paramIndex(GlobalParam::Voices), 40.0);
-        runBlock({&forty.header});
-        check(restartRequests == 1, "raising the voice limit requests a restart");
-        // Lowered within the voices allocated and raised again before the host restarts, it asks again.
-        const clap_event_param_value_t four = paramEvent(paramIndex(GlobalParam::Voices), 4.0);
+        // Stepped up past them a block at a time, as a host's automation or a knob dragged steps it: nothing yet.
+        const auto voicesTo = [](double voices) { return paramEvent(paramIndex(GlobalParam::Voices), voices); };
+        for (double voices : {18.0, 20.0, 24.0, 32.0, 40.0}) {
+            const clap_event_param_value_t step = voicesTo(voices);
+            runBlock({&step.header});
+            tick();
+        }
+        const int whileStepping = restartRequests;
+        const bool timing = timersOn == 1;
+        settle();
+        std::printf("      restarts asked for: stepping the voices up %d, once they settled %d\n", whileStepping,
+                    restartRequests);
+        check(timers && whileStepping == 0 && timing && restartRequests == 1 && timersOn == 0,
+              "a voice limit stepped up past the voices allocated asks for one restart once it settles");
+        // Lowered within the voices allocated and raised again before the host restarts, it asks again; raised and
+        // lowered again before it settles, it asks for nothing.
+        const clap_event_param_value_t four = voicesTo(4.0), forty = voicesTo(40.0);
         runBlock({&four.header});
         runBlock({&forty.header});
+        settle();
         check(restartRequests == 2, "a voice limit lowered and raised again requests a restart again");
+        runBlock({&four.header});
+        runBlock({&forty.header});
+        tick();
+        runBlock({&four.header});
+        settle();
+        check(restartRequests == 2 && timersOn == 0, "a voice limit lowered again before it settles asks for nothing");
+        runBlock({&forty.header});
+        settle();
+        check(restartRequests == 3, "and raised again it asks again");
+        // A host without timers is asked at its next main-thread callback.
+        {
+            offerTimers = false;
+            const clap_plugin_t *bare = factory->create_plugin(factory, &kHost, desc->id);
+            const bool started = bare && bare->init(bare) && bare->activate(bare, kSampleRate, 1, kBlock) &&
+                                 bare->start_processing(bare);
+            offerTimers = true; // init() has looked for them
+            const int before = restartRequests;
+            in.events = {&forty.header};
+            if (started)
+                bare->process(bare, &proc);
+            const int inBlock = restartRequests - before;
+            if (started)
+                bare->on_main_thread(bare);
+            check(started && inBlock == 0 && restartRequests - before == 1 && timersOn == 0,
+                  "a host without timers is asked for the restart at its next main-thread callback");
+            if (bare) {
+                bare->stop_processing(bare);
+                bare->deactivate(bare);
+                bare->destroy(bare);
+            }
+            restartRequests = before; // the bare one's left out
+        }
         plugin->stop_processing(plugin);
         plugin->deactivate(plugin);
         plugin->activate(plugin, kSampleRate, 1, kBlock);
@@ -4708,6 +5086,88 @@ int main(int argc, char **argv) {
                   withShaper >= plain + 4 && withShaper <= plain + 6 && asked == 1 && latencyChanges == 1,
               "the latency is the voices' and an oversampled effect's, and a state that moves it restarts the plugin, "
               "telling the host");
+
+        // A note held as a shaper effect goes into the line (a state holding one loaded) holds the restart its latency
+        // takes off until its key is let go: a key let go while the plugin is inactive would reach no voice. Asked for
+        // then, from the main-thread callback, the restart keeps the voices: the note plays on through it in its
+        // release, with no new attack (a slow one, which would start it from silence again), and its NOTE_END comes
+        // once. A key held as the restart comes ends its note, reported; as does an activate the plugin didn't ask for.
+        {
+            setParams(none);
+            setParams({{paramIndex(0, OpParam::Attack), normFromEnvTime(0.3)}, {paramIndex(0, OpParam::Sustain), 0.5},
+                       {paramIndex(0, OpParam::Release), normFromEnvTime(1.0)}});
+            reactivate(); // at the latency without a shaper
+            const uint32_t unshaped = latency ? latency->get(plugin) : 0;
+            MemoryStream unshapedState;
+            const bool unshapedSaved = state->save(plugin, &unshapedState.out);
+            setParams({{paramIndex(0, FxParam::Type), static_cast<double>(FxType::Shaper)}});
+            MemoryStream shaperState;
+            const bool shaperSaved = state->save(plugin, &shaperState.out);
+            setParams(none);
+            out.noteEnds.clear();
+            const clap_event_note_t on = noteEvent(CLAP_EVENT_NOTE_ON, 900, 57);
+            const clap_event_note_t off = noteEvent(CLAP_EVENT_NOTE_OFF, 900, 57);
+            const float attackStart = runBlock({&on.header});
+            runBlocks(blocksPerSecond * 3 / 2); // past the attack and the decay, at the sustain
+            restartRequests = 0;
+            const bool shaperLoaded = state->load(plugin, &shaperState.in);
+            runBlocks(blocksPerSecond / 4); // the shaper fades in
+            plugin->on_main_thread(plugin);
+            const int whileHeld = restartRequests;
+            const float sustained = runBlocks(blocksPerSecond / 10);
+            runBlock({&off.header});
+            plugin->on_main_thread(plugin); // the callback the audio thread asked for as the key came up
+            const int letGo = restartRequests;
+            runBlocks(blocksPerSecond / 10);
+            const float before = runBlock();
+            reactivate(); // as the host restarts it
+            const float firstAfter = runBlock();
+            const uint32_t shapedLatency = latency ? latency->get(plugin) : 0;
+            const bool playedOn = out.noteEnds.empty();
+            for (uint32_t b = 0; b < 3 * blocksPerSecond && out.noteEnds.empty(); ++b)
+                runBlock();
+            runBlocks(blocksPerSecond); // the shaper's DC blocker settling (see Effects)
+            const float released = runBlock();
+            const bool endedOnce = out.noteEnds.size() == 1 && out.noteEnds[0].note_id == 900;
+            std::printf("      a note let go of before the restart a shaper effect asks for: restarts asked for while "
+                        "held %d, let go %d; %.4f at its sustain, %.4f before the restart, %.4f in its first block "
+                        "after (the attack's first block %.4f); latency %u, then %u\n",
+                        whileHeld, letGo, sustained, before, firstAfter, attackStart, unshaped, shapedLatency);
+            check(shaperSaved && shaperLoaded && whileHeld == 0 && letGo == 1 && shapedLatency > unshaped && playedOn &&
+                      sustained > 0.01f && attackStart < 0.2f * sustained && before > 0.01f &&
+                      firstAfter > 0.8f * before && firstAfter < 1.1f * before && endedOnce && released < 1e-4f,
+                  "a restart for the latency waits for the keys held to come up, and the note then plays on through "
+                  "it in its release, with no new attack, and ends once");
+
+            // The latency back without the shaper, asked for with no key down; a key struck before the host restarts
+            // ends its note at the restart, reported.
+            out.noteEnds.clear();
+            restartRequests = 0;
+            const bool unshapedLoaded = state->load(plugin, &unshapedState.in);
+            const int askedUp = restartRequests;
+            const clap_event_note_t struck = noteEvent(CLAP_EVENT_NOTE_ON, 902, 57);
+            runBlock({&struck.header});
+            runBlocks(blocksPerSecond / 2);
+            reactivate();
+            const float cutStruck = runBlock();
+            const bool struckReported = out.noteEnds.size() == 1 && out.noteEnds[0].note_id == 902;
+            runBlocks(blocksPerSecond / 4);
+            check(unshapedSaved && unshapedLoaded && askedUp == 1 && cutStruck == 0.0f && struckReported &&
+                      out.noteEnds.size() == 1 && latency && latency->get(plugin) == unshaped,
+                  "a key held as the restart asked for comes ends its note, reporting its end once");
+
+            out.noteEnds.clear();
+            const clap_event_note_t again = noteEvent(CLAP_EVENT_NOTE_ON, 901, 57);
+            runBlock({&again.header});
+            runBlocks(blocksPerSecond / 2);
+            reactivate(); // which the plugin didn't ask for
+            const float cut = runBlock();
+            const bool reported = out.noteEnds.size() == 1 && out.noteEnds[0].note_id == 901;
+            runBlocks(blocksPerSecond / 4);
+            check(cut == 0.0f && reported && out.noteEnds.size() == 1,
+                  "an activate the plugin didn't ask for ends the notes, reporting each one's end once");
+        }
+
         state->load(plugin, &kept.in); // as the tests before left it
         fxTypes = typesKept;
         reactivate();
@@ -4809,12 +5269,36 @@ int main(int argc, char **argv) {
         window.win32 = parent;
         opened = opened && gui->set_parent(plugin, &window) && gui->show(plugin);
         check(opened, "editor opens inside a host window");
+        RECT workArea{};
+        const bool haveWorkArea = SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0) != FALSE;
+        const uint32_t workWidth = static_cast<uint32_t>(workArea.right - workArea.left);
+        const uint32_t workHeight = static_cast<uint32_t>(workArea.bottom - workArea.top);
+        std::printf("      editor opens %u x %u in a %u x %u work area\n", width, height, workWidth, workHeight);
+        check(haveWorkArea && width <= workWidth && height <= workHeight,
+              "a new editor opens within the screen's work area");
 
-        uint32_t adjustedWidth = 900, adjustedHeight = 100;
+        // A window dragged by its side, its height as it was: the view is 1200 x 1002, so three quarters of that, rounded.
+        uint32_t adjustedWidth = 900, adjustedHeight = height;
         gui->adjust_size(plugin, &adjustedWidth, &adjustedHeight);
-        // The view is 1200 x 1002: three quarters of that, rounded.
         check(adjustedWidth == 900 && adjustedHeight == 752 && gui->set_size(plugin, adjustedWidth, adjustedHeight),
               "resizing keeps the aspect ratio");
+        // Dragged by its top or bottom edge, its width as it was: the width follows the height, up and down.
+        uint32_t tallerWidth = 900, tallerHeight = 1002;
+        gui->adjust_size(plugin, &tallerWidth, &tallerHeight);
+        uint32_t shorterWidth = 900, shorterHeight = 501;
+        gui->adjust_size(plugin, &shorterWidth, &shorterHeight);
+        // Dragged slowly, a pixel at a time.
+        uint32_t pixelUpWidth = 900, pixelUpHeight = 753, pixelDownWidth = 900, pixelDownHeight = 751;
+        gui->adjust_size(plugin, &pixelUpWidth, &pixelUpHeight);
+        gui->adjust_size(plugin, &pixelDownWidth, &pixelDownHeight);
+        std::printf("      height dragged: 900 x 1002 adjusted to %u x %u, 900 x 501 to %u x %u, 900 x 753 to %u x %u, "
+                    "900 x 751 to %u x %u\n",
+                    tallerWidth, tallerHeight, shorterWidth, shorterHeight, pixelUpWidth, pixelUpHeight,
+                    pixelDownWidth, pixelDownHeight);
+        check(tallerWidth == 1200 && tallerHeight == 1002 && shorterWidth == 600 && shorterHeight == 501,
+              "a window dragged by its top or bottom edge resizes, the width following the height");
+        check(pixelUpWidth > 900 && pixelUpHeight == 753 && pixelDownWidth < 900 && pixelDownHeight == 751,
+              "a window's top or bottom edge dragged a pixel resizes it a pixel");
 
         // At 900 px wide the view is drawn at 0.75 scale; the Volume knob sits at (201, 64) in view units.
         HWND editor = GetWindow(parent, GW_CHILD);
@@ -4843,6 +5327,45 @@ int main(int argc, char **argv) {
               "no param edits");
         check(state->load(plugin, &beforePreset.in), "the patch before the preset loads back");
         if (editor) {
+            SendMessageW(editor, WM_PAINT, 0, 0);
+            pumpMessages(100);
+        }
+
+        // A preset loaded while a note is held ends the note and the effects' tails at once, its end reported in the
+        // next block, rather than playing on into the new patch, nor into its effects as they start again (the next
+        // preset's drive, delay and reverb); a host's state loaded leaves it playing.
+        if (editor && plugin->activate(plugin, kSampleRate, 1, kBlock) && plugin->start_processing(plugin)) {
+            const clap_event_note_t heldOn = noteEvent(CLAP_EVENT_NOTE_ON, 70, 60);
+            const clap_event_note_t heldOff = noteEvent(CLAP_EVENT_NOTE_OFF, 70, 60);
+            out.noteEnds.clear();
+            const float playing = std::max(runBlock({&heldOn.header}), runBlocks(blocksPerSecond / 4));
+            beforePreset.readPos = 0;
+            const bool stateLoaded = state->load(plugin, &beforePreset.in);
+            const float onAfterState = runBlocks(4);
+            const bool stateKept = out.noteEnds.empty();
+            SendMessageW(editor, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(605, 14));
+            SendMessageW(editor, WM_LBUTTONUP, 0, MAKELPARAM(605, 14));
+            pumpMessages(100);
+            runBlock();
+            const bool endedAtOnce = out.noteEnds.size() == 1 && out.noteEnds[0].note_id == 70;
+            // The voice fades over 3 ms and the effects over 5; what the DC blocker before them still lets through
+            // falls far below hearing within a fifth of a second (see blockerSettle).
+            const float fading = runBlocks(4);
+            runBlocks(blockerSettle);
+            const float after = runBlocks(blocksPerSecond);
+            runBlock({&heldOff.header});
+            std::printf("      preset loaded under a held note: %.3f before, %.4f in the next 21 ms, %.6f in the "
+                        "second after, %zu notes ended (%.3f on after a host's state)\n",
+                        playing, fading, after, out.noteEnds.size(), onAfterState);
+            check(playing > 0.05f && stateLoaded && stateKept && onAfterState > 0.05f,
+                  "a host's state loaded under a held note leaves it playing");
+            check(endedAtOnce && fading < 0.5f * playing && after < 1e-4f,
+                  "a preset loaded under a held note ends it and the effects' tails");
+            out.noteEnds.clear();
+            plugin->stop_processing(plugin);
+            plugin->deactivate(plugin);
+            beforePreset.readPos = 0;
+            check(state->load(plugin, &beforePreset.in), "the patch before the preset loads back");
             SendMessageW(editor, WM_PAINT, 0, 0);
             pumpMessages(100);
         }
@@ -4883,6 +5406,10 @@ int main(int argc, char **argv) {
         check(volumeKept == volumeAfter, "a value from the host just after the plugin told it one is not taken");
         in.events.clear();
 
+        // Once that moment has passed, the host's values are taken again: those of the params the patch loaded back
+        // above changed too, which the SEQ tab's check switches the sequencer on by (and the checks below).
+        Sleep(600);
+
         // The SEQ tab: the wheel with Ctrl in its message's keys (and this thread's own idea of Ctrl up, as while the
         // host has the keyboard) zooms the roll in about its middle, so a double-click at its left edge puts a note
         // further on than step 0, where it put one before. (Coordinates in view units, scaled by 0.75.)
@@ -4900,6 +5427,12 @@ int main(int argc, char **argv) {
                 params->get_value(plugin, idOfIndex(index), &v);
                 return v;
             };
+            // The view takes no input while the sequencer is off, as it is in a new instance: the host switches it on.
+            const int seqEnabled = paramIndex(SeqParam::Enabled);
+            const clap_event_param_value_t seqOn = paramEvent(seqEnabled, 1.0);
+            in.events = {&seqOn.header};
+            params->flush(plugin, &in.list, &out.list);
+            in.events.clear();
             SendMessageW(editor, WM_LBUTTONDOWN, MK_LBUTTON, at(308.0f, 116.0f)); // the SEQ tab
             SendMessageW(editor, WM_LBUTTONUP, 0, at(308.0f, 116.0f));
             const LPARAM edge = at(382.0f, 290.0f); // the grid's left edge, on C4's row
@@ -4916,12 +5449,15 @@ int main(int argc, char **argv) {
             doubleClick(edge);
             SendMessageW(editor, WM_LBUTTONDOWN, MK_LBUTTON, at(64.0f, 116.0f)); // back to ROUTING
             SendMessageW(editor, WM_LBUTTONUP, 0, at(64.0f, 116.0f));
+            const clap_event_param_value_t seqOff = paramEvent(seqEnabled, 0.0);
+            in.events = {&seqOff.header};
+            params->flush(plugin, &in.list, &out.list);
+            in.events.clear();
             std::printf("      a note at the roll's left edge: step %.2f, zoomed in by Ctrl+wheel step %.2f\n", unzoomed,
                         zoomed);
             check(put && ctrlUp && unzoomed == 0.0 && zoomed >= 2.0 && read(length) == 0.0,
                   "Ctrl in a wheel message's keys zooms the SEQ view's roll, whatever this thread thinks of Ctrl");
         }
-        Sleep(600); // and once that moment has passed, the host's values are taken again (checked below)
 
         // A shaper effect dragged along the line leaves it for a moment as its wires change one by one: no restart is
         // asked for, since the latency ends as it was. One taken out of the line does ask for one, once the edit is
@@ -4966,7 +5502,7 @@ int main(int argc, char **argv) {
                                from(kFxOutNode) == fxPortValue(fxSlotPort(0));
             const int askedMoving = restartRequests;
 
-            click(952.0f, 18.0f); // undo: the shaper first again
+            click(1020.0f, 18.0f); // undo: the shaper first again
             plugin->on_main_thread(plugin);
             const bool undone = from(0) == fxPortValue(kFxPortIn) && from(kFxOutNode) == fxPortValue(fxSlotPort(1));
             const int askedUndoing = restartRequests;
@@ -4993,6 +5529,36 @@ int main(int argc, char **argv) {
             plugin->activate(plugin, kSampleRate, 1, kBlock);
             plugin->start_processing(plugin);
             Sleep(600); // the edits' values, told to the host, are taken from it again
+
+            // The Voices knob (at (1058, 64) in view units) dragged up past the voices allocated: no restart while the
+            // mouse holds it, however long; let go, one, once it has settled.
+            const int voicesIndex = paramIndex(GlobalParam::Voices);
+            double voicesBefore = 0.0, voicesAfter = 0.0;
+            params->get_value(plugin, idOfIndex(voicesIndex), &voicesBefore);
+            restartRequests = 0;
+            SendMessageW(editor, WM_MOUSEMOVE, 0, at(1058.0f, 64.0f));
+            SendMessageW(editor, WM_LBUTTONDOWN, MK_LBUTTON, at(1058.0f, 64.0f));
+            for (float y = 54.0f; y >= 14.0f; y -= 10.0f) {
+                SendMessageW(editor, WM_MOUSEMOVE, MK_LBUTTON, at(1058.0f, y));
+                tick();
+            }
+            for (int i = 0; i < 8; ++i) { // held there
+                Sleep(100);
+                tick();
+            }
+            const int whileHeld = restartRequests;
+            SendMessageW(editor, WM_LBUTTONUP, 0, at(1058.0f, 14.0f));
+            tick();
+            const int atLetGo = restartRequests;
+            settle();
+            params->get_value(plugin, idOfIndex(voicesIndex), &voicesAfter);
+            std::printf("      voices dragged from %.0f to %.0f: restarts asked for held %d, let go %d, settled %d\n",
+                        voicesBefore, voicesAfter, whileHeld, atLetGo, restartRequests);
+            check(voicesAfter > voicesBefore && whileHeld == 0 && atLetGo == 0 && restartRequests == 1,
+                  "the Voices knob dragged past the voices allocated asks for one restart, once let go and settled");
+            const clap_event_param_value_t voicesBack = paramEvent(voicesIndex, voicesBefore);
+            runBlock({&voicesBack.header}); // within the voices allocated again: no restart needed
+            restartRequests = 0;
         }
 
         // With nothing sounding, processing sleeps; but not while the editor shows a free LFO running on its own,
@@ -5047,10 +5613,65 @@ int main(int argc, char **argv) {
                   "lets it sleep");
         }
 
+        // The keyboard strip's toggle asks for a shorter or taller window. The host here applies what it asks for,
+        // so the fold can be clicked again, and neither size may run past the screen's work area.
+        if (editor) {
+            auto toggleKeys = [&] {
+                uint32_t width = 0, height = 0;
+                gui->get_size(plugin, &width, &height);
+                const float scale = static_cast<float>(width) / 1200.0f;
+                const LPARAM at = MAKELPARAM(std::lround(74.0f * scale), std::lround(815.0f * scale));
+                SendMessageW(editor, WM_MOUSEMOVE, 0, at);
+                SendMessageW(editor, WM_LBUTTONDOWN, MK_LBUTTON, at);
+                SendMessageW(editor, WM_LBUTTONUP, 0, at);
+            };
+            resizeRequests.clear();
+            toggleKeys();
+            if (!resizeRequests.empty())
+                gui->set_size(plugin, resizeRequests.back().first, resizeRequests.back().second);
+            toggleKeys();
+            if (!resizeRequests.empty())
+                gui->set_size(plugin, resizeRequests.back().first, resizeRequests.back().second);
+            const bool within = std::all_of(resizeRequests.begin(), resizeRequests.end(), [&](const auto &size) {
+                return size.first <= workWidth && size.second <= workHeight;
+            });
+            for (const auto &[w, h] : resizeRequests)
+                std::printf("      keyboard fold resize: %u x %u\n", w, h);
+            check(haveWorkArea && resizeRequests.size() == 2 && within,
+                  "folding the keyboard asks for sizes within the screen's work area");
+        }
+
         gui->hide(plugin);
         gui->destroy(plugin);
         DestroyWindow(parent);
         check(!IsWindow(editor), "closing the editor destroys its window");
+
+        // A size chosen with the panels folded can be much larger than the full editor: a new plugin must open it
+        // within the screen's work area, not ask the host for a window taller than the screen.
+        {
+            const double zoomWas = userSettings.zoom;
+            userSettings.zoom = 3.0;
+            writeUserSettings();
+            const clap_plugin_t *zoomed = factory->create_plugin(factory, &kHost, desc->id);
+            uint32_t zoomedWidth = 0, zoomedHeight = 0;
+            bool got = false;
+            if (zoomed) {
+                zoomed->init(zoomed);
+                const auto *zoomGui =
+                    static_cast<const clap_plugin_gui_t *>(zoomed->get_extension(zoomed, CLAP_EXT_GUI));
+                const bool created = zoomGui && zoomGui->create(zoomed, CLAP_WINDOW_API_WIN32, false);
+                got = created && zoomGui->get_size(zoomed, &zoomedWidth, &zoomedHeight);
+                if (created)
+                    zoomGui->destroy(zoomed);
+                zoomed->destroy(zoomed);
+            }
+            std::printf("      a new plugin saved at zoom 3 opens %u x %u in a %u x %u work area\n", zoomedWidth,
+                        zoomedHeight, workWidth, workHeight);
+            check(got && haveWorkArea && zoomedWidth <= workWidth && zoomedHeight <= workHeight,
+                  "a new plugin's saved size opens within the screen's work area");
+            userSettings.zoom = zoomWas;
+            writeUserSettings();
+        }
 
         // An editor sized at the system's DPI, then given a window at another (here one that isn't DPI aware, at
         // 96, as a window on a monitor scaled otherwise is at its own), asks the host for the size at the window's,
@@ -5568,30 +6189,100 @@ int main(int argc, char **argv) {
               "envelope times stored past 10 s load as 10 s, and hosts are told the 10 s top");
     }
 
-    // Every remote control page has an id of its own, the macros' too, also with a source in place 0, whose page
-    // goes by that place.
+    // Every remote control page has an id of its own, the macros' too, also with sources in the first place and the
+    // last, whose pages go by their places, the last's depths on its page.
     {
         MemoryStream first;
-        const uint32_t header[] = {0x38454C43, 1, 1};
-        const uint32_t id = idOfIndex(paramIndex(0, SourceParam::Type));
+        const uint32_t header[] = {0x38454C43, 1, 2};
         const double lfo = static_cast<double>(SourceType::Lfo);
         const auto *parts = reinterpret_cast<const uint8_t *>(header);
         first.data.assign(parts, parts + sizeof(header));
-        first.data.insert(first.data.end(), reinterpret_cast<const uint8_t *>(&id),
-                          reinterpret_cast<const uint8_t *>(&id) + sizeof(id));
-        first.data.insert(first.data.end(), reinterpret_cast<const uint8_t *>(&lfo),
-                          reinterpret_cast<const uint8_t *>(&lfo) + sizeof(lfo));
+        for (const int place : {0, kMaxSources - 1}) {
+            const uint32_t id = idOfIndex(paramIndex(place, SourceParam::Type));
+            first.data.insert(first.data.end(), reinterpret_cast<const uint8_t *>(&id),
+                              reinterpret_cast<const uint8_t *>(&id) + sizeof(id));
+            first.data.insert(first.data.end(), reinterpret_cast<const uint8_t *>(&lfo),
+                              reinterpret_cast<const uint8_t *>(&lfo) + sizeof(lfo));
+        }
         const bool loaded = state->load(plugin, &first.in);
         plugin->on_main_thread(plugin);
         std::set<clap_id> pageIds;
-        bool unique = true, sourcePage = false;
+        bool unique = true, sourcePage = false, lastPage = false;
         for (uint32_t i = 0; i < remote->count(plugin); ++i) {
             clap_remote_controls_page_t page;
             remote->get(plugin, i, &page);
             unique = unique && pageIds.insert(page.page_id).second;
             sourcePage = sourcePage || std::strcmp(page.section_name, tr(Str::ModuleModulation)) == 0;
+            lastPage = lastPage || (page.page_id == 2000 + kMaxSources - 1 &&
+                                    page.param_ids[0] == idOfIndex(slotAmountIndex(kMaxSources - 1, 0)));
         }
-        check(loaded && sourcePage && unique, "every remote control page has an id of its own");
+        check(loaded && sourcePage && lastPage && unique,
+              "every remote control page has an id of its own, the last place's source with a page of its own");
+    }
+
+    // A slot's aux names its source by the number it is stored by: a version 15 state's auxes (from before the places
+    // past the 16th) naming Macro 1 and operator A load naming them still, and one naming the 17th place (stored after
+    // the operators) loads naming it; saved again, each is stored as it was.
+    {
+        // As stored: a source's number + 1, the places 0 to 15, the macros 16 to 23, the note source, the mod wheel,
+        // velocity, the pitch bend, the operators 28 to 33, then the places past the 16th.
+        const std::pair<int, double> stored[] = {{slotAuxIndex(0, 0), 17.0},           // Macro 1
+                                                 {slotAuxIndex(0, 1), 29.0},           // operator A
+                                                 {slotAuxIndex(kMaxSources, 0), 1.0},  // Macro 1's, the first place
+                                                 {slotAuxIndex(0, 2), 35.0}};          // the 17th place
+        MemoryStream old;
+        const uint32_t header[] = {0x38454C43, 15, static_cast<uint32_t>(std::size(stored))};
+        old.data.assign(reinterpret_cast<const uint8_t *>(header),
+                        reinterpret_cast<const uint8_t *>(header) + sizeof(header));
+        for (const auto &[index, v] : stored) {
+            const uint32_t id = idOfIndex(index);
+            old.data.insert(old.data.end(), reinterpret_cast<const uint8_t *>(&id),
+                            reinterpret_cast<const uint8_t *>(&id) + sizeof(id));
+            old.data.insert(old.data.end(), reinterpret_cast<const uint8_t *>(&v),
+                            reinterpret_cast<const uint8_t *>(&v) + sizeof(v));
+        }
+        const bool loaded = state->load(plugin, &old.in);
+        plugin->on_main_thread(plugin);
+        auto value = [&](int index) {
+            double v = -1.0;
+            params->get_value(plugin, idOfIndex(index), &v);
+            return v;
+        };
+        const bool named = value(slotAuxIndex(0, 0)) == slotAuxValue(kMaxSources) &&
+                           value(slotAuxIndex(0, 1)) == slotAuxValue(kOpSource) &&
+                           value(slotAuxIndex(kMaxSources, 0)) == slotAuxValue(0) &&
+                           value(slotAuxIndex(0, 2)) == slotAuxValue(kFirstSources);
+        MemoryStream again;
+        const bool savedAgain = state->save(plugin, &again.out);
+        auto savedValue = [&](int index) { // the full state's pair for the param
+            const uint32_t id = idOfIndex(index);
+            for (size_t at = 12; at + 12 <= 12 + static_cast<size_t>(kParamCount) * 12 && at + 12 <= again.data.size();
+                 at += 12) {
+                uint32_t got;
+                std::memcpy(&got, again.data.data() + at, sizeof(got));
+                if (got == id) {
+                    double v;
+                    std::memcpy(&v, again.data.data() + at + sizeof(got), sizeof(v));
+                    return v;
+                }
+            }
+            return -1.0;
+        };
+        const bool kept = savedValue(slotAuxIndex(0, 0)) == stored[0].second &&
+                          savedValue(slotAuxIndex(0, 1)) == stored[1].second &&
+                          savedValue(slotAuxIndex(kMaxSources, 0)) == stored[2].second &&
+                          savedValue(slotAuxIndex(0, 2)) == stored[3].second;
+        std::printf("      auxes stored as %.0f, %.0f, %.0f and %.0f load as %.0f, %.0f, %.0f and %.0f\n", stored[0].second,
+                    stored[1].second, stored[2].second, stored[3].second, value(slotAuxIndex(0, 0)),
+                    value(slotAuxIndex(0, 1)), value(slotAuxIndex(kMaxSources, 0)), value(slotAuxIndex(0, 2)));
+        check(loaded && named && savedAgain && kept,
+              "a slot's aux keeps its source by the number it is stored by, a version 15 state's and a later place's");
+        const uint32_t initHeader[] = {0x38454C43, 15, 0};
+        MemoryStream init;
+        init.data.assign(reinterpret_cast<const uint8_t *>(initHeader),
+                         reinterpret_cast<const uint8_t *>(initHeader) + sizeof(initHeader));
+        state->load(plugin, &init.in);
+        plugin->on_main_thread(plugin);
     }
 
     // A layout as large as one gets (every route kept at 0 % and its wire bent, every macro's name at full length, as
@@ -5602,7 +6293,8 @@ int main(int argc, char **argv) {
         for (int node = 0; node < 2 * kOps + 2 * (kFilters + kShapers); ++node) // the node places
             layout.push_back(0.05f * static_cast<float>(node + 1));
         layout.insert(layout.end(), {2.0f, 1.0f, 1.0f, 0.0f}); // selected node, zoom, the matrix, panel open
-        for (int source = kMaxSources; source-- > 0;) // the sources the other way round
+        // The sources the other way round: the first kFirstSources places' places here, the rest at the end.
+        for (int source = kMaxSources; source-- > kMaxSources - kFirstSources;)
             layout.push_back(static_cast<float>(source));
         std::vector<int> routes;
         for (int node = 0; node < kOps; ++node)
@@ -5671,6 +6363,18 @@ int main(int argc, char **argv) {
             for (int k = 0; k < most; ++k)
                 layout.push_back(static_cast<float>(32 + (k * 7 + most) % 224));
         }
+        for (int source = kMaxSources - kFirstSources; source-- > 0;) // the rest of the sources' places
+            layout.push_back(static_cast<float>(source));
+        layout.push_back(9.0f); // the places past the first kFirstSources folded
+        layout.push_back(1.0f); // the SEQ view's roll bending notes (its Bend tool)
+        // The names of the files the patch's own tuning came from, as long as is saved: its length, then its bytes.
+        for (int file = 0; file < 2; ++file) {
+            layout.push_back(64.0f);
+            for (int k = 0; k < 64; ++k)
+                layout.push_back(static_cast<float>(32 + (k * 5 + file) % 95));
+        }
+        // Every node hidden from the routing graph while off.
+        layout.push_back(static_cast<float>((1 << (kOps + kFilters + kShapers)) - 1));
         for (int op = 0; op < kOps; ++op) // the wave each operator's source switch goes back to
             layout.push_back(static_cast<float>(op % 4));
 

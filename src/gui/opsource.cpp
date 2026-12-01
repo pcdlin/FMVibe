@@ -616,7 +616,9 @@ bool InspectorPanel::sourcePress(const Widget &w, Point p, Modifiers mods) {
         controller().beginEdit(w.param);
         if (const double v = meterValue(kTableDisplay, p.y); !mods.shift && v != value(w.param))
             controller().setValue(w.param, v);
-        drag_ = {DragKind::TablePosition, w, static_cast<float>(value(w.param)), mods.shift, p.y};
+        drag_ = {DragKind::TablePosition, w, static_cast<float>(value(w.param))};
+        drag_.fine = mods.shift;
+        drag_.startY = p.y;
         host_.startDrag(*this, w, p, false);
         return true;
     case Kind::SampleRoot: // up and down, as a knob's value
@@ -624,7 +626,8 @@ bool InspectorPanel::sourcePress(const Widget &w, Point p, Modifiers mods) {
         return true;
     case Kind::SampleHandle:
         controller().beginEdit(w.param);
-        drag_ = {DragKind::SampleHandle, w, static_cast<float>(value(w.param)), mods.shift};
+        drag_ = {DragKind::SampleHandle, w, static_cast<float>(value(w.param))};
+        drag_.fine = mods.shift;
         host_.startDrag(*this, w, p, false);
         return true;
     default:

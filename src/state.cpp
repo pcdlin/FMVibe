@@ -2,6 +2,7 @@
 
 #include "gui/controller.h"
 #include "opdata.h"
+#include "warp.h"
 
 #include <algorithm>
 #include <array>
@@ -22,7 +23,6 @@ constexpr uint32_t kStateMagic = 0x38454C43;    // "CLE8"
 constexpr uint32_t kLayoutMagic = 0x5459414C;   // "LAYT"
 constexpr uint32_t kSettingsMagic = 0x47544553; // "SETG"
 constexpr uint32_t kPresetMagic = 0x54535250;   // "PRST"
-constexpr size_t kMaxMacroName = 24; // bytes of a macro's name that are saved
 // Bytes of a preset's info that are saved: what can be typed, three times over for UTF-8 from a file.
 constexpr size_t kMaxInfoAuthor = 3 * gui::kMaxPresetAuthor;
 // A category's stays as it was saved since the info came in (20 characters), longer than a new one can be typed now
@@ -35,8 +35,9 @@ constexpr size_t kMaxInfoDescription = 3 * gui::kMaxPresetDescription;
 constexpr uint32_t kMaxLayoutFloats = 4096;
 constexpr int kMaxRoutes = gui::kNodes * (gui::kNodes + 1);
 static_assert(2 * kOps + 2 * (kFilters + kShapers) + 4 + kMaxSources + 1 + kMaxRoutes + 2 +
-                  kMacros * (1 + kMaxMacroName) + 2 + 3 + 1 + 2 * kMaxRoutes + 1 + 2 * gui::kMaxEmptyMods + 2 + 1 +
-                  2 + kFxSplits + 1 + 5 + 1 + 3 + kMaxInfoAuthor + kMaxInfoCategory + kMaxInfoDescription + kOps <=
+                  kMacros * (1 + gui::kMaxMacroName) + 2 + 3 + 1 + 2 * kMaxRoutes + 1 + 2 * gui::kMaxEmptyMods + 2 + 1 +
+                  2 + kFxSplits + 1 + 5 + 1 + 3 + kMaxInfoAuthor + kMaxInfoCategory + kMaxInfoDescription + 1 +
+                  (kMaxSources - kFirstSources) * 2 + 1 + 2 * (1 + gui::kMaxTuningName) + 1 + kOps <=
               kMaxLayoutFloats);
 constexpr uint32_t kMaxSettingsFloats = 64; // likewise for the settings chunk
 // The most bytes of a preset chunk read and written: its flag and a preset file's path in UTF-8, past the longest a
@@ -78,9 +79,38 @@ constexpr size_t kMaxPresetChunk = 65536;
 // 14: A pattern's curves wrap around its end, the last point's segment going on to the first point; they held their
 //    first and last points' values before and after them. An earlier state's bend and mod wheel curves load with points
 //    at the pattern's start and end that hold those values, playing as they played (see holdSeqCurveEnds()).
+// 15: An operator's Sync warp plays its wave up to 16 times a cycle rather than 8 (kMaxSyncWarp), so an earlier state's
+//    Warp Amount on an operator with the Sync warp, and the depths on it, load 7/15 as large, to play as they did.
+// 16: There are 32 source places rather than 16 (kMaxSources). Sources are stored by the numbers they had, the places
+//    added later after the operators (see storedSource()), so an earlier state loads as it was saved; the version
+//    rises so that an earlier build refuses a state whose later places it would leave out.
+// 17: In Key and Latch the keys transpose the sequencer's pattern from C4 (kSeqTransposeFrom), the scale's Root setting
+//    the scale alone; they transposed it from Root. An earlier state playing from a key with Root off C4 loads that
+//    difference into Octave and Transpose, playing as it played (see transposeFromRoot()).
+//    And a sequencer note may bend (see SeqNoteBendParam): an earlier state has no bends and loads as it was saved,
+//    and the version's rise has an earlier build refuse a state whose bends it would leave out.
+//    And the sequencer's Play is Key to begin with rather than Host: an earlier state without one loads Host.
+// 18: A fixed operator's Pitch and Detune move it, and modulation on them (a pitch envelope or vibrato of its own); they
+//    did nothing on it. An earlier state's fixed operators load with them at 0, and what modulated them modulating
+//    nothing, playing as they played (see fixedIgnoredPitch()).
+//    And an operator's feedback has a mode (FeedbackMode), its route into itself's mode param, which held nothing: an
+//    earlier state's loads Smooth, as it played, whatever the param held.
+//    And a patch may have a tuning of its own, from a Scala, Ableton or AnaMark file and a keyboard mapping (see
+//    TuningParam), and the layout the names of the files. An earlier state has none and loads as it was saved; the
+//    version's rise has an earlier build refuse a state whose tuning it would play in 12-TET.
+// 19: An operator may play its level in the DX7's own domain (see OpParam::EnvOut and EnvAtten): the output level its
+//    envelope's levels are on, which sets its gain and the envelope's timing, and amp modulation in dB. An earlier
+//    state's operators have none (a full output level and no amp modulation) and load as they played, but for a
+//    positive keyboard scaling on a Rate/Level envelope, which no longer lifts the operator past that top (the chip
+//    caps its level there); the version's rise has an earlier build refuse a state whose DX7 levels it would leave
+//    out, playing its Out alone.
+//    And an operator's Unison Detune is stored 0..1 on a square curve, 50 cents at the middle (see
+//    unisonDetuneCents()), and starts at 25 cents; it was stored in cents and started at 20. An earlier state's loads
+//    at the cents it held, one that leaves it out at 20, and a depth on it reaching as far from there as it did (see
+//    unisonDetuneOnCurve()).
 // One version a release at most: what changes between two tagged releases goes into a single step, so the version
 // rises once from one release to the next (see AGENTS.md, Plugin facts).
-constexpr uint32_t kStateVersion = 14;
+constexpr uint32_t kStateVersion = 19;
 
 bool writeAll(const clap_ostream_t *stream, const void *data, size_t size) {
     auto *bytes = static_cast<const uint8_t *>(data);
@@ -188,6 +218,16 @@ struct LayoutWriter {
         for (const T &value : values)
             number(value, min, max, take);
     }
+    // Values `from` to `to` of an array whose parts are fields apart, which check() then checks as a whole.
+    template <class T, size_t N, class Take = AsIs>
+    void numbers(const std::array<T, N> &values, size_t from, size_t to, float min, float max, Take take = {}) {
+        for (size_t i = from; i < to; ++i)
+            number(values[i], min, max, take);
+    }
+    template <class T, class Check>
+    void check(const T &, const T &, Check) {}
+    // 16 bits of a mask from `shift` on, exact as a float.
+    void bits(const uint32_t &mask, int shift) { out.push_back(static_cast<float>(mask >> shift & 0xFFFFu)); }
     // Param indices, as their count and then their ids.
     void paramIds(const std::vector<int> &indices) {
         out.push_back(static_cast<float>(indices.size()));
@@ -211,11 +251,12 @@ struct LayoutWriter {
             out.push_back(value);
         }
     }
-    // Empty modulations, as their count and then each one's source + 1 and its target's id + 1 (0 for none).
+    // Empty modulations, as their count and then each one's source + 1 (by its stored number, see storedSource()) and
+    // its target's id + 1 (0 for none).
     void emptyMods(const std::vector<std::pair<int, int>> &mods) {
         out.push_back(static_cast<float>(mods.size()));
         for (const auto &[source, target] : mods) {
-            out.push_back(static_cast<float>(source + 1));
+            out.push_back(source < 0 ? 0.0f : static_cast<float>(storedSource(source) + 1));
             out.push_back(target < 0 ? 0.0f : static_cast<float>(idOfIndex(target)) + 1.0f);
         }
     }
@@ -253,6 +294,23 @@ struct LayoutReader {
         if (!check(values))
             values = fallback;
     }
+    // Values `from` to `to` of an array whose parts are fields apart, which check() then checks as a whole.
+    template <class T, size_t N, class Take = AsIs>
+    void numbers(std::array<T, N> &values, size_t from, size_t to, float min, float max, Take take = {}) {
+        for (size_t i = from; i < to; ++i)
+            number(values[i], min, max, take);
+    }
+    // What `valid` refuses falls back to `fallback`.
+    template <class T, class Check>
+    void check(T &value, const T &fallback, Check valid) {
+        if (!valid(value))
+            value = fallback;
+    }
+    // 16 bits of a mask from `shift` on; the others are left as they are.
+    void bits(uint32_t &mask, int shift) {
+        const auto part = static_cast<uint32_t>(std::lround(next(static_cast<float>(mask >> shift & 0xFFFFu), 0.0f, 65535.0f)));
+        mask = (mask & ~(0xFFFFu << shift)) | part << shift;
+    }
     // Ids that name no param, and repeated ones, are left out.
     void paramIds(std::vector<int> &indices) {
         const int count = static_cast<int>(std::lround(next(0.0f, 0.0f, static_cast<float>(kParamCount))));
@@ -286,7 +344,8 @@ struct LayoutReader {
         mods.clear();
         const int count = static_cast<int>(std::lround(next(0.0f, 0.0f, static_cast<float>(gui::kMaxEmptyMods))));
         for (int k = 0; k < count && field < stored.size(); ++k) {
-            const int source = static_cast<int>(std::lround(next(0.0f, 0.0f, static_cast<float>(kAllSources)))) - 1;
+            const int saved = static_cast<int>(std::lround(next(0.0f, 0.0f, static_cast<float>(kAllSources)))) - 1;
+            const int source = saved < 0 ? -1 : sourceOfStored(saved);
             const long id = std::lround(next(0.0f, 0.0f, 1.0e6f)) - 1;
             int target = id < 0 ? -1 : indexOfId(static_cast<clap_id>(id));
             for (int op = 0; op < kOps; ++op) // from before Ratio: a Coarse or Fine moves onto it, as the slots do
@@ -309,9 +368,9 @@ void layoutFields(Io &io, Layout &ui) {
     io.number(ui.selectedNode, 0.0f, gui::kNodes - 1.0f, truncated<int>);
     io.number(ui.zoom, 0.5f, 3.0f);
     io.number(ui.view, 0.0f, static_cast<float>(gui::RoutingView::Seq), rounded<gui::RoutingView>);
-    io.number(ui.sourcesCollapsed, 0.0f, 1.0f, [](float value) { return value >= 0.5f; });
-    // The source order lists every place once; anything else falls back to the default.
-    io.numbers(ui.sourceOrder, 0.0f, kMaxSources - 1.0f, rounded<int>, everyPlaceOnce);
+    io.number(ui.retiredSourcesCollapsed, 0.0f, 1.0f, [](float value) { return value >= 0.5f; }); // does nothing
+    // The source order: where the first kFirstSources places show, the rest at the end (see below).
+    io.numbers(ui.sourceOrder, 0, kFirstSources, 0.0f, kMaxSources - 1.0f, rounded<int>);
     // The routes kept at 0 %, by param id.
     io.paramIds(ui.keptRoutes);
     // A grid the editor doesn't offer falls back to the default.
@@ -320,9 +379,9 @@ void layoutFields(Io &io, Layout &ui) {
     // The macros' names, each as its length and then its bytes. Saved before the macros came, they keep their
     // numbers.
     for (auto &name : ui.macroNames)
-        io.text(name, kMaxMacroName);
+        io.text(name, gui::kMaxMacroName);
     io.number(ui.fxFolded, 0.0f, 65535.0f, rounded<uint32_t>); // 16 bits each: exact as floats
-    io.number(ui.sourcesFolded, 0.0f, 65535.0f, rounded<uint32_t>);
+    io.bits(ui.sourcesFolded, 0); // the first kFirstSources places' (the rest at the end)
     io.number(ui.keysCollapsed, 0.0f, 1.0f, [](float value) { return value >= 0.5f; });
     io.number(ui.opTab, 0.0f, static_cast<float>(gui::InspectorTab::Count) - 1.0f, rounded<gui::InspectorTab>);
     io.number(ui.scopeCycles, 0.0f, 4.0f, rounded<int>, oneOf(gui::kScopeCycleChoices));
@@ -354,7 +413,19 @@ void layoutFields(Io &io, Layout &ui) {
     io.text(ui.presetInfo.author, kMaxInfoAuthor);
     io.text(ui.presetInfo.category, kMaxInfoCategory);
     io.text(ui.presetInfo.description, kMaxInfoDescription);
-    // The wave each operator's source list goes back to (any but the data waves, which come after Vowel).
+    // The places past the first kFirstSources: where they show, which then lists every place once (anything else falls
+    // back to the default), and which are folded. A layout from before them shows them after the first, unfolded.
+    io.numbers(ui.sourceOrder, kFirstSources, kMaxSources, 0.0f, kMaxSources - 1.0f, rounded<int>);
+    io.check(ui.sourceOrder, gui::identitySourceOrder(), everyPlaceOnce);
+    io.bits(ui.sourcesFolded, kFirstSources);
+    // Whether the SEQ view's roll bends notes (its Bend tool).
+    io.number(ui.seqBend, 0.0f, 1.0f, [](float value) { return value >= 0.5f; });
+    // The names of the files the patch's own tuning came from: its scale's and its keyboard mapping's.
+    io.text(ui.tuningName, gui::kMaxTuningName);
+    io.text(ui.mappingName, gui::kMaxTuningName);
+    // The nodes hidden from the routing graph while off, a bit each (exact as a float).
+    io.number(ui.hiddenNodes, 0.0f, static_cast<float>((1u << gui::kNodes) - 1u), rounded<uint32_t>);
+    // After them, the wave each operator's source list goes back to (any but the data waves, which come after Vowel).
     io.numbers(ui.plainWave, 0.0f, static_cast<float>(OpWave::Vowel), rounded<int>);
 }
 
@@ -412,8 +483,10 @@ bool writePatch(const clap_ostream_t *stream, const ParamValues &values, const g
         if (!written(i))
             continue;
         const uint32_t id = idOfIndex(i);
+        // An aux names its source by the number it is stored by (see storedSource()).
+        const double value = table[i].kind == ParamKind::SlotAux ? storedAuxValue(values[i]) : values[i];
         std::memcpy(at, &id, sizeof(id));
-        std::memcpy(at + sizeof(id), &values[i], sizeof(values[i]));
+        std::memcpy(at + sizeof(id), &value, sizeof(value));
         at += kPair;
     }
     if (!writeAll(stream, pairs.data(), pairs.size()))
@@ -519,6 +592,9 @@ void loadRandomSources(ParamValues &values) {
     const ParamTable &table = paramTable();
     for (int s = 0; s < kMaxSources; ++s) {
         const SourceType type = sourceType(values[paramIndex(s, SourceParam::Type)]);
+        // An LFO's Rate at 0 was its slowest, 0.02 Hz, where it now stands still: it loads just above, as it played.
+        if (type == SourceType::Lfo && values[paramIndex(s, SourceParam::Rate)] < kLeastNorm)
+            values[paramIndex(s, SourceParam::Rate)] = kLeastNorm;
         if (type == SourceType::Random) {
             for (const SourceParam f : {SourceParam::Division, SourceParam::Free, SourceParam::OneShot,
                                         SourceParam::Anchor, SourceParam::RandomSmooth, SourceParam::RandomChaos})
@@ -586,6 +662,62 @@ void holdSeqCurveEnds(ParamValues &values) {
     }
 }
 
+// Before version 17, the keys transposed a pattern from Root rather than C4: Transpose takes the difference, and
+// Octave what Transpose can't reach, as far as its range does, a pattern playing from a key sounding as it did. One
+// with the host's transport, which Root never moved, is left as it is.
+void transposeFromRoot(ParamValues &values) {
+    if (std::lround(values[paramIndex(SeqParam::Play)]) == static_cast<long>(SeqPlay::Host))
+        return;
+    const int octaveIndex = paramIndex(SeqParam::Octave), transposeIndex = paramIndex(SeqParam::Transpose);
+    const ParamTable &table = paramTable();
+    const long most = std::lround(table[transposeIndex].max), mostOctaves = std::lround(table[octaveIndex].max);
+    long octave = std::lround(values[octaveIndex]);
+    long transpose = std::lround(values[transposeIndex]) + kSeqTransposeFrom - std::lround(values[paramIndex(SeqParam::Root)]);
+    for (; transpose > most && octave < mostOctaves; transpose -= 12)
+        ++octave;
+    for (; transpose < -most && octave > -mostOctaves; transpose += 12)
+        --octave;
+    values[octaveIndex] = static_cast<double>(octave);
+    values[transposeIndex] = static_cast<double>(std::clamp(transpose, -most, most));
+}
+
+// Before version 18, a fixed operator's Pitch and Detune did nothing: they load at 0, and the slots aimed at them
+// modulating nothing, so the operator plays as it did.
+void fixedIgnoredPitch(ParamValues &values) {
+    const ParamTable &table = paramTable();
+    for (int op = 0; op < kOps; ++op) {
+        if (values[paramIndex(op, OpParam::Fixed)] < 0.5)
+            continue;
+        for (OpParam field : {OpParam::Transpose, OpParam::Detune}) {
+            const int index = paramIndex(op, field);
+            values[index] = table[index].def;
+            const double target = slotTargetValue(index);
+            for (int source = 0; source < kAllSources; ++source)
+                for (int slot = 0; slot < kSlots; ++slot)
+                    if (values[slotTargetIndex(source, slot)] == target) {
+                        values[slotTargetIndex(source, slot)] = 0.0;
+                        values[slotAmountIndex(source, slot)] = 0.0;
+                    }
+        }
+    }
+}
+
+// Before version 19, an operator's Unison Detune was in cents, and a depth on it a share of 0 to kMaxUnisonDetune:
+// with the values already on the curve, a depth reaches as far from the value set as it did (a share past either end
+// as far as that end).
+void unisonDetuneOnCurve(ParamValues &values) {
+    for (int op = 0; op < kOps; ++op) {
+        const int index = paramIndex(op, OpParam::UnisonDetune);
+        const double set = values[index], cents = unisonDetuneCents(set), target = slotTargetValue(index);
+        for (int source = 0; source < kAllSources; ++source)
+            for (int slot = 0; slot < kSlots; ++slot)
+                if (values[slotTargetIndex(source, slot)] == target) {
+                    double &depth = values[slotAmountIndex(source, slot)];
+                    depth = normFromUnisonDetune(cents + depth * kMaxUnisonDetune) - set;
+                }
+    }
+}
+
 } // namespace
 
 bool readParams(const clap_istream_t *stream, ParamValues &loaded) {
@@ -603,6 +735,14 @@ bool readParams(const clap_istream_t *stream, ParamValues &loaded) {
     if (header[1] < 13)
         for (int op = 0; op < kOps; ++op)
             loaded[paramIndex(op, OpParam::UnisonPan)] = static_cast<double>(UniPan::Ramp);
+    // Before version 17 the sequencer played with the host's transport to begin with, which a state without its Play
+    // loads (one that has it, as saved).
+    if (header[1] < 17)
+        loaded[paramIndex(SeqParam::Play)] = static_cast<double>(SeqPlay::Host);
+    // Before version 19 an operator's Unison Detune started at 20 cents, which a state without it loads.
+    if (header[1] < 19)
+        for (int op = 0; op < kOps; ++op)
+            loaded[paramIndex(op, OpParam::UnisonDetune)] = normFromUnisonDetune(kRetiredDefaultUnisonDetune);
     const int volume = paramIndex(GlobalParam::Volume);
     // Whether the state wires the effects graph's output: before version 9, only one saved with them as a graph does.
     bool outWired = false;
@@ -628,8 +768,12 @@ bool readParams(const clap_istream_t *stream, ParamValues &loaded) {
         const int i = indexOfId(id);
         if (i == volume && header[1] < 2)
             value -= 12.0; // as loud as it was
+        if (i >= 0 && header[1] < 19 && table[i].kind == ParamKind::UnisonDetune) // in cents then
+            value = normFromUnisonDetune(value);
         if (i >= 0)
             loaded[i] = std::clamp(value, table[i].min, table[i].max);
+        if (i >= 0 && table[i].kind == ParamKind::SlotAux) // by the number it is stored by (see storedSource())
+            loaded[i] = auxValueOfStored(loaded[i]);
         if (i >= outFirst && i < outFirst + kFxOutInputs * kFxInputFields && (i - outFirst) % kFxInputFields == 0 &&
             fxPortOf(value) >= 0)
             outWired = true;
@@ -642,6 +786,18 @@ bool readParams(const clap_istream_t *stream, ParamValues &loaded) {
                 const int target = slotTarget(loaded[slotTargetIndex(source, slot)]);
                 if (target >= 0 && table[target].kind == ParamKind::EnvTime)
                     loaded[slotAmountIndex(source, slot)] *= kMaxEnvNorm / (table[target].max - table[target].min);
+            }
+    // Before version 3 (released up to 0.3), the envelopes' times, holds too, reached 0 to 1 (20 s), not kMaxEnvNorm
+    // (10 s): on top of the step above, a depth on one swings it as far as it did, and so does one on a hold, whose
+    // range has stayed 0 to kMaxEnvNorm since.
+    if (header[1] < 3)
+        for (int source = 0; source < kAllSources; ++source)
+            for (int slot = 0; slot < kSlots; ++slot) {
+                const int target = slotTarget(loaded[slotTargetIndex(source, slot)]);
+                const bool hold = target >= 0 && table[target].kind == ParamKind::TimeOrOff &&
+                                  table[target].max == kMaxEnvNorm; // an operator's or an envelope's Hold
+                if (target >= 0 && (table[target].kind == ParamKind::EnvTime || hold))
+                    loaded[slotAmountIndex(source, slot)] /= kMaxEnvNorm;
             }
     if (header[1] < 7) // as far as they swung Glide: its range was 0 to 1 then
         for (int source = 0; source < kAllSources; ++source)
@@ -683,6 +839,19 @@ bool readParams(const clap_istream_t *stream, ParamValues &loaded) {
                 if (target >= 0 && modulatedInSteps(target))
                     loaded[slotAmountIndex(source, slot)] *= kRetiredSourceDivisionSteps / kSourceDivisionSteps;
             }
+    if (header[1] < 15) { // as many times through a cycle as a Sync warp played: it reached kRetiredMaxSyncWarp
+        constexpr double scale = (kRetiredMaxSyncWarp - 1.0) / (kMaxSyncWarp - 1.0);
+        for (int op = 0; op < kOps; ++op) {
+            if (std::lround(loaded[paramIndex(op, OpParam::Warp)]) != static_cast<long>(OpWarp::Sync))
+                continue;
+            const int amount = paramIndex(op, OpParam::WarpAmount);
+            loaded[amount] *= scale;
+            for (int source = 0; source < kAllSources; ++source)
+                for (int slot = 0; slot < kSlots; ++slot)
+                    if (slotTarget(loaded[slotTargetIndex(source, slot)]) == amount)
+                        loaded[slotAmountIndex(source, slot)] *= scale;
+        }
+    }
     if (header[1] < 8) { // the chain's order onto its places
         const int retired = paramIndex(GlobalParam::RetiredFxOrder);
         for (const auto &[index, value] : fxOrderChanges(fxOrderFromRetired(loaded[retired])))
@@ -695,6 +864,17 @@ bool readParams(const clap_istream_t *stream, ParamValues &loaded) {
         loadCurveSources(loaded);
     if (header[1] < 14)
         holdSeqCurveEnds(loaded);
+    if (header[1] < 17)
+        transposeFromRoot(loaded);
+    if (header[1] < 18) {
+        fixedIgnoredPitch(loaded);
+        // An operator's feedback's mode param, its route into itself's, held nothing then (a host could still set it):
+        // it loads Smooth, as the feedback played.
+        for (int op = 0; op < kOps; ++op)
+            loaded[feedbackModeIndex(op)] = static_cast<double>(FeedbackMode::Smooth);
+    }
+    if (header[1] < 19) // after the step from version 13, which put its depths on 0 to kMaxUnisonDetune
+        unisonDetuneOnCurve(loaded);
     if (header[1] < 9) { // the chain's effects in its order, as the graph's line
         if (!outWired) {
             std::vector<int> chain;
@@ -785,7 +965,9 @@ gui::UiLayout readLayout(const clap_istream_t *stream) {
 bool writeSettings(const clap_ostream_t *stream, const Settings &settings) {
     // Settings chunk fields, in order; later versions only append.
     const float stored[] = {static_cast<float>(settings.oversampling), settings.mpe ? 1.0f : 0.0f,
-                            static_cast<float>(settings.mpeBendRange)};
+                            static_cast<float>(settings.mpeBendRange), settings.tempoSync ? 1.0f : 0.0f,
+                            static_cast<float>(gui::clampTempo(settings.ownTempo)), settings.mts ? 1.0f : 0.0f,
+                            settings.mtsContinuous ? 1.0f : 0.0f};
     const uint32_t settingsChunk[] = {kSettingsMagic, static_cast<uint32_t>(std::size(stored))};
     return writeAll(stream, settingsChunk, sizeof(settingsChunk)) && writeAll(stream, stored, sizeof(stored));
 }
@@ -801,6 +983,11 @@ Settings readSettings(const clap_istream_t *stream) {
     settings.mpe = field(1, 0.0f) >= 0.5f;
     settings.mpeBendRange =
         std::clamp(static_cast<int>(std::lround(field(2, kDefaultMpeBendRange))), 1, kMaxMpeBendRange);
+    static_assert(Settings{}.ownTempo == gui::kDefaultTempo);
+    settings.tempoSync = field(3, 1.0f) >= 0.5f; // a project from before it follows the host, as it did
+    settings.ownTempo = gui::clampTempo(field(4, static_cast<float>(gui::kDefaultTempo)));
+    settings.mts = field(5, 0.0f) >= 0.5f;
+    settings.mtsContinuous = field(6, 1.0f) >= 0.5f;
     return settings;
 }
 

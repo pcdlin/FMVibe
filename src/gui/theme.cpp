@@ -84,6 +84,7 @@ Color fxTypeColor(FxType type) {
     return look.fxTypes[std::clamp(static_cast<int>(type), 0, static_cast<int>(FxType::Count) - 1)];
 }
 float glowing = 0.0f;
+bool tintedCards = false;
 
 // A graph's curve. Glowing, it is drawn thinner, over a soft halo of its own color that fades outward; the
 // halo grows stronger and wider with the glow (at half, three strokes 6, 3.5 and 2 times the curve's width). The
@@ -208,8 +209,126 @@ void paintMenuRow(Canvas &c, Rect r, bool hovered, bool selected) {
         c.fillRect(r, hovered ? kTrack : kTrack.alpha(0.5f), kRadiusControl);
 }
 
+void paintScrollbar(Canvas &c, Rect track, Rect thumb, bool lit) {
+    const float thin = lit ? 0.0f : 1.0f;
+    const bool across = track.w > track.h;
+    auto thinned = [&](Rect r) {
+        return across ? Rect{r.x, r.y + thin, r.w, r.h - 2.0f * thin} : Rect{r.x + thin, r.y, r.w - 2.0f * thin, r.h};
+    };
+    c.fillRect(thinned(track), kTrack.alpha(0.5f), kRadiusMark - thin);
+    c.fillRect(thinned(thumb), lit ? kDim : kFaint, kRadiusMark - thin);
+}
+
+void paintListFace(Canvas &c, Rect r, bool lit, Color color, bool relevant) {
+    if (look.flat) { // filled dark, without an outline, tinted with its color under the mouse
+        c.fillRect(r, wellColor(), kRadiusControl);
+        if (lit)
+            c.fillRect(r, color.alpha(0.24f), kRadiusControl);
+        return;
+    }
+    c.fillRect(r, lit ? color.alpha(0.18f) : kRaised, kRadiusControl);
+    c.strokeRect(r, color.alpha(lit ? 0.9f : relevant ? 0.45f : 0.2f), 1.0f, kRadiusControl);
+}
+
+void paintTab(Canvas &c, Rect r, std::string_view name, bool shown, bool hot, Color mark, float size) {
+    c.text(r, name, size, shown || hot ? kText : kDim, Align::Center, true);
+    if (shown)
+        c.line({r.x + 4.0f, r.bottom() - 1.0f}, {r.right() - 4.0f, r.bottom() - 1.0f}, mark, 2.0f);
+}
+
+void paintCross(Canvas &c, Point m, Color ink, float arm) {
+    c.line({m.x - arm, m.y - arm}, {m.x + arm, m.y + arm}, ink, 1.5f);
+    c.line({m.x - arm, m.y + arm}, {m.x + arm, m.y - arm}, ink, 1.5f);
+}
+
+void paintPlusMinus(Canvas &c, Point m, bool plus, Color ink, float arm) {
+    c.line({m.x - arm, m.y}, {m.x + arm, m.y}, ink, 1.5f);
+    if (plus)
+        c.line({m.x, m.y - arm}, {m.x, m.y + arm}, ink, 1.5f);
+}
+
+Color paintStepFace(Canvas &c, Rect r, bool hot) {
+    if (!look.flat)
+        return paintActionFace(c, r, hot);
+    c.fillRect(r, hot ? wellHover() : wellColor(), kRadiusControl);
+    return hot ? kText : kDim;
+}
+
+void paintTooltip(Canvas &c, float centerX, float top, std::string_view text) {
+    const float width = std::min(std::ceil(c.textWidth(text, kTextBody)) + 24.0f, View::kWidth - 16.0f);
+    const float x = std::clamp(centerX - width * 0.5f, 8.0f, View::kWidth - 8.0f - width);
+    const Rect tip{x, top, width, 22.0f};
+    paintMenuPanel(c, tip);
+    c.text(tip, text, kTextBody, kText);
+}
+
+void paintCurvePoint(Canvas &c, Point p, Color color, bool focused, bool picked, float radius) {
+    const float r = focused ? radius + kPointGrow : radius;
+    if (picked)
+        c.strokeCircle(p, r + 3.0f, color.alpha(0.6f), 1.2f);
+    c.fillCircle(p, r, focused || picked ? color : kDisplayColor);
+    c.strokeCircle(p, r, color, 1.8f);
+}
+
+void paintCurveBend(Canvas &c, Point p, Color color, bool focused, float radius) {
+    c.fillCircle(p, focused ? radius + kPointGrow : radius, focused ? kText : color.alpha(0.6f));
+}
+
+void paintMeter(Canvas &c, Rect r, float fill, Color color, bool fromTop) {
+    c.fillRect(r, meterWell(), kRadiusMark);
+    const float h = r.h * std::clamp(fill, 0.0f, 1.0f);
+    if (h > 0.0f)
+        c.fillRect({r.x, fromTop ? r.y : r.bottom() - h, r.w, h}, color, kRadiusMark);
+}
+
 void paintPill(Canvas &c, Rect r, bool lit) {
     c.fillRect(r, lit ? kAccent.alpha(0.24f) : kTrack, std::min(kRadiusPanel, r.h * 0.5f));
+}
+
+Color paintActionFace(Canvas &c, Rect r, bool hot, bool can, float radius) {
+    c.fillRect(r, hot && can ? kTrack : kRaised, radius);
+    if (outlined())
+        c.strokeRect(r, kBorder, 1.0f, radius);
+    return !can ? kFaint : hot ? kText : kDim;
+}
+
+Color paintMainActionFace(Canvas &c, Rect r, bool hot, bool lit, float radius) {
+    if (lit && look.flat) {
+        c.fillRect(r, kAccent, radius);
+        return litInk(kAccent);
+    }
+    c.fillRect(r, kAccent.alpha(lit ? 0.3f : hot ? 0.24f : 0.14f), radius);
+    if (!look.flat)
+        c.strokeRect(r.inset(0.5f), kAccent.alpha(lit || hot ? 1.0f : 0.7f), 1.0f, radius);
+    return hot && !lit ? kText : kAccent;
+}
+
+// As tall as the power switch beside it (cardPower() in layout.h), about the same middle.
+void paintTitleActionFace(Canvas &c, Rect r, bool hovered) {
+    if (hovered)
+        c.fillRect({r.x, r.center().y - 9.5f, r.w, 19.0f}, look.flat ? wellHover() : kTrack, kRadiusControl);
+}
+
+void paintChevron(Canvas &c, Point m, Color ink, ChevronWay way, bool inRow) {
+    // Pointing down: its arms `half` either side, from `back` above the middle to its tip `tip` below.
+    const float half = inRow ? 3.5f : 4.0f, back = inRow ? 1.5f : 2.0f, tip = inRow ? 2.0f : 2.5f;
+    const float width = inRow ? 1.3f : 1.5f;
+    Point points[3];
+    switch (way) {
+    case ChevronWay::Down:
+        points[0] = {m.x - half, m.y - back}, points[1] = {m.x, m.y + tip}, points[2] = {m.x + half, m.y - back};
+        break;
+    case ChevronWay::Up:
+        points[0] = {m.x - half, m.y + back}, points[1] = {m.x, m.y - tip}, points[2] = {m.x + half, m.y + back};
+        break;
+    case ChevronWay::Right:
+        points[0] = {m.x - back, m.y - half}, points[1] = {m.x + tip, m.y}, points[2] = {m.x - back, m.y + half};
+        break;
+    case ChevronWay::Left:
+        points[0] = {m.x + back, m.y - half}, points[1] = {m.x - tip, m.y}, points[2] = {m.x + back, m.y + half};
+        break;
+    }
+    c.polyline(points, 3, ink, width);
 }
 
 // Along the chip's foot, inside its rounded ends: a faint track, filled in the aux's color as far as the aux depth.
@@ -246,7 +365,7 @@ float follow(float shown, float target) {
     return std::abs(target - shown) < 1e-3f ? target : shown;
 }
 
-// A name in capitals, as card titles and the dashed cards' words are.
+// A name in capitals, as a folded card's strip has it.
 std::string upperCase(std::string text) {
     std::transform(text.begin(), text.end(), text.begin(), [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
     return text;
@@ -264,22 +383,25 @@ static void paintAddPlus(Canvas &c, Point left, Color color) {
 // + EFFECT and + SOURCE: a plus and the name, then a chevron for the list it opens. Neutral at rest, in the theme's
 // accent under the mouse and while its list is open; dimmed while every place is taken (`full`). In a theme with pill
 // buttons, a filled pill without an outline, its plus and name in full text at rest and its chevron dim.
+void paintMenuButtonFace(Canvas &c, Rect r, bool lit) {
+    if (look.flat) {
+        paintPill(c, r, lit);
+        return;
+    }
+    c.fillRect(r, lit ? kAccent.alpha(0.18f) : kRaised, kRadiusControl);
+    c.strokeRect(r, lit ? kAccent.alpha(0.9f) : kBorder, 1.0f, kRadiusControl);
+}
+
 void paintMenuButton(Canvas &c, Rect r, const char *name, bool hovered, bool open, bool full) {
     const bool lit = (hovered || open) && !full;
     const bool pill = look.flat;
     const Color ink = full ? kFaint : (lit || pill ? kText : kDim);
-    if (pill) {
-        paintPill(c, r, lit);
-    } else {
-        c.fillRect(r, lit ? kAccent.alpha(0.18f) : kRaised, kRadiusControl);
-        c.strokeRect(r, lit ? kAccent.alpha(0.9f) : kBorder, 1.0f, kRadiusControl);
-    }
+    paintMenuButtonFace(c, r, lit);
     paintAddPlus(c, {r.x + 10.0f, r.center().y}, ink);
     c.text({r.x + 10.0f + kAddPlusW, r.y - kAddNameLift, r.w - 30.0f - kAddPlusW, r.h}, name, kTextLabel, ink,
            Align::Left, true);
-    const Point m{r.right() - 13.0f, r.center().y};
-    const Point chevron[] = {{m.x - 4.0f, m.y - 2.0f}, {m.x, m.y + 2.5f}, {m.x + 4.0f, m.y - 2.0f}};
-    c.polyline(chevron, 3, pill && !lit && !full ? kDim : ink, 1.5f);
+    paintChevron(c, {r.right() - 13.0f, r.center().y}, pill && !lit && !full ? kDim : ink,
+                 open && !full ? ChevronWay::Up : ChevronWay::Down);
 }
 
 // A card that adds one, its plus `arm` long each way about `m`: dashed and faint at rest, lit in the accent under the

@@ -1,7 +1,7 @@
 // The inspector (InspectorPanel, see inspectorpanel.h): the lens over the routing panel's left end and the page of the
 // node it shows, an operator's, a filter's or a shaper's: their widgets and popups, painting (the lens, the title, the
-// unison copies, the scope, the noise's spectrum, the INPUTS rows, the filter's response and the shaper's curve), the
-// waves and their list, the tabs, the filter's handle and the INPUTS rows' scrolling. The knobs, switches, lists,
+// unison copies, the scope, the noise's spectrum, the I/O rows, the filter's response and the shaper's curve), the
+// waves and their list, the tabs, the filter's handle and the I/O rows' scrolling. The knobs, switches, lists,
 // depths and envelope on its pages are the View's, as wherever they show; a filter's display is filterdisplay.h's,
 // shared with the filter effect's card.
 
@@ -15,6 +15,7 @@
 #include "shapeeditor.h"
 #include "tablebrowser.h"
 #include "theme.h"
+#include "../rateenvelope.h"
 #include "../uistrings.h"
 #include "../unison.h"
 #include "../warp.h"
@@ -32,6 +33,11 @@ namespace fmvibe::gui {
 using namespace detail;
 
 namespace {
+// A Rate/Level envelope's rate and level of segment `k` (0-3).
+int rateParam(int op, int k) { return paramIndex(op, static_cast<OpParam>(static_cast<int>(OpParam::EnvRate1) + k)); }
+int rateLevelParam(int op, int k) {
+    return paramIndex(op, static_cast<OpParam>(static_cast<int>(OpParam::EnvLevel1) + k));
+}
 
 // `value` as `format` prints it, for the numbers a wording takes.
 std::string number(const char *format, double value) {
@@ -52,12 +58,32 @@ bool InspectorPanel::covered() const {
     const bool editor = shape >= 0 || shapes_.partialEditing() >= 0; // over the panels' row
     return (view == RoutingView::Fx && shape < 0) ||
            ((view == RoutingView::Mods || view == RoutingView::Seq) && !editor) ||
-           (shape >= 0 && !isStripCurve(shape) && !isShaperCurve(shape));
+           (shape >= 0 && !isShaperCurve(shape));
 }
 
 int InspectorPanel::scopeShown() const {
     const int node = controller().layout().selectedNode;
     return node < kOps && !covered() && opTabShown(node) == InspectorTab::Warp ? node : -1;
+}
+
+int InspectorPanel::opPageShown() const {
+    const int node = controller().layout().selectedNode;
+    return node >= 0 && node < kOps && !covered() ? node : -1;
+}
+
+Rect InspectorPanel::opWell(int op) const {
+    const InspectorTab shown = opTabShown(op);
+    return shown == InspectorTab::Inputs                              ? kOpWellTall
+           : shown == InspectorTab::Envelope && opEnvRates(op) ? kOpRateWell
+                                                                     : kOpWell;
+}
+
+bool InspectorPanel::onPageWell(Rect r) const {
+    if (covered())
+        return false;
+    const int node = controller().layout().selectedNode;
+    const Rect well = node < kOps ? opWell(node) : kBoxIoWell;
+    return well.contains(r.center());
 }
 
 void InspectorPanel::forgetScoped() {
@@ -86,11 +112,12 @@ std::pair<double, double> InspectorPanel::reach(int param, double set) const {
 
 void InspectorPanel::showNode(int node) {
     // The selected tab switches its operator or filter on and off; another tab selects that one,
-    // switching it on if it was off. A name in the matrix does the same.
+    // switching it on if it was off, but for a node the graph shows dim (see graphNodes()), which stays off. A name
+    // in the matrix does the same.
     UiLayout &layout = controller().layout();
     if (layout.selectedNode == node)
         edit(enabledParam(node), routing_.nodeOn(node) ? 0.0 : 1.0);
-    else if (!routing_.nodeOn(node))
+    else if (!routing_.nodeOn(node) && !routing_.nodeDim(node))
         edit(enabledParam(node), 1.0);
     layout.selectedNode = node;
     shapes_.closePartialsBut(node); // another node shown closes the partial editor, and the table browser
@@ -121,7 +148,7 @@ void InspectorPanel::widgets(std::vector<Widget> &list) const {
     auto knobRow =[&](const int (&params)[5], const char *const (&labels)[5]) {
         for (int i = 0; i < 5; ++i)
             if (params[i] >= 0)
-                knob(params[i], {kInspector.x + 34.0f + i * 58.0f, kInspector.y + 110.0f}, 34.0f, labels[i]);
+                knob(params[i], {kInspector.x + 34.0f + i * 58.0f, kBoxKnobsY}, 34.0f, labels[i]);
     };
     // An operator's block: the left column's two places (-2, -1), then the right column's four (see opKnobCenter()).
     auto opKnobRow = [&](const int (&params)[6], const char *const (&labels)[6]) {
@@ -130,49 +157,83 @@ void InspectorPanel::widgets(std::vector<Widget> &list) const {
                 knob(params[i], opKnobCenter(i - 2), kOpKnobD, labels[i]);
     };
     const Str envLabels[] = {Str::LabelAttack, Str::LabelHold, Str::LabelDecay, Str::LabelSustain, Str::LabelRelease};
-    // What feeds a filter or shaper, from the other nodes that are on.
-    auto inputKnobs = [&](int into) {
-        std::vector<int> sources;
-        for (int from = 0; from < kNodes; ++from)
-            if (from != into && routing_.nodeOn(from))
-                sources.push_back(from);
-        const float spacing = (kInspector.w - 32.0f) / std::max<size_t>(sources.size(), 6);
-        for (size_t i = 0; i < sources.size(); ++i)
-            knob(routeParam(sources[i], into), {kInspector.x + 16.0f + spacing * (i + 0.5f), kInspector.y + 314.0f},
-                 28.0f, kNodeNames[sources[i]]);
+    // A node's I/O list: a row per route into it and out of it, the name showing its node, the buttons picking its mode
+    // (a route into an operator's), the label setting its depth as a wire's does. Its feedback comes last of the
+    // inputs, and its line to OUT last of the outputs. Past what the list holds they scroll, cut off at its ends.
+    auto ioWidgets = [&](int at) {
+        const Rect clip = detail::ioList(ioTop(at));
+        auto shown = [&](float y) { return y + kInputsRowSpan > clip.y && y < clip.bottom(); };
+        for (const IoRow &row : ioRows(at)) {
+            const float y = ioY(at, row.at);
+            if (!shown(y))
+                continue;
+            const size_t start = list.size();
+            const int from = row.kind == IoRow::Kind::Out ? at : row.node;
+            const int to = row.kind == IoRow::Kind::Out ? row.node : at;
+            switch (row.kind) {
+            case IoRow::Kind::In:
+            case IoRow::Kind::Out: {
+                add(Kind::MatrixLabel, inputsName(y), -1, row.node);
+                if (to < kOps) {
+                    const size_t buttons = list.size();
+                    for (int m = 0; m < static_cast<int>(RouteMode::Count); ++m)
+                        add(Kind::Choice, inputsMode(y, m), routeModeParam(from, to), from, m);
+                    merge(buttons);
+                }
+                add(Kind::WireLabel, inputsDepth(y), routeParam(from, to), from, to);
+                break;
+            }
+            case IoRow::Kind::Feedback:
+                if (at < kOps) { // an operator's feedback's modes (FeedbackMode), as a route's
+                    const size_t buttons = list.size();
+                    for (int m = 0; m < static_cast<int>(FeedbackMode::Count); ++m)
+                        add(Kind::Choice, inputsMode(y, m), feedbackModeIndex(at), at, m);
+                    merge(buttons);
+                }
+                add(Kind::WireLabel, inputsDepth(y), routeParam(at, at), at, at);
+                break;
+            case IoRow::Kind::Bus: // as the OUT label in the graph
+                add(Kind::OutLabel, inputsDepth(y), outParam(at), at, -1);
+                break;
+            default:
+                break;
+            }
+            for (size_t i = start; i < list.size(); ++i)
+                list[i].clip = clip;
+        }
+        if (ioEnd(at) > 0.0f)
+            add(Kind::InputsScroll, ioScrollTrack(ioTop(at)).inset(-3.0f));
     };
     if (isShaperNode(node)) {
-        // The curve's list and the symmetric and link switches, then drive, output and mix, centered under the display
-        // (the Stack curve's Stack knob after its drive, the four across), what goes straight out being its line to OUT's label;
-        // a drawn curve is edited in the display unless its big editor has it.
+        // The curve's list and the symmetric and link switches (the Stack curve's Stack stepper left of LINK, without
+        // a label), then drive, output and mix, centered under the display, what goes straight out being its line to
+        // OUT's label; a drawn curve is edited in the display unless its big editor has it.
         const int shaper = shaperOfNode(node);
-        const bool custom = clipMode(value(paramIndex(shaper, ShaperParam::Mode))) == ClipMode::Custom;
-        add(Kind::ListButton, shaperModeButton(custom), paramIndex(shaper, ShaperParam::Mode));
+        const ClipMode mode = clipMode(value(paramIndex(shaper, ShaperParam::Mode)));
+        const bool custom = mode == ClipMode::Custom, stacked = mode == ClipMode::Stack;
+        add(Kind::ListButton, shaperModeButton(custom, stacked), paramIndex(shaper, ShaperParam::Mode));
         if (custom)
             add(Kind::ClipDisplay, kShaperEditButton, -1, kFxSlots + shaper);
+        if (stacked) { // its rect the knob's place alone, its field placed with the other steppers'
+            knob(paramIndex(shaper, ShaperParam::Stack), kShaperStackCenter, kShaperStackKnob, nullptr);
+            list.back().rect.h = kShaperStackKnob;
+        }
         const size_t switches = list.size();
         if (custom)
             add(Kind::Toggle, kShaperSymButton, paramIndex(shaper, ShaperParam::Symmetric));
         add(Kind::Toggle, kShaperLinkButton, paramIndex(shaper, ShaperParam::Link));
         merge(switches);
-        const bool stacked = clipMode(value(paramIndex(shaper, ShaperParam::Mode))) == ClipMode::Stack;
-        std::vector<int> params = {paramIndex(shaper, ShaperParam::Drive), paramIndex(shaper, ShaperParam::Output),
-                                   paramIndex(shaper, ShaperParam::Mix)};
-        std::vector<Str> labels = {Str::LabelDrive, Str::LabelOutput, Str::LabelMix};
-        if (stacked) {
-            params.insert(params.begin() + 1, paramIndex(shaper, ShaperParam::Stack));
-            labels.insert(labels.begin() + 1, Str::LabelStack);
-        }
+        const int params[] = {paramIndex(shaper, ShaperParam::Drive), paramIndex(shaper, ShaperParam::Output),
+                              paramIndex(shaper, ShaperParam::Mix)};
+        const Str labels[] = {Str::LabelDrive, Str::LabelOutput, Str::LabelMix};
         const float step = (kInspector.w - 32.0f) / 4.0f; // as far apart as four were, the three in the middle
-        const float first = -0.5f * static_cast<float>(params.size() - 1);
-        for (size_t i = 0; i < params.size(); ++i)
-            knob(params[i],
-                 {kInspector.x + 0.5f * kInspector.w + step * (first + static_cast<float>(i)), kInspector.y + 110.0f},
+        for (int i = 0; i < 3; ++i)
+            knob(params[i], {kInspector.x + 0.5f * kInspector.w + step * static_cast<float>(i - 1), kBoxKnobsY},
                  34.0f, tr(labels[i]));
         if (clipMode(value(paramIndex(shaper, ShaperParam::Mode))) == ClipMode::Custom &&
             shapes_.shapeEditing() != shaperCurve(shaper))
             drawnCurve(kFxSlots + shaper, kShaperDisplay);
-        inputKnobs(node);
+        ioWidgets(node);
     } else if (node < kOps) {
         const int op = node;
         // A wave of its own: one segmented row, the list's button last in it. A table or a sample: their pickers (see
@@ -206,8 +267,8 @@ void InspectorPanel::widgets(std::vector<Widget> &list) const {
                                           nullptr,             nullptr,              tr(Str::LabelPan)};
             opKnobRow(params, labels);
         } else {
-            // The Ratio readout takes the first two places; fixed, Freq and Mult take its place, and Pitch and Detune,
-            // which it ignores, are dimmed. A table or a sample plays at the note's pitch, with no Ratio.
+            // The Ratio readout takes the first two places; fixed, Freq and Mult take its place, Pitch and Detune moving
+            // it from there. A table or a sample plays at the note's pitch, with no Ratio.
             const bool fixed = isFixed(op), data = isTableOp(op) || isSampleOp(op);
             const int params[] = {fixed ? paramIndex(op, OpParam::FixedFreq) : -1,
                                   fixed ? paramIndex(op, OpParam::FixedMult) : -1,
@@ -219,17 +280,18 @@ void InspectorPanel::widgets(std::vector<Widget> &list) const {
                                           tr(Str::LabelDetune),
                                           tr(Str::LabelPhase),
                                           tr(Str::LabelPan)};
-            const size_t row = list.size();
-            const float knobY = data ? kOpDataKnobY : kOpKnobY;
-            for (int i = 0; i < 6; ++i)
-                if (params[i] >= 0)
-                    knob(params[i], data && !fixed ? opWideKnobCenter(i - 2, knobY) : Point{opKnobCenter(i - 2).x, knobY},
-                         kOpKnobD, labels[i]);
-            // A sample has no cycle to start at Phase: Start takes its place, and its knob is dimmed, as Fixed dims
-            // Pitch and Detune.
-            for (size_t i = row; i < list.size(); ++i)
-                list[i].disabled = (fixed && (list[i].param == params[2] || list[i].param == params[3])) ||
-                                   (isSampleOp(op) && list[i].param == params[4]);
+            if (data) {
+                const size_t row = list.size();
+                for (int i = 0; i < 6; ++i)
+                    if (params[i] >= 0)
+                        knob(params[i],
+                             fixed ? Point{opKnobCenter(i - 2).x, kOpDataKnobY} : opWideKnobCenter(i - 2, kOpDataKnobY),
+                             kOpKnobD, labels[i]);
+                // A sample has no cycle to start at Phase: Start takes its place, and its knob is dimmed.
+                for (size_t i = row; i < list.size(); ++i)
+                    list[i].disabled = isSampleOp(op) && list[i].param == params[4];
+            } else
+                opKnobRow(params, labels);
             if (!fixed && !data) {
                 add(Kind::Knob, {kRatioBox.x, kRatioBox.y, kRatioBox.w, kRatioLabelY + 17.0f - kRatioBox.y},
                     paramIndex(op, OpParam::Ratio));
@@ -260,35 +322,8 @@ void InspectorPanel::widgets(std::vector<Widget> &list) const {
                          tr(unisonLabels[i]));
             }
         }
-        if (tab == InspectorTab::Inputs) {
-            // A row per route into it: the name shows its node, the buttons pick its mode, the label sets its
-            // depth as a wire's does. Its feedback comes last, always Phase.
-            // Past what the tab holds they scroll, cut off at the list's ends.
-            const std::vector<int> inputs = inputsOf(op);
-            const bool feedback = routing_.wired(routeParam(op, op));
-            auto shown = [](float y) { return y + kInputsRowSpan > kInputsList.y && y < kInputsList.bottom(); };
-            for (size_t row = 0; row < inputs.size(); ++row) {
-                const int from = inputs[row];
-                const float y = inputsRowY(op, static_cast<int>(row));
-                if (!shown(y))
-                    continue;
-                const size_t start = list.size();
-                add(Kind::MatrixLabel, inputsName(y), -1, from);
-                const size_t buttons = list.size();
-                for (int m = 0; m < static_cast<int>(RouteMode::Count); ++m)
-                    add(Kind::Choice, inputsMode(y, m), routeModeParam(from, op), from, m);
-                merge(buttons);
-                add(Kind::WireLabel, inputsDepth(y), routeParam(from, op), from, op);
-                for (size_t i = start; i < list.size(); ++i)
-                    list[i].clip = kInputsList;
-            }
-            if (const float y = inputsRowY(op, static_cast<int>(inputs.size())); feedback && shown(y)) {
-                add(Kind::WireLabel, inputsDepth(y), routeParam(op, op), op, op);
-                list.back().clip = kInputsList;
-            }
-            if (inputsEnd(op) > 0.0f)
-                add(Kind::InputsScroll, inputsScrollTrack().inset(-3.0f));
-        }
+        if (tab == InspectorTab::Inputs)
+            ioWidgets(op);
         if (tab == InspectorTab::Warp) {
             // The warps as buttons, each its icon (named in its tooltip), its amount, and hard sync to the note.
             const size_t buttons = list.size();
@@ -298,25 +333,82 @@ void InspectorPanel::widgets(std::vector<Widget> &list) const {
             knob(paramIndex(op, OpParam::WarpAmount), kWarpAmountKnob, kOpKnobD, tr(Str::LabelAmount));
             add(Kind::Toggle, kSyncButton, paramIndex(op, OpParam::Sync));
         }
+        if (tab == InspectorTab::Keys) {
+            // Keyboard level scaling: the breakpoint and each side's depth as knobs under the well, each side's curve
+            // switch in the display's top corners, and the breakpoint and the depths as handles on the display.
+            const int params[] = {paramIndex(op, OpParam::KeyBreak), paramIndex(op, OpParam::KeyLeftDepth),
+                                  paramIndex(op, OpParam::KeyRightDepth)};
+            const Str labels[] = {Str::LabelBreak, Str::LabelLeftDepth, Str::LabelRightDepth};
+            for (int i = 0; i < 3; ++i)
+                knob(params[i], keyScaleKnob(i), kOpKnobD, tr(labels[i]));
+            // The Rate/Level envelope's Rate Scaling, faint while the envelope is another (where it does nothing).
+            knob(paramIndex(op, OpParam::EnvRateScale), keyScaleKnob(3), kOpKnobD, tr(Str::LabelRateScale));
+            list.back().faint = !opEnvRates(op);
+            add(Kind::Toggle, keyCurveButton(0), paramIndex(op, OpParam::KeyLeftCurve));
+            add(Kind::Toggle, keyCurveButton(1), paramIndex(op, OpParam::KeyRightCurve));
+            for (int b : {1, 2, 0}) { // the breakpoint last, so it wins where they meet
+                const Point at = keyPoint(op, b);
+                add(Kind::KeyPoint, {at.x - 7.0f, at.y - 7.0f, 14.0f, 14.0f}, params[b], op, b);
+            }
+        }
         if (tab == InspectorTab::Envelope) {
-            const int ahdsr[] = {paramIndex(op, OpParam::Attack), paramIndex(op, OpParam::Hold),
-                                 paramIndex(op, OpParam::Decay), paramIndex(op, OpParam::Sustain),
-                                 paramIndex(op, OpParam::Release)};
-            const float step = (kInspector.w - 32.0f) / 5.0f;
-            for (int i = 0; i < 5; ++i)
-                knob(ahdsr[i], {kInspector.x + 16.0f + step * (i + 0.5f), kOpControlsY}, kOpKnobD,
-                     tr(envLabels[i]));
+            // ADSR over Curve; for a drawn envelope, One-Shot | Sustain, its sync switch, its Length and its pencil,
+            // else the AHDSR's knobs: along the row under the well.
+            const size_t modes = list.size();
+            for (int mode = 0; mode < static_cast<int>(OpEnvMode::Count); ++mode)
+                add(Kind::Choice, opEnvModeButton(mode), paramIndex(op, OpParam::EnvMode), op, mode);
+            merge(modes);
+            if (opEnvRates(op)) { // its rates over its levels, bare, its Output Level and Amp Mod, and the breakpoints
+                for (int k = 0; k < 4; ++k)
+                    for (int row = 0; row < 2; ++row) {
+                        add(Kind::Knob, knobRect(opRateKnob(k, row), kOpKnobD),
+                            row == 0 ? rateParam(op, k) : rateLevelParam(op, k));
+                        list.back().rect.h = kOpKnobD; // nothing under it, so the row under it takes the mouse
+                        list.back().bare = true;
+                    }
+                knob(paramIndex(op, OpParam::EnvOut), opRateLevelKnob(0), kOpKnobD, tr(Str::LabelOut));
+                knob(paramIndex(op, OpParam::EnvAtten), opRateLevelKnob(1), kOpKnobD, tr(Str::LabelAmpMod));
+                const RateShape &shape = rateShape(op);
+                for (int b = 0; b < 4; ++b) { // the display between two breakpoints, under them, lit under the mouse
+                    const float from = b == 0 ? kOpRateDisplay.x : shape.points[b - 1].x;
+                    const float to = b == 3 ? kOpRateDisplay.right() : shape.points[b].x;
+                    add(Kind::RateArea, {from, kOpRateDisplay.y, to - from, kOpRateDisplay.h}, -1, op, b);
+                }
+                for (int b = 0; b < 4; ++b) {
+                    const Point at = shape.points[b];
+                    add(Kind::RatePoint, {at.x - 7.0f, at.y - 7.0f, 14.0f, 14.0f}, rateLevelParam(op, b), op, b);
+                }
+            } else if (opEnvDrawn(op)) {
+                const size_t sustain = list.size();
+                for (int s = 0; s < 2; ++s)
+                    add(Kind::Choice, opEnvSustainButton(s), paramIndex(op, OpParam::EnvSustain), op, s);
+                merge(sustain);
+                add(Kind::Toggle, opEnvSyncButton(), paramIndex(op, OpParam::EnvSync));
+                const bool synced = value(paramIndex(op, OpParam::EnvSync)) >= 0.5;
+                knob(paramIndex(op, synced ? OpParam::EnvDivision : OpParam::EnvLength), kOpEnvLengthKnob, kOpKnobD,
+                     tr(Str::LabelLength));
+                knob(paramIndex(op, OpParam::EnvSlew), kOpEnvSlewKnob, kOpKnobD, tr(Str::LabelSlew));
+                shapes_.opEnvWidgets(list, op);
+            } else {
+                const int ahdsr[] = {paramIndex(op, OpParam::Attack), paramIndex(op, OpParam::Hold),
+                                     paramIndex(op, OpParam::Decay), paramIndex(op, OpParam::Sustain),
+                                     paramIndex(op, OpParam::Release)};
+                for (int i = 0; i < 5; ++i)
+                    knob(ahdsr[i], opEnvKnob(i), kOpKnobD, tr(envLabels[i]));
+            }
         }
     } else {
         const int filter = node - kOps;
         const auto filterType = filterTypeOf(value(paramIndex(filter, FilterParam::Type)));
-        add(Kind::ListButton, kFilterTypeButton, paramIndex(filter, FilterParam::Type)); // as a shaper's curve's
-        if (filterType == FilterType::Morph) { // its slope's list and notch switch side by side
-            add(Kind::ListButton, morphSlopeButton(kFilterDisplay), paramIndex(filter, FilterParam::Slope));
-            add(Kind::Toggle, morphNotchButton(kFilterDisplay), paramIndex(filter, FilterParam::MorphMode));
-        } else {
-            add(Kind::ListButton, kFilterSlopeButton, paramIndex(filter, FilterParam::Slope));
-        }
+        // Its type's list (as a shaper's curve's), then in the same row its Model list (short, see kModelListPlain), its
+        // slope's and a morph's notch switch.
+        const bool models = hasFilterModels(filterType), morph = filterType == FilterType::Morph;
+        add(Kind::ListButton, filterTypeButton(), paramIndex(filter, FilterParam::Type));
+        if (models)
+            add(Kind::ListButton, filterRowModelButton(), paramIndex(filter, FilterParam::Type), kModelListPlain);
+        if (morph)
+            add(Kind::Toggle, filterRowModelButton(), paramIndex(filter, FilterParam::MorphMode));
+        add(Kind::ListButton, filterRowSlopeButton(), paramIndex(filter, FilterParam::Slope));
         const FilterKnobLabels names = filterKnobLabels(filterType, false);
         const int params[] = {paramIndex(filter, FilterParam::Cutoff), paramIndex(filter, FilterParam::Resonance),
                               paramIndex(filter, FilterParam::KeyTrack), paramIndex(filter, FilterParam::Drive),
@@ -340,10 +432,10 @@ void InspectorPanel::widgets(std::vector<Widget> &list) const {
         }
         const Point handle = filterHandle(kFilterDisplay, value(params[0]), value(params[1]));
         add(Kind::FilterPoint, {handle.x - 8.0f, handle.y - 8.0f, 16.0f, 16.0f}, -1, filter);
-        inputKnobs(node);
+        ioWidgets(node);
     }
     // The operator's envelope's handles, on its ENVELOPE tab, as the View lists every envelope's.
-    if (node < kOps && opTabShown(node) == InspectorTab::Envelope)
+    if (node < kOps && opTabShown(node) == InspectorTab::Envelope && !opEnvDrawn(node) && !opEnvRates(node))
         host_.envelopeWidgets(list, node);
 }
 
@@ -359,18 +451,20 @@ void InspectorPanel::popups(std::vector<Widget> &list) const {
         open >= 0 && isFilterNode(pageNode) && open == paramIndex(pageNode - kOps, FilterParam::Slope);
     const bool typeList =
         open >= 0 && isFilterNode(pageNode) && open == paramIndex(pageNode - kOps, FilterParam::Type);
-    const bool morphSlope = slopeList && filterTypeOf(value(paramIndex(pageNode - kOps, FilterParam::Type))) ==
-                                             FilterType::Morph;
+    const bool model = typeList && host_.openListModel(); // its Model list, beside its slope's
     if (shaperList || slopeList || typeList) {
-        const Rect button = morphSlope ? morphSlopeButton(kFilterDisplay)
-                            : slopeList ? kFilterSlopeButton
+        const Rect button = slopeList ? filterRowSlopeButton()
+                            : model     ? filterModelMenuButton(filterRowModelButton())
                             : typeList  ? kFilterTypeButton
-                                        : shaperModeButton(clipMode(value(open)) == ClipMode::Custom);
-        const int items = listCount(open);
+                                         : shaperModeButton(clipMode(value(open)) == ClipMode::Custom,
+                                                            clipMode(value(open)) == ClipMode::Stack);
+        const int shown = static_cast<int>(std::lround(value(open)));
+        const int items = listCount(open, shown, model);
         add(Kind::ListMenu, {0.0f, 0.0f, View::kWidth, host_.height()}, -1, 0);
         add(Kind::ListMenu, listMenu(button, items), -1, 1);
         for (int item = 0; item < items; ++item)
-            add(Kind::ListItem, listMenuItem(button, items, item), open, -1, listItemValue(open, item));
+            add(Kind::ListItem, listMenuItem(button, items, item), open, model ? kModelList : -1,
+                listItemValue(open, item, shown, model));
     }
     // The open list of more waves, under "...", while its operator shows in the inspector.
     if (waveMenu_ >= 0 && waveMenu_ == controller().layout().selectedNode) {
@@ -441,7 +535,8 @@ void InspectorPanel::paintBack(Canvas &c) {
                 c.popLayer();
         }
     };
-    // A filter's response and a shaper's curve are drawn in the lens's own shade of the displays (inspectorDisplay()).
+    // A page's displays (an operator's tabs', a filter's response, a shaper's curve, their I/O lists) are drawn in the
+    // lens's own shade of the displays (inspectorDisplay()).
     struct LensDisplay {
         Color saved = look.display;
         LensDisplay() { look.display = inspectorDisplay(); }
@@ -464,11 +559,13 @@ void InspectorPanel::paintBack(Canvas &c) {
         // warp and where it goes, the page and the graph show.
         c.text(kOpLetter, kNodeNames[op], kTextHeading, nodeColor(op), Align::Left, true);
         const PageDim page(c, !routing_.nodeOn(node));
+        const LensDisplay display;
+        const AccentAs accent(opColor(op)); // its widgets too (see View::paint())
         // The line between the operator's sound and its tabs, then the well: the tabs along its top edge, on a line
         // the shown one's accent sits on, and the display under them.
         c.line({kInspector.x + 16.0f, kOpRuleY}, {kInspector.right() - 16.0f, kOpRuleY}, kBorder, 1.0f);
         const InspectorTab shown = opTabShown(op);
-        const Rect well = shown == InspectorTab::Inputs ? kOpWellTall : kOpWell;
+        const Rect well = opWell(op);
         c.fillRect(well, kDisplayColor, kRadiusCard);
         c.line({well.x, kOpTabsY + kOpTabH - 0.5f}, {well.right(), kOpTabsY + kOpTabH - 0.5f}, kBorder, 1.0f);
         switch (shown) {
@@ -479,7 +576,12 @@ void InspectorPanel::paintBack(Canvas &c) {
                 paintUnison(c, kUnisonRect, op);
             break;
         case InspectorTab::Envelope:
-            host_.paintEnvelope(c, kOpEnvRect, op, kAccent, true);
+            if (opEnvRates(op))
+                paintRateEnvelope(c, op);
+            else if (opEnvDrawn(op))
+                shapes_.paintOpEnvelope(c, op);
+            else
+                host_.paintEnvelope(c, kOpEnvRect, op, kAccent, true);
             break;
         case InspectorTab::Scope:
         case InspectorTab::Warp:
@@ -495,9 +597,12 @@ void InspectorPanel::paintBack(Canvas &c) {
                 c.strokeRect(kSampleDisplay.inset(-3.0f), kAccent, 2.0f, kRadiusCard + 3.0f);
             }
             break;
+        case InspectorTab::Keys:
+            paintKeyScale(c, op);
+            break;
         case InspectorTab::Inputs:
         case InspectorTab::Count:
-            paintInputs(c, op);
+            paintIo(c, op);
             break;
         }
         return;
@@ -522,8 +627,8 @@ void InspectorPanel::paintBack(Canvas &c) {
                             [this](int param, double set) { return reach(param, set); }};
     paintFilterResponse(c, kFilterDisplay, voiceFilterParams(filter), reads, t.voices > 0 ? t.notePitch : 60.0,
                         kFilterColor, &t.filterSpectrum[filter], t.age);
-    c.text({kInspector.x + 16.0f, kInspector.y + 276.0f, 120.0f, 14.0f}, tr(Str::HeadingInputs), kTextLabel, kFaint,
-           Align::Left, true);
+    c.fillRect(kBoxIoWell, kDisplayColor, kRadiusCard);
+    paintIo(c, node);
 }
 
 // A filter's or shaper's routes, for its page's summary: what goes into it, the filters and shapers it feeds and the
@@ -566,8 +671,8 @@ void InspectorPanel::paintPageTitle(Canvas &c, int node, Rect r, const std::stri
 void InspectorPanel::paintShaperPage(Canvas &c, int shaper) {
     c.fillRect(kShaperDisplay, kDisplayColor, kRadiusCard);
     shapes_.paintShaperCurve(c, kShaperDisplay, kFxSlots + shaper);
-    c.text({kInspector.x + 16.0f, kInspector.y + 276.0f, 120.0f, 14.0f}, tr(Str::HeadingInputs), kTextLabel, kFaint,
-           Align::Left, true);
+    c.fillRect(kBoxIoWell, kDisplayColor, kRadiusCard);
+    paintIo(c, kOps + kFilters + shaper);
 }
 
 // Where the unison copies sit: left to right by stereo position, up and down by detune.
@@ -578,28 +683,41 @@ void InspectorPanel::paintUnison(Canvas &c, Rect r, int op) {
     c.text({r.x + 4.0f, r.bottom() - 14.0f, 12.0f, 12.0f}, "L", kTextLabel, kFaint);
     c.text({r.right() - 16.0f, r.bottom() - 14.0f, 12.0f, 12.0f}, "R", kTextLabel, kFaint);
     const int copies = std::clamp(static_cast<int>(std::lround(value(paramIndex(op, OpParam::Unison)))), 1, kMaxUnison);
-    // Up and down by detune, its whole range from the middle to an edge.
-    const double detune = value(paramIndex(op, OpParam::UnisonDetune)) / kMaxUnisonDetune;
-    const double spread = value(paramIndex(op, OpParam::UnisonSpread));
     // As the voices spread them (unison.h); the Random modes as one note might.
     const auto curve = static_cast<UniCurve>(std::clamp(std::lround(value(paramIndex(op, OpParam::UnisonCurve))), 0L,
                                                         static_cast<long>(UniCurve::Count) - 1));
     const auto pan = static_cast<UniPan>(std::clamp(std::lround(value(paramIndex(op, OpParam::UnisonPan))), 0L,
                                                     static_cast<long>(UniPan::Count) - 1));
-    const UnisonSpreadOut at =
-        unisonSpread(copies, curve, pan, value(paramIndex(op, OpParam::UnisonBlend)), 1u, op);
-    double loudest = 0.0;
-    for (int k = 0; k < copies; ++k)
-        loudest = std::max(loudest, at.weight[k]);
-    for (int k = 0; k < copies; ++k) {
-        const Point dot{r.center().x + static_cast<float>(at.pan[k] * spread) * (r.w * 0.5f - 24.0f),
-                        r.center().y - static_cast<float>(at.detune[k] * detune) * (r.h * 0.5f - 10.0f)};
-        // Blend shows in each copy's size and strength: the quieter, the smaller and fainter.
-        const float level = static_cast<float>(at.weight[k] / loudest);
-        const Color color = (copies > 1 ? kAccent : kDim).alpha(0.35f + 0.65f * level);
-        c.line({dot.x, r.center().y}, dot, color.alpha(0.4f * level), 1.5f);
-        c.fillCircle(dot, 1.5f + 2.5f * level, color);
-    }
+    const int detuneParam = paramIndex(op, OpParam::UnisonDetune), spreadParam = paramIndex(op, OpParam::UnisonSpread);
+    const int blendParam = paramIndex(op, OpParam::UnisonBlend);
+    // Each copy's dot and its stem, by Detune, Spread and Blend as `get` reads them; `faint` for where the knobs set
+    // them while modulation takes them elsewhere.
+    auto copiesAt = [&](const auto &get, bool faint) {
+        // Up and down by detune, its whole range from the middle to an edge.
+        const double detune = unisonDetuneCents(get(detuneParam)) / kMaxUnisonDetune;
+        const double spread = get(spreadParam);
+        const UnisonSpreadOut at = unisonSpread(copies, curve, pan, get(blendParam), 1u, op);
+        double loudest = 0.0;
+        for (int k = 0; k < copies; ++k)
+            loudest = std::max(loudest, at.weight[k]);
+        for (int k = 0; k < copies; ++k) {
+            const Point dot{r.center().x + static_cast<float>(at.pan[k] * spread) * (r.w * 0.5f - 24.0f),
+                            r.center().y - static_cast<float>(at.detune[k] * detune) * (r.h * 0.5f - 10.0f)};
+            // Blend shows in each copy's size and strength: the quieter, the smaller and fainter.
+            const float level = static_cast<float>(at.weight[k] / loudest);
+            const Color color = (copies > 1 ? kAccent : kDim).alpha((0.35f + 0.65f * level) * (faint ? 0.4f : 1.0f));
+            if (!faint)
+                c.line({dot.x, r.center().y}, dot, color.alpha(0.4f * level), 1.5f);
+            c.fillCircle(dot, 1.5f + 2.5f * level, color);
+        }
+    };
+    // The copies as modulation takes them now; while that isn't where the knobs set them, faint dots show where they do.
+    auto now = [this](int index) { return host_.liveValue(index); };
+    auto setAt = [this](int index) { return value(index); };
+    if (now(detuneParam) != setAt(detuneParam) || now(spreadParam) != setAt(spreadParam) ||
+        now(blendParam) != setAt(blendParam))
+        copiesAt(setAt, true);
+    copiesAt(now, false);
 }
 
 bool InspectorPanel::isCustomWave(int op) const {
@@ -634,70 +752,327 @@ void InspectorPanel::switchFixed(int op) {
     mods_.editMany(changes);
 }
 
-std::vector<int> InspectorPanel::inputsOf(int op) const {
-    std::vector<int> inputs;
+std::vector<InspectorPanel::IoRow> InspectorPanel::ioRows(int node) const {
+    using K = IoRow::Kind;
+    std::vector<IoRow> rows;
+    float at = 0.0f;
+    auto put = [&](K kind, int other, bool outputs, float h) {
+        rows.push_back({kind, other, outputs, at});
+        at += h;
+    };
+    put(K::Heading, -1, false, kIoHeadH);
+    size_t first = rows.size();
     for (int from = 0; from < kNodes; ++from)
-        if (from != op && routing_.nodeOn(from) && routing_.wired(routeParam(from, op)))
-            inputs.push_back(from);
-    return inputs;
+        if (from != node && routing_.nodeOn(from) && routing_.wired(routeParam(from, node)))
+            put(K::In, from, false, kInputsStep);
+    if (routing_.wired(routeParam(node, node)))
+        put(K::Feedback, node, false, kInputsStep);
+    if (rows.size() == first)
+        put(K::None, -1, false, kIoNoneH);
+    at += kIoGap;
+    put(K::Heading, -1, true, kIoHeadH);
+    first = rows.size();
+    for (int to = 0; to < kNodes; ++to)
+        if (to != node && routing_.nodeOn(to) && routing_.wired(routeParam(node, to)))
+            put(K::Out, to, true, kInputsStep);
+    if (routing_.goesOut(node))
+        put(K::Bus, -1, true, kInputsStep);
+    if (rows.size() == first)
+        put(K::None, -1, true, kIoNoneH);
+    return rows;
 }
 
-int InspectorPanel::inputsRows(int op) const {
-    return static_cast<int>(inputsOf(op).size()) + (routing_.wired(routeParam(op, op)) ? 1 : 0);
-}
-
-float InspectorPanel::inputsEnd(int op) const {
-    const int rows = inputsRows(op);
-    if (rows == 0)
+// Down to the last row's foot: a route's handles under its depth, a line's text.
+float InspectorPanel::ioLength(const std::vector<IoRow> &rows) {
+    if (rows.empty())
         return 0.0f;
-    const float length = static_cast<float>(rows - 1) * kInputsStep + kInputsRowSpan;
-    return std::max((length - (kInputsBottom - kInputsTop)) / kInputsStep, 0.0f);
+    const IoRow &last = rows.back();
+    return last.at + (last.kind == IoRow::Kind::None ? kIoNoneH : kInputsRowSpan);
 }
 
-float InspectorPanel::inputsFirst(int op) const {
-    return std::clamp(inputsScroll_, 0.0f, inputsEnd(op));
+float InspectorPanel::ioTop(int node) {
+    return node < kOps ? kInputsTop : kBoxIoTop;
 }
 
-float InspectorPanel::inputsRowY(int op, int row) const {
-    return kInputsTop + (static_cast<float>(row) - inputsFirst(op)) * kInputsStep;
+bool InspectorPanel::ioShown(int node) const {
+    return node >= kOps ? node < kNodes : node >= 0 && opTabShown(node) == InspectorTab::Inputs;
 }
 
-Rect InspectorPanel::inputsThumb(int op) const {
-    const Rect track = inputsScrollTrack();
-    const float rows = static_cast<float>(std::max(inputsRows(op), 1));
-    const float shown = (kInputsBottom - kInputsTop) / kInputsStep;
-    const float h = std::max(track.h * std::min(shown / rows, 1.0f), 16.0f);
-    return {track.x, track.y + (track.h - h) * inputsFirst(op) / std::max(inputsEnd(op), 0.001f), track.w, h};
+float InspectorPanel::ioEnd(int node) const {
+    return std::max((ioLength(ioRows(node)) - (kInputsBottom - ioTop(node))) / kInputsStep, 0.0f);
 }
 
-// The names of the nodes routed into the operator and their modes' names, its feedback's row, or a line saying nothing
-// is routed into it yet; the buttons and labels draw themselves, cut off at the list's ends as they scroll.
-void InspectorPanel::paintInputs(Canvas &c, int op) {
-    const std::vector<int> inputs = inputsOf(op);
-    const bool feedback = routing_.wired(routeParam(op, op));
-    if (inputs.empty() && !feedback) {
-        c.text({kInspector.x + 16.0f, kInputsTop, kInspector.w - 32.0f, 40.0f},
-               trf(Str::InputsNone, {nodeTitle(op)}), kTextBody, kDim, Align::Center);
-        return;
-    }
-    c.pushClip(kInputsList);
-    for (size_t row = 0; row < inputs.size(); ++row) {
-        const int from = inputs[row];
-        const float y = inputsRowY(op, static_cast<int>(row));
-        const std::optional<Widget> &hover = host_.hovered();
-        const bool hovered = hover && hover->kind == Kind::MatrixLabel && hover->a == from &&
-                             hover->rect.y == inputsName(y).y;
-        c.text(inputsName(y), kNodeNames[from], kTextBody, hovered ? kText : nodeColor(from), Align::Left, true);
-        const auto mode = routeMode(value(routeModeParam(from, op)));
-        c.text(inputsModeName(y), routeModeName(mode), kTextLabel, kDim, Align::Left);
-    }
-    if (feedback) {
-        const float y = inputsRowY(op, static_cast<int>(inputs.size()));
-        c.text(inputsName(y), kNodeNames[op], kTextBody, nodeColor(op), Align::Left, true);
-        c.text({inputsMode(y, 0).x, y, inputsDepth(y).x - inputsMode(y, 0).x - 6.0f, 18.0f},
-               trf(Str::InputsFeedback, {kNodeNames[op]}), kTextLabel, kDim, Align::Left);
+float InspectorPanel::ioFirst(int node) const {
+    return std::clamp(ioScroll_, 0.0f, ioEnd(node));
+}
+
+float InspectorPanel::ioY(int node, float at) const {
+    return ioTop(node) + at - ioFirst(node) * kInputsStep;
+}
+
+Rect InspectorPanel::ioThumb(int node) const {
+    const Rect track = ioScrollTrack(ioTop(node));
+    const float length = std::max(ioLength(ioRows(node)), 1.0f);
+    const float h = std::max(track.h * std::min((kInputsBottom - ioTop(node)) / length, 1.0f), 16.0f);
+    return {track.x, track.y + (track.h - h) * ioFirst(node) / std::max(ioEnd(node), 0.001f), track.w, h};
+}
+
+// The sections' headings, the names of the nodes routed into and out of the node and their modes' names (a route
+// into a filter or a shaper takes none: the other node's title in their place), its feedback's row, OUT's, or a line
+// saying a section has none; the buttons and labels draw themselves, cut off at the list's ends as they scroll.
+void InspectorPanel::paintIo(Canvas &c, int node) {
+    using K = IoRow::Kind;
+    const Rect clip = detail::ioList(ioTop(node));
+    c.pushClip(clip);
+    const std::optional<Widget> &hover = host_.hovered();
+    for (const IoRow &row : ioRows(node)) {
+        const float y = ioY(node, row.at);
+        if (y + kInputsRowSpan <= clip.y || y >= clip.bottom())
+            continue;
+        const float left = inputsName(y).x;
+        const Rect rest{inputsMode(y, 0).x, y, inputsDepth(y).x - inputsMode(y, 0).x - 6.0f, 18.0f};
+        switch (row.kind) {
+        case K::Heading:
+            c.text({left, y, kOpWell.right() - 12.0f - left, 14.0f},
+                   tr(row.outputs ? Str::HeadingOutputs : Str::HeadingInputs), kTextLabel, kFaint, Align::Left, true);
+            break;
+        case K::None:
+            c.text({left, y, kOpWell.right() - 12.0f - left, 18.0f}, tr(row.outputs ? Str::OutputsNone : Str::InputsNone),
+                   kTextBody, kFaint.alpha(0.6f), Align::Left);
+            break;
+        case K::In:
+        case K::Out: {
+            const bool hovered = hover && hover->kind == Kind::MatrixLabel && hover->a == row.node &&
+                                 hover->rect.y == inputsName(y).y;
+            c.text(inputsName(y), kNodeNames[row.node], kTextBody, hovered ? kText : nodeColor(row.node), Align::Left,
+                   true);
+            const int from = row.kind == K::Out ? node : row.node, to = row.kind == K::Out ? row.node : node;
+            if (to < kOps)
+                c.text(inputsModeName(y), routeModeName(routeMode(value(routeModeParam(from, to)))), kTextLabel, kDim,
+                       Align::Left);
+            else // into a filter or a shaper, which takes no mode
+                c.text(rest, nodeTitle(row.node), kTextLabel, kDim, Align::Left);
+            break;
+        }
+        case K::Feedback:
+            c.text(inputsName(y), kNodeNames[node], kTextBody, nodeColor(node), Align::Left, true);
+            if (node < kOps) // its mode's name, after its buttons
+                c.text(inputsModeName(y), feedbackModeName(feedbackMode(value(feedbackModeIndex(node)))), kTextLabel,
+                       kDim, Align::Left);
+            else
+                c.text(rest, trf(Str::InputsFeedbackBox, {kNodeNames[node]}), kTextLabel, kDim, Align::Left);
+            break;
+        case K::Bus:
+            c.text({left, y, inputsDepth(y).x - left - 6.0f, 18.0f}, tr(Str::BusOut), kTextBody, kDim, Align::Left,
+                   true);
+            speakerIcon(c, inputsMode(y, 0).center(), kDim); // in the modes' column, where a route's buttons go
+            break;
+        }
     }
     c.popClip();
+}
+
+Point InspectorPanel::keyPoint(int op, int handle) const {
+    const double breakpoint = value(paramIndex(op, OpParam::KeyBreak));
+    if (handle == 0)
+        return {keyScaleX(breakpoint), keyScaleY(0.0)};
+    const Rect plot = keyScalePlot();
+    const double key = keyDepthHandleKey(handle, breakpoint);
+    auto get = [&](OpParam f) { return value(paramIndex(op, f)); };
+    const double db = keyScaleDb(key, breakpoint, get(OpParam::KeyLeftDepth), get(OpParam::KeyRightDepth),
+                                 get(OpParam::KeyLeftCurve), get(OpParam::KeyRightCurve));
+    // On the curve (held to the display's edge where the curve runs past it), and held inside the display a little in
+    // from its ends, so a breakpoint near one keeps its handle in reach.
+    return {std::clamp(keyScaleX(key), plot.x + 4.0f, plot.right() - 4.0f), keyScaleY(db)};
+}
+
+// A depth's handle rides the curve, which moves `factor` times the depth where the handle is: within the display the
+// handle follows the mouse, the depth moving 1/factor dB a dB. Where the curve runs past the display's top or bottom
+// the handle stays on that edge, and the depth moves a dB a dB, as it would an octave out, until the curve comes back
+// in. So the drag goes from where the depth was, without a jump, and back to it when the mouse comes back.
+double InspectorPanel::keyDepthDragged(int op, int handle, double start, double moved) const {
+    const double breakpoint = value(paramIndex(op, OpParam::KeyBreak));
+    const double curve = value(paramIndex(op, handle == 1 ? OpParam::KeyLeftCurve : OpParam::KeyRightCurve));
+    const double factor = std::max(keyScaleFactor(keyDepthHandleKey(handle, breakpoint), breakpoint, curve), 1.0);
+    const double bottom = kKeyScaleBottomDb, top = kKeyScaleTopDb, lo = bottom / factor, hi = top / factor;
+    const double at = start < lo ? bottom + (start - lo) : start > hi ? top + (start - hi) : start * factor;
+    const double to = at + moved;
+    const double depth = to < bottom ? lo + (to - bottom) : to > top ? hi + (to - top) : to / factor;
+    const int index = paramIndex(op, handle == 1 ? OpParam::KeyLeftDepth : OpParam::KeyRightDepth);
+    return std::clamp(depth, table_[index].min, table_[index].max);
+}
+
+// The operator's level across the keys, in dB from kKeyScaleTopDb down to kKeyScaleBottomDb: a line at 0 dB, faint
+// lines at each C (C4 marked), the breakpoint's dashed line, the curve with the area under it filled, and, while notes
+// play, the newest voice's key on it.
+void InspectorPanel::paintKeyScale(Canvas &c, int op) {
+    const Rect plot = keyScalePlot();
+    for (int key = 12; key <= 120; key += 12) {
+        const float x = keyScaleX(key);
+        c.line({x, plot.y}, {x, plot.bottom()}, kBorder.alpha(key == 60 ? 0.9f : 0.45f), 1.0f);
+    }
+    c.text({keyScaleX(60.0) - 20.0f, plot.bottom() + 1.0f, 40.0f, 11.0f}, "C4", kTextSmall, kFaint, Align::Center);
+    c.line({plot.x, keyScaleY(0.0)}, {plot.right(), keyScaleY(0.0)}, kBorder, 1.0f);
+    auto get = [&](OpParam f) { return value(paramIndex(op, f)); };
+    const double breakpoint = get(OpParam::KeyBreak), left = get(OpParam::KeyLeftDepth),
+                 right = get(OpParam::KeyRightDepth), leftCurve = get(OpParam::KeyLeftCurve),
+                 rightCurve = get(OpParam::KeyRightCurve);
+    auto dbAt = [&](double key) { return keyScaleDb(key, breakpoint, left, right, leftCurve, rightCurve); };
+    const float breakX = keyScaleX(breakpoint);
+    c.line({breakX, plot.y}, {breakX, plot.bottom()}, kAccent.alpha(0.45f), 1.0f, true);
+    std::vector<Point> points;
+    for (int k = 0; k <= 254; ++k) // every half note, the breakpoint's own place among them
+        points.push_back({keyScaleX(k * 0.5), keyScaleY(dbAt(k * 0.5))});
+    std::vector<Point> area = points;
+    area.push_back({plot.right(), plot.bottom()});
+    area.push_back({plot.x, plot.bottom()});
+    c.fillPolygon(area.data(), area.size(), kAccent.alpha(0.12f));
+    plotLine(c, points.data(), points.size(), kAccent, 2.0f);
+    // While notes play, the newest voice's note: a line down through it and a dot where it meets the curve.
+    const Telemetry &t = host_.telemetry();
+    if (t.voices > 0 && routing_.nodeOn(op)) {
+        const double note = t.notePitch;
+        const float x = keyScaleX(note);
+        c.line({x, plot.y}, {x, plot.bottom()}, kAccent.alpha(0.35f), 1.0f, true);
+        const Point dot{x, keyScaleY(dbAt(note))};
+        c.fillCircle(dot, 7.0f, kAccent.alpha(0.25f));
+        c.fillCircle(dot, 3.5f, kText);
+    }
+}
+
+void InspectorPanel::paintKeyReadout(Canvas &c, const Widget &w) {
+    char a[32];
+    formatParam(w.param, value(w.param), a, sizeof(a));
+    const std::string text = trf(w.b == 0 ? Str::CaptionKeyBreak : Str::CaptionKeyDepth, {a});
+    // Over the display's top middle, between the curve switches, on a backdrop of its color.
+    const Rect r = kKeyScaleRect;
+    const float width = c.textWidth(text, kTextLabel);
+    const float x = r.center().x - width * 0.5f;
+    c.fillRect({x - 5.0f, r.y + 5.0f, width + 10.0f, 15.0f}, kDisplayColor.alpha(0.85f), kRadiusMark);
+    c.text({x, r.y + 5.0f, width, 15.0f}, text, kTextLabel, kText, Align::Center);
+}
+
+bool InspectorPanel::opEnvDrawn(int op) const {
+    return opEnvMode(value(paramIndex(op, OpParam::EnvMode))) == OpEnvMode::Curve;
+}
+
+bool InspectorPanel::opEnvRates(int op) const {
+    return opEnvMode(value(paramIndex(op, OpParam::EnvMode))) == OpEnvMode::Rates;
+}
+
+const RateShape &InspectorPanel::rateShape(int op) const {
+    RateEnvelope::Settings s;
+    std::vector<double> key{static_cast<double>(op)};
+    for (int k = 0; k < 4; ++k) {
+        s.rates[k] = value(rateParam(op, k));
+        s.levels[k] = value(rateLevelParam(op, k));
+        key.insert(key.end(), {s.rates[k], s.levels[k]});
+    }
+    s.scaling = RateEnvelope::scalingSpeeds(value(paramIndex(op, OpParam::EnvRateScale)), 60.0);
+    key.push_back(s.scaling);
+    // Its output level, at C4 with the keyboard scaling there, as the engine plays it: a quiet operator's attacks are
+    // shorter, as the DX7's are.
+    const double envOut = value(paramIndex(op, OpParam::EnvOut));
+    const double kls = keyScaleDb(60.0, value(paramIndex(op, OpParam::KeyBreak)),
+                                  value(paramIndex(op, OpParam::KeyLeftDepth)),
+                                  value(paramIndex(op, OpParam::KeyRightDepth)),
+                                  value(paramIndex(op, OpParam::KeyLeftCurve)),
+                                  value(paramIndex(op, OpParam::KeyRightCurve)));
+    s.out = std::max(0.0, std::min(127.0, envOut + kls / 0.75) * 32.0);
+    key.insert(key.end(), {envOut, kls});
+    if (key != rateKey_) {
+        rateKey_ = key;
+        rateShape_ = rateShapeOf(s, kOpRatePlot);
+    }
+    return rateShape_;
+}
+
+// The segment of an operator's Rate/Level envelope under the mouse or held: by its breakpoint, the display between its
+// breakpoints or one of its two knobs; -1 for none. One held wins over one under the mouse. `byArea` says whether it
+// is the display between its breakpoints.
+int InspectorPanel::rateFocus(int op, bool *byArea) const {
+    std::vector<Widget> own;
+    widgets(own);
+    auto found = [&](const Widget &w, int k) {
+        if (byArea)
+            *byArea = w.kind == Kind::RateArea;
+        return k;
+    };
+    auto segmentOf = [&](const Widget &w) {
+        if (w.kind == Kind::RatePoint || w.kind == Kind::RateArea)
+            return w.a == op ? w.b : -1;
+        if (w.kind == Kind::Knob)
+            for (int k = 0; k < 4; ++k)
+                if (w.param == rateParam(op, k) || w.param == rateLevelParam(op, k))
+                    return k;
+        return -1;
+    };
+    for (const Widget &w : own)
+        if (host_.isActive(w) && segmentOf(w) >= 0)
+            return found(w, segmentOf(w));
+    for (const Widget &w : own)
+        if (host_.isHovered(w) && segmentOf(w) >= 0)
+            return found(w, segmentOf(w));
+    return -1;
+}
+
+// The operator's Rate/Level envelope as it runs from a note at C4, laid out as the AHDSR's display is: the grid's
+// lines, the curve over a faint fill, the segment under the mouse or held lit behind, a dashed line where it holds at
+// L3 while the key is down, and while notes play a line across at the newest voice's level and a dot where it is on
+// the curve. Its handles are widgets. Under it, the knobs' labels: R and L by their rows, the segments' numbers over
+// their columns (the one lit on the display lit too), and the rule before Output Level.
+void InspectorPanel::paintRateEnvelope(Canvas &c, int op) {
+    const Rect r = kOpRateDisplay;
+    for (int i = 1; i < 4; ++i)
+        c.line({r.x + 8.0f, r.y + r.h * i / 4.0f}, {r.right() - 8.0f, r.y + r.h * i / 4.0f}, kBorder.alpha(0.6f), 1.0f);
+    const RateShape &s = rateShape(op);
+    const Rect plot = kOpRatePlot;
+    const int k = rateFocus(op);
+    rateLit_ = k;
+    if (k >= 0) {
+        const float from = k == 0 ? plot.x : k == 3 ? s.release.front().x : s.points[k - 1].x;
+        c.fillRect({from, r.y + 4.0f, s.points[k].x - from, r.h - 8.0f}, kAccent.alpha(0.07f), kRadiusMark);
+    }
+    const Str rows[] = {Str::LabelRateRow, Str::LabelLevelRow};
+    for (int row = 0; row < 2; ++row)
+        c.text(opRateRowLabel(row), tr(rows[row]), kTextLabel, kDim);
+    for (int segment = 0; segment < 4; ++segment)
+        c.text(opRateColumnLabel(segment), std::to_string(segment + 1), kTextLabel, segment == k ? kText : kDim,
+               Align::Center, segment == k);
+    c.line({kOpRateRuleX, kOpRateRowY - 14.0f}, {kOpRateRuleX, kOpRateRowY + kOpRateRowStep + 14.0f}, kBorder, 1.0f);
+    std::vector<Point> area = s.rise;
+    area.insert(area.end(), s.release.begin(), s.release.end());
+    area.push_back({s.release.back().x, plot.bottom()});
+    area.push_back({plot.x, plot.bottom()});
+    c.fillPolygon(area.data(), area.size(), kAccent.alpha(0.12f));
+    plotLine(c, s.rise.data(), s.rise.size(), kAccent, 2.0f);
+    c.line(s.rise.back(), s.release.front(), kAccent.alpha(0.6f), 1.5f, true); // held at L3 while the key is down
+    plotLine(c, s.release.data(), s.release.size(), kAccent, 2.0f);
+    const Telemetry &t = host_.telemetry();
+    if (t.voices > 0 && routing_.nodeOn(op)) { // as the AHDSR's: a line at its level, and a dot on the curve
+        const float y = rateY(plot, rateUnitsOfGain(std::clamp(t.opEnvLevels[op], 0.0f, 1.0f)));
+        c.line({r.x + 8.0f, y}, {r.right() - 8.0f, y}, kAccent.alpha(0.35f), 1.0f, true);
+        if (Point dot; s.dotAt(t.opEnvPhase[op], dot)) {
+            c.fillCircle(dot, 7.0f, kAccent.alpha(0.25f));
+            c.fillCircle(dot, 3.5f, kText);
+        }
+    }
+}
+
+// A segment's readout while its breakpoint or one of its knobs is under the mouse or held: its rate and level, and how
+// long it takes from a C4, at the display's top right as the AHDSR's readouts are.
+void InspectorPanel::paintRateReadout(Canvas &c, int op, int k) {
+    char rate[32], level[32], time[32];
+    formatParam(rateParam(op, k), value(rateParam(op, k)), rate, sizeof(rate));
+    formatParam(rateLevelParam(op, k), value(rateLevelParam(op, k)), level, sizeof(level));
+    const double seconds = rateShape(op).seconds[k];
+    std::snprintf(time, sizeof(time), seconds < 1.0 ? "%.0f ms" : seconds < 10.0 ? "%.2f s" : "%.1f s",
+                  seconds < 1.0 ? seconds * 1000.0 : seconds);
+    const std::string text = trf(Str::CaptionRatePoint, {std::to_string(k + 1), rate, level, time});
+    const Rect r = kOpRateDisplay;
+    const float right = r.right() - 8.0f, width = c.textWidth(text, kTextLabel);
+    c.fillRect({right - width - 5.0f, r.y + 2.0f, width + 10.0f, 14.0f}, kDisplayColor.alpha(0.85f), kRadiusMark);
+    c.text({r.x, r.y + 2.0f, right - r.x, 14.0f}, text, kTextLabel, kText, Align::Right);
 }
 
 InspectorTab InspectorPanel::opTabShown(int op) const {
@@ -712,18 +1087,31 @@ InspectorTab InspectorPanel::opTabShown(int op) const {
     return tab;
 }
 
-// Whether a source modulates one of the knobs on an operator's tab, which shows a dot on the tab while it is hidden.
+// Whether a source modulates one of the knobs on an operator's tab, which shows a ring on the tab.
 bool InspectorPanel::opTabModulated(int op, InspectorTab tab) const {
     std::vector<int> params;
     if (tab == InspectorTab::Unison && !isNoise(op))
         params = {paramIndex(op, OpParam::Unison), paramIndex(op, OpParam::UnisonDetune),
                   paramIndex(op, OpParam::UnisonSpread), paramIndex(op, OpParam::UnisonBlend),
                   paramIndex(op, OpParam::PhaseRandom)};
-    if (tab == InspectorTab::Envelope)
-        params = {paramIndex(op, OpParam::Attack), paramIndex(op, OpParam::Hold), paramIndex(op, OpParam::Decay),
-                  paramIndex(op, OpParam::Sustain), paramIndex(op, OpParam::Release)};
+    if (tab == InspectorTab::Envelope && opEnvRates(op)) {
+        for (int k = 0; k < 8; ++k)
+            params.push_back(paramIndex(op, static_cast<OpParam>(static_cast<int>(OpParam::EnvRate1) + k)));
+        params.push_back(paramIndex(op, OpParam::EnvOut));
+        params.push_back(paramIndex(op, OpParam::EnvAtten));
+    } else if (tab == InspectorTab::Envelope)
+        params = opEnvDrawn(op) ? std::vector<int>{paramIndex(op, value(paramIndex(op, OpParam::EnvSync)) >= 0.5
+                                                                  ? OpParam::EnvDivision // the Length knob, synced
+                                                                  : OpParam::EnvLength),
+                                                   paramIndex(op, OpParam::EnvSlew)}
+                                : std::vector<int>{paramIndex(op, OpParam::Attack), paramIndex(op, OpParam::Hold),
+                                                   paramIndex(op, OpParam::Decay), paramIndex(op, OpParam::Sustain),
+                                                   paramIndex(op, OpParam::Release)};
     if (tab == InspectorTab::Warp && !isNoise(op))
         params = {paramIndex(op, OpParam::WarpAmount)};
+    if (tab == InspectorTab::Keys)
+        params = {paramIndex(op, OpParam::KeyBreak), paramIndex(op, OpParam::KeyLeftDepth),
+                  paramIndex(op, OpParam::KeyRightDepth), paramIndex(op, OpParam::EnvRateScale)};
     if (tab == InspectorTab::Source && isTableOp(op)) // Position, and the warp's amount beside it
         params = {paramIndex(op, OpParam::TablePos), paramIndex(op, OpParam::WarpAmount)};
     for (const Assignment &m : assignments())
@@ -909,19 +1297,18 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     const bool active = host_.isActive(w);
     switch (w.kind) {
     case Kind::OpTab: {
-        // Names on the tabs' line, the shown one's accent over it; a hidden one with a modulated knob has a dot.
+        // Names on the tabs' line, the shown one's accent over it; one with a modulated knob, shown or hidden, has a
+        // ring, as a modulated knob does (a filled dot on a tab says what it shows is at work).
         const int op = controller().layout().selectedNode;
         const auto tab = static_cast<InspectorTab>(w.a);
         const bool selected = opTabShown(op) == tab;
         const Str names[] = {isNoise(op) ? Str::TabSpectrum : Str::TabUnison, Str::TabEnvelope, Str::TabScope,
-                             Str::TabInputs, Str::TabWarp, isSampleOp(op) ? Str::TabSample : Str::TabTable};
+                             Str::TabIo, Str::TabWarp, Str::TabKeys,
+                             isSampleOp(op) ? Str::TabSample : Str::TabTable};
         static_assert(std::size(names) == static_cast<size_t>(InspectorTab::Count));
-        c.text(w.rect, tr(names[w.a]), kTextLabel, selected || hovered ? kText : kDim, Align::Center, true);
-        if (selected)
-            c.line({w.rect.x + 4.0f, w.rect.bottom() - 1.0f}, {w.rect.right() - 4.0f, w.rect.bottom() - 1.0f},
-                   kAccent, 2.0f);
-        else if (opTabModulated(op, tab))
-            c.fillCircle({w.rect.right() - 3.0f, w.rect.y + 5.0f}, 2.0f, kAccent);
+        paintTab(c, w.rect, tr(names[w.a]), selected, hovered, kAccent);
+        if (opTabModulated(op, tab))
+            c.strokeCircle(opTabRing(w.a, opTabsOf(op)), kTabRingRadius, kAccent, kTabRingWidth);
         break;
     }
     case Kind::ScopeCycles: {
@@ -949,7 +1336,7 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         const bool enabled = routing_.nodeOn(w.a);
         const Color color = nodeColor(w.a);
         // On the lens, the panel's color, as the nodes in the graph are; a switched-off one's not filled.
-        c.fillRect(w.rect, selected ? color.alpha(enabled ? 1.0f : 0.35f) : (hovered ? kTrack : kPanel.alpha(enabled ? 1.0f : 0.0f)),
+        c.fillRect(w.rect, selected ? color.alpha(enabled ? 1.0f : kDimOpacity) : (hovered ? kTrack : kPanel.alpha(enabled ? 1.0f : 0.0f)),
                    kRadiusControl);
         // An enabled node's name takes a little of its color.
         // On its solid fill, in the ink a flat theme's lit switches take.
@@ -957,7 +1344,7 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         c.text(w.rect, kNodeNames[w.a], kTextBody, selected ? ink : (enabled ? mix(kDim, color, 0.3f) : kFaint),
                Align::Center, true);
         if (routing_.soundsOut(w.a))
-            c.fillCircle({w.rect.right() - 5.0f, w.rect.y + 5.0f}, 2.0f, selected ? ink : color);
+            c.fillCircle(nodeTabDot(w.a), kTabDotRadius, selected ? ink : color);
         break;
     }
     case Kind::WaveButton: {
@@ -965,7 +1352,7 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         host_.paintButtonFace(c, w, selected, hovered, kAccent, 0.18f, kRadiusControl); // a part of the waves' row
         const std::vector<Point> points =
             waveIcon(static_cast<OpWave>(w.b), {w.rect.x + 6.0f, w.rect.y + 6.0f, w.rect.w - 12.0f, w.rect.h - 12.0f});
-        c.polyline(points.data(), points.size(), selected ? litInk(kAccent) : kDim, 1.5f);
+        c.polyline(points.data(), points.size(), selected ? litInk(kAccent) : hovered ? kText : kDim, 1.5f);
         break;
     }
     case Kind::WaveMore: {
@@ -978,9 +1365,8 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
             const Rect icon{w.rect.x + 4.0f, w.rect.y + 6.0f, w.rect.w - 15.0f, w.rect.h - 12.0f};
             const std::vector<Point> points = waveIcon(wave, icon);
             c.polyline(points.data(), points.size(), litInk(kAccent), 1.5f);
-            const Point m{w.rect.right() - 6.0f, w.rect.center().y};
-            const Point chevron[] = {{m.x - 3.0f, m.y - 1.5f}, {m.x, m.y + 1.5f}, {m.x + 3.0f, m.y - 1.5f}};
-            c.polyline(chevron, 3, look.flat ? litInk(kText) : lit ? kText : kDim, 1.2f);
+            paintChevron(c, {w.rect.right() - 6.0f, w.rect.center().y}, look.flat ? litInk(kText) : lit ? kText : kDim,
+                         ChevronWay::Down, true);
         } else {
             for (int d = -1; d <= 1; ++d)
                 c.fillCircle({w.rect.center().x + d * 5.0f, w.rect.center().y}, 1.6f, lit ? kText : kDim);
@@ -1004,9 +1390,22 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     }
     case Kind::InputsScroll: {
         const bool lit = hovered || active;
-        c.fillRect(inputsScrollTrack(), kTrack.alpha(0.5f), kRadiusMark);
-        c.fillRect(inputsThumb(controller().layout().selectedNode), lit ? kDim : kFaint, kRadiusMark);
+        const int node = controller().layout().selectedNode;
+        paintScrollbar(c, ioScrollTrack(ioTop(node)), ioThumb(node), lit);
         break;
+    }
+    case Kind::RateArea: // lit under the mouse by paintRateEnvelope()
+        break;
+    case Kind::RatePoint: // as an envelope's points are; the lit segment's picked
+        paintCurvePoint(c, w.rect.center(), kAccent, hovered || active, rateLit_ == w.b);
+        break; // its readout goes over the other handles (paintRateReadout())
+    case Kind::KeyPoint: { // as an envelope's points are; the breakpoint's a ring with a dot in it
+        const Point center = w.rect.center();
+        const bool focused = hovered || active;
+        paintCurvePoint(c, center, kAccent, focused, false);
+        if (w.b == 0 && !focused)
+            c.fillCircle(center, 1.6f, kAccent);
+        break; // its readout goes over the other handles (paintKeyReadout())
     }
     case Kind::FilterPoint: // a voice filter's; the filter effect's (b = 1) is the View's
         if (w.b == 1)
@@ -1022,6 +1421,21 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
 
 // The name tag of a hovered wave button, painted after every widget so the ones below don't cover it.
 void InspectorPanel::paintOverWidgets(Canvas &c) {
+    // A keyboard scaling handle's readout, over the other handles, while it is under the mouse or held; a Rate/Level
+    // segment's while its breakpoint or one of its knobs is (not the display between its breakpoints).
+    if (!covered()) {
+        std::vector<Widget> own;
+        widgets(own);
+        int rateOp = -1;
+        for (const Widget &k : own)
+            if (k.kind == Kind::KeyPoint && (host_.isHovered(k) || host_.isActive(k)))
+                paintKeyReadout(c, k);
+            else if (k.kind == Kind::RatePoint)
+                rateOp = k.a;
+        bool byArea = false;
+        if (const int k = rateOp >= 0 ? rateFocus(rateOp, &byArea) : -1; k >= 0 && !byArea)
+            paintRateReadout(c, rateOp, k);
+    }
     const std::optional<Widget> &w = host_.hovered();
     if (!w || (w->kind != Kind::WaveButton && w->kind != Kind::WaveMore) || waveMenu_ >= 0 || !host_.isHovered(*w) ||
         covered())
@@ -1034,9 +1448,7 @@ void InspectorPanel::paintOverWidgets(Canvas &c) {
     const char *name = w->kind == Kind::WaveButton ? waveName(static_cast<OpWave>(w->b))
                        : isMoreWave(picked)          ? waveName(picked)
                                                      : tr(Str::TipMoreWaves);
-    const Rect tip{w->rect.center().x - 40.0f, w->rect.bottom() + 3.0f, 80.0f, 16.0f};
-    paintMenuPanel(c, tip, kRadiusControl); // as a tooltip, which stands apart from a raised row too
-    c.text(tip, name, kTextLabel, kText);
+    paintTooltip(c, w->rect.center().x, w->rect.bottom() + 6.0f, name); // as every tooltip
 }
 
 std::string InspectorPanel::tooltip(const Widget &w) const {
@@ -1047,12 +1459,17 @@ std::string InspectorPanel::tooltip(const Widget &w) const {
         const bool on = routing_.nodeOn(w.a);
         const std::string title = nodeTitle(w.a);
         return controller().layout().selectedNode != w.a
-                   ? trf(on ? Str::TipShowNode : Str::TipSwitchOnAndShow, {title})
+                   ? trf(on || routing_.nodeDim(w.a) ? Str::TipShowNode : Str::TipSwitchOnAndShow, {title})
                    : trf(on ? Str::TipSwitchNodeOff : Str::TipSwitchNodeOn, {title});
     }
     if (w.kind != Kind::Choice && w.kind != Kind::Toggle)
         return {};
-    if (routeModeFrom(param) >= 0) { // an INPUTS row's buttons
+    if (isFeedbackModeParam(param)) { // an operator's feedback's row's buttons
+        const Str tips[] = {Str::TipFeedbackSmooth, Str::TipFeedbackDx7};
+        static_assert(std::size(tips) == static_cast<size_t>(FeedbackMode::Count));
+        return tr(tips[std::clamp(w.b, 0, static_cast<int>(FeedbackMode::Count) - 1)]);
+    }
+    if (routeModeFrom(param) >= 0) { // an I/O row's buttons
         const Str tips[] = {Str::TipRoutePhase, Str::TipRouteLinearFm, Str::TipRouteExpFm, Str::TipRouteRing};
         static_assert(std::size(tips) == static_cast<size_t>(RouteMode::Count));
         return tr(tips[std::clamp(w.b, 0, static_cast<int>(RouteMode::Count) - 1)]);
@@ -1075,6 +1492,8 @@ std::string InspectorPanel::tooltip(const Widget &w) const {
         static_assert(std::size(tips) == static_cast<size_t>(UniCurve::Count));
         return tr(tips[std::clamp(w.b, 0, static_cast<int>(UniCurve::Count) - 1)]);
     }
+    if (w.kind == Kind::Toggle && isKeyCurveParam(param))
+        return tr(Str::TipKeyExp);
     if (opOfField(param, OpParam::UnisonPan) >= 0) {
         const Str tips[] = {Str::TipUniPanRamp, Str::TipUniPanAlternate, Str::TipUniPanRandom};
         static_assert(std::size(tips) == static_cast<size_t>(UniPan::Count));
@@ -1088,6 +1507,10 @@ std::optional<CursorKind> InspectorPanel::cursor(const Widget &w) const {
         return cursor;
     if (w.kind == Kind::WaveMenu) // the open list's own panel and what is around it, where a click picks nothing
         return CursorKind::Arrow;
+    if (w.kind == Kind::KeyPoint) // the breakpoint across, a depth up and down
+        return w.b == 0 ? CursorKind::Horizontal : CursorKind::Vertical;
+    if (w.kind == Kind::RatePoint) // its level up and down, its rate across
+        return CursorKind::Move;
     return std::nullopt;
 }
 
@@ -1100,9 +1523,11 @@ void InspectorPanel::poll(const Telemetry &t, std::vector<Rect> &repaint) {
     const Telemetry &was = host_.telemetry();
     if (t.voices > 0 || was.voices > 0) {
         if (t.opLevels != was.opLevels || t.opEnvLevels != was.opEnvLevels || t.opEnvPos != was.opEnvPos ||
-            t.opTablePos != was.opTablePos || t.opSamplePos != was.opSamplePos)
+            t.opEnvPhase != was.opEnvPhase || t.opTablePos != was.opTablePos || t.opSamplePos != was.opSamplePos)
             repaint.push_back(kInspector);
         if (t.scope != was.scope || t.scopeBins != was.scopeBins || t.scopeCursor != was.scopeCursor)
+            repaint.push_back(kInspector);
+        if (t.notePitch != was.notePitch || t.voices != was.voices) // the KEYS tab's dot on the newest voice's key
             repaint.push_back(kInspector);
     }
     float opPeak = 0.0f;
@@ -1133,11 +1558,11 @@ bool InspectorPanel::press(const Widget &w, Point p, Modifiers mods) {
     switch (w.kind) {
     case Kind::InputsScroll: { // as the MODS view's
         const int op = layout.selectedNode;
-        const Rect track = inputsScrollTrack();
-        const Rect thumb = inputsThumb(op);
+        const Rect track = ioScrollTrack(ioTop(op));
+        const Rect thumb = ioThumb(op);
         if (p.y < thumb.y || p.y >= thumb.bottom())
-            inputsScroll_ = (p.y - thumb.h * 0.5f - track.y) / std::max(track.h - thumb.h, 1.0f) * inputsEnd(op);
-        drag_ = {DragKind::InputsScroll, w, inputsFirst(op)};
+            ioScroll_ = (p.y - thumb.h * 0.5f - track.y) / std::max(track.h - thumb.h, 1.0f) * ioEnd(op);
+        drag_ = {DragKind::InputsScroll, w, ioFirst(op)};
         host_.startDrag(*this, w, p, false);
         break;
     }
@@ -1183,6 +1608,18 @@ bool InspectorPanel::press(const Widget &w, Point p, Modifiers mods) {
         }
         break;
     }
+    case Kind::RatePoint: // its level and rate in one gesture
+        drag_ ={DragKind::RatePoint, w, static_cast<float>(value(rateParam(w.a, w.b))),
+                 static_cast<float>(value(w.param))};
+        controller().beginEdit(rateParam(w.a, w.b));
+        controller().beginEdit(w.param);
+        host_.startDrag(*this, w, p, false);
+        break;
+    case Kind::KeyPoint:
+        drag_ = {DragKind::KeyPoint, w, 0.0f, 0.0f, value(w.param)};
+        controller().beginEdit(w.param);
+        host_.startDrag(*this, w, p, false);
+        break;
     case Kind::FilterPoint:
         if (w.b == 1)
             return false; // the filter effect's, the View's
@@ -1217,12 +1654,32 @@ void InspectorPanel::drag(const DragState &d) {
         set(f.resonance, resonance);
         break;
     }
-    case DragKind::InputsScroll: { // the INPUTS tab's rows follow its thumb
+    case DragKind::KeyPoint: { // the breakpoint across, onto whole notes; a depth up and down, along the curve
+        const int index = drag_.widget.param;
+        const double v = drag_.widget.b == 0
+                             ? std::clamp(std::round(keyScaleKey(p.x)), table_[index].min, table_[index].max)
+                             : keyDepthDragged(drag_.widget.a, drag_.widget.b, drag_.startDepth,
+                                               keyScaleDbAt(p.y) - keyScaleDbAt(d.start.y));
+        if (v != value(index))
+            controller().setValue(index, v);
+        break;
+    }
+    case DragKind::RatePoint: { // from where it was: its level up and down on the display, its rate a step every 2 px
+        const int rate = rateParam(drag_.widget.a, drag_.widget.b), level = drag_.widget.param;
+        const double units = rateUnits(drag_.startLevel) + (d.start.y - p.y) / kOpRatePlot.h * RateEnvelope::kFullUnits;
+        const double l = std::round(rateLevelOf(std::clamp(units, 0.0, RateEnvelope::kFullUnits)));
+        const double r = std::clamp(std::round(drag_.startValue - (p.x - d.start.x) * 0.5), 0.0, 99.0);
+        if (l != value(level))
+            controller().setValue(level, l);
+        if (r != value(rate)) // across: right is slower, so later
+            controller().setValue(rate, r);
+        break;
+    }
+    case DragKind::InputsScroll: { // the I/O list's rows follow its thumb
         const int op = controller().layout().selectedNode;
-        const float room = inputsScrollTrack().h - inputsThumb(op).h;
+        const float room = ioScrollTrack(ioTop(op)).h - ioThumb(op).h;
         if (room > 0.0f)
-            inputsScroll_ =
-                std::clamp(drag_.startValue + (p.y - d.start.y) / room * inputsEnd(op), 0.0f, inputsEnd(op));
+            ioScroll_ = std::clamp(drag_.startValue + (p.y - d.start.y) / room * ioEnd(op), 0.0f, ioEnd(op));
         break;
     }
     case DragKind::SampleHandle:
@@ -1242,21 +1699,31 @@ void InspectorPanel::release() {
         for (int index : {f.cutoff, f.resonance})
             controller().endEdit(index);
     }
+    if (drag_.kind == DragKind::KeyPoint)
+        controller().endEdit(drag_.widget.param);
+    if (drag_.kind == DragKind::RatePoint) {
+        controller().endEdit(rateParam(drag_.widget.a, drag_.widget.b));
+        controller().endEdit(drag_.widget.param);
+    }
     if (drag_.kind == DragKind::SampleHandle || drag_.kind == DragKind::TablePosition)
         controller().endEdit(drag_.widget.param);
     drag_ = Drag{};
 }
 
-bool InspectorPanel::doubleClick(const Widget &w, Point, Modifiers) {
-    return sourceDoubleClick(w);
-}
 
 bool InspectorPanel::doublePress(const Widget &w) const {
     return w.kind == Kind::TableStep; // quick clicks step on through the tables
 }
 
 bool InspectorPanel::dragsOnTouch(const Widget &w) const {
-    return w.kind == Kind::InputsScroll;
+    return w.kind == Kind::InputsScroll || w.kind == Kind::KeyPoint || w.kind == Kind::RatePoint;
+}
+
+bool InspectorPanel::doubleClick(const Widget &w, Point, Modifiers) {
+    if (w.kind != Kind::KeyPoint)
+        return sourceDoubleClick(w);
+    edit(w.param, table_[w.param].def); // the breakpoint back to C4, a depth to none
+    return true;
 }
 
 // The Fixed switch as a click on it: on upward, off downward, with its Freq and Mult.
@@ -1269,12 +1736,12 @@ bool InspectorPanel::wheelOn(const Widget &w, Point, float steps, Modifiers) {
     return true;
 }
 
-// Over an operator's INPUTS rows (but not on a depth or a mode's button), a notch scrolls them a row.
+// Over a node's I/O rows (but not on a depth or a mode's button), a notch scrolls them a row.
 bool InspectorPanel::wheelBehind(Point p, float steps) {
-    if (!inputsScrollAt(p) || steps == 0.0f)
+    if (!ioScrollAt(p) || steps == 0.0f)
         return false;
-    const int op = controller().layout().selectedNode;
-    inputsScroll_ = std::clamp(inputsFirst(op) - steps, 0.0f, inputsEnd(op));
+    const int node = controller().layout().selectedNode;
+    ioScroll_ = std::clamp(ioFirst(node) - steps, 0.0f, ioEnd(node));
     return true;
 }
 
@@ -1285,22 +1752,22 @@ bool InspectorPanel::blocksPan(const Widget &w) const {
 }
 
 std::optional<std::pair<int, float>> InspectorPanel::panAt(Point p) const {
-    if (!inputsScrollAt(p) || inputsEnd(controller().layout().selectedNode) <= 0.0f)
+    if (!ioScrollAt(p) || ioEnd(controller().layout().selectedNode) <= 0.0f)
         return std::nullopt;
-    return std::pair{0, inputsFirst(controller().layout().selectedNode)};
+    return std::pair{0, ioFirst(controller().layout().selectedNode)};
 }
 
 std::optional<float> InspectorPanel::pan(int, float first, float, float down) {
-    const int op = controller().layout().selectedNode;
+    const int node = controller().layout().selectedNode;
     const float wanted = first - down / kInputsStep;
-    const float to = std::clamp(wanted, 0.0f, std::max(op >= 0 && op < kOps ? inputsEnd(op) : 0.0f, 0.0f));
-    inputsScroll_ = to;
+    const float to = std::clamp(wanted, 0.0f, std::max(ioShown(node) ? ioEnd(node) : 0.0f, 0.0f));
+    ioScroll_ = to;
     return to != wanted ? std::optional(to) : std::nullopt;
 }
 
-bool InspectorPanel::inputsScrollAt(Point p) const {
-    const int op = controller().layout().selectedNode;
-    return op >= 0 && op < kOps && !covered() && opTabShown(op) == InspectorTab::Inputs && kInputsList.contains(p);
+bool InspectorPanel::ioScrollAt(Point p) const {
+    const int node = controller().layout().selectedNode;
+    return !covered() && ioShown(node) && detail::ioList(ioTop(node)).contains(p);
 }
 
 } // namespace fmvibe::gui

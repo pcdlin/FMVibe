@@ -79,20 +79,36 @@ PointCache &curveCache();
 enum class Curve {
     Filter = 1, ParamEq, Sweep, Driven, Drawn, Shaper, LfoEditor, ClipEditor, NoteEditor, NoteExact, Partials, Lfo,
     Envelope, Eq, LfoIcon, WaveIcon, ModeIcon, FilterIcon, PeqIcon, PolarityIcon, VelocityEditor, RouteIcon, WarpIcon,
-    TableFrame, SampleWave,
+    TypeIcon, TableFrame, SampleWave,
 };
 inline std::vector<double> curveKey(Curve curve, Rect r) {
     return {static_cast<double>(curve), r.x, r.y, r.w, r.h};
 }
 
 void powerIcon(Canvas &c, Point center, Color color);
+// The power symbol small enough for the 7.5 px circle a graph's node shows it in (an effect's node, a routing node).
+void nodePowerIcon(Canvas &c, Point center, Color color);
+// A transport's play triangle, about 9 x 9, or its stop square while `stop`: the SEQ card's Play button.
+void transportIcon(Canvas &c, Point center, Color color, bool stop);
 void keyboardIcon(Canvas &c, Point center, Color color, bool crossed);
 void resetIcon(Canvas &c, Point center, Color color);
+// About 15 x 13: an open folder (Load), a floppy disk (Save; with a plus in its corner, Save As), a cog (Settings)
+// and three dots across (the overflow menu's button).
+void folderIcon(Canvas &c, Point center, Color color);
+void saveIcon(Canvas &c, Point center, Color color, bool plus);
+void cogIcon(Canvas &c, Point center, Color color);
+void moreIcon(Canvas &c, Point center, Color color);
+// About 14 x 14: an arrow down into an open tray (the overflow menu's Import sysex).
+void importIcon(Canvas &c, Point center, Color color);
+// A tuning fork, about 8 x 15: its two prongs joined at the bottom and its stem below; the title bar's tuning mark.
+void tuningForkIcon(Canvas &c, Point center, Color color);
 // A die showing five, about 12 x 12: the partial editor's random button.
 void diceIcon(Canvas &c, Point center, Color color);
 void doneIcon(Canvas &c, Point center, Color color);
 // A pencil, about 11 x 11, writing toward the lower left: the edit buttons'.
 void editIcon(Canvas &c, Point center, Color color);
+// An open book, about 14 x 11: the settings dialog's button that opens the user manual.
+void bookIcon(Canvas &c, Point center, Color color);
 // Two arrows pointing in at a middle line, across: a widened card back to its size; and two pointing out to opposite
 // corners: the full-size editor.
 void collapseIcon(Canvas &c, Point center, Color color);
@@ -109,6 +125,10 @@ void filterIcon(Canvas &c, Rect r, FilterType type, Color color);
 bool isFxIconSwitch(FxParam field);
 void fxSwitchIcon(Canvas &c, Point m, FxParam field, Color color);
 void lfoClockIcon(Canvas &c, Point m, LfoClock clock, Color color, float scale = 1.0f);
+// An operator's envelope's two kinds, about 16 x 10 around `m`: an AHDSR's shape (attack, hold, decay, sustain and
+// release), or a curve through its points (a drawn one).
+// An operator's envelope mode (0 ADSR, 1 Curve, 2 Rate/Level: its four levels as bars on a baseline, tall to short).
+void envModeIcon(Canvas &c, Point m, int mode, Color color, float scale = 1.0f);
 // A modulation's polarity, about 10 x 8 around `m`: a wave about a middle line for bipolar, humps up from a
 // baseline for unipolar, like the LFO's UNIPOLAR switch.
 void polarityIcon(Canvas &c, Point m, bool bipolar, Color color, float scale = 1.0f);
@@ -122,9 +142,18 @@ void sampleModeIcon(Canvas &c, Point m, SampleMode mode, Color color);
 void sampleReverseIcon(Canvas &c, Point m, Color color);
 // A plus, or a minus: the phaser's and flanger's polarity.
 void polaritySign(Canvas &c, Point m, bool minus, Color color);
+// Two speakers facing apart, about 23 x 10 around `m`: STEREO, the phaser's and flanger's sides swept apart and the
+// amp's two sides played apart.
+void stereoIcon(Canvas &c, Point m, Color color);
+// A speaker facing right, sound going out of it, about 14 x 13 around `m`: the I/O list's line to OUT.
+void speakerIcon(Canvas &c, Point m, Color color);
+// An eighth note, about 9 x 12 around `m`: an operator's NOTE switch, its wave restarted with each cycle of the note.
+void noteIcon(Canvas &c, Point m, Color color);
 // How a route acts on the operator it goes into, about 10 x 10 around `m` (times `scale`): Phase a phi (a ring with a stroke through
 // it), Linear FM a straight rising line, Exp FM a curve rising ever faster, Ring a ring with a cross in it.
 void routeModeIcon(Canvas &c, Point m, RouteMode mode, Color color, float scale = 1.0f);
+// A feedback's mode (see FeedbackMode), about `m`: Smooth a smooth wave, DX7 one in steps, as the DX7's samples hold it.
+void feedbackModeIcon(Canvas &c, Point m, FeedbackMode mode, Color color, float scale = 1.0f);
 // An operator's warp: a cycle of a sine across `r` as the warp reads it at three quarters of its amount (Steps at
 // its full amount; Off: the sine).
 void warpIcon(Canvas &c, Rect r, OpWarp warp, Color color);
@@ -141,6 +170,13 @@ void binIcon(Canvas &c, Point m, Color color);
 // The FX panel's switch between the chain (cards in a row) and the graph (nodes and wires).
 void fxModeIcon(Canvas &c, Point m, bool graph, Color color);
 void peqIcon(Canvas &c, Rect r, PeqType type, Color color);
+// The type lists' icons, before an entry's name on a list's button and in its list, in a box about 16 x 10 as an LFO
+// shape's: a shaper's curve (its transfer curve, a drawn one's points, Stack's layers), the reverb's algorithm and the
+// amp's model (pictures of what they sound like), and a MIDI source's input.
+void clipModeIcon(Canvas &c, Rect r, ClipMode mode, Color color);
+void reverbTypeIcon(Canvas &c, Rect r, ReverbType type, Color color);
+void ampModelIcon(Canvas &c, Rect r, AmpModel model, Color color);
+void midiInputIcon(Canvas &c, Rect r, MidiInput input, Color color);
 
 // Wave icons, one cycle across r.
 std::vector<Point> lfoPoints(LfoShape shape, Rect r);

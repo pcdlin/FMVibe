@@ -113,6 +113,8 @@ public:
     virtual const Telemetry &telemetry() const = 0;
     // Where the mouse is, and the widget under it as the last move found it.
     virtual Point mouse() const = 0;
+    // What the editor tells time by, in seconds (see View::setClock()).
+    virtual double now() const = 0;
     virtual const std::optional<Widget> &hovered() const = 0;
     // The full-size editors that show over the panels' row while they are open, hiding the views under them: a drawn
     // shape's, and an operator's Custom wave's partials.
@@ -132,12 +134,20 @@ public:
     // A param's value where modulation takes the newest voice right now, in its range (the macros' with no note), as
     // the effects play it: what their displays draw.
     virtual double liveValue(int param) const = 0;
-    // Where an LFO is along its cycle now (0..1) and what it puts out there (-1..1), while its dot shows (it runs: a
-    // note plays, or it runs free or anchored, or in the effects' tail); nothing while it doesn't.
+    // Where an LFO is along its cycle now (0..1) and its shape there (-1..1), where its dot goes, while the dot shows (it
+    // runs: a note plays, or it runs free or anchored, or in the effects' tail); nothing while it doesn't. And what it
+    // puts out: the same, but for a Curve that has left its loop in Sustain and goes on from the level it was at, which
+    // its dot doesn't follow (as an envelope's released from above its sustain doesn't: a line across shows it).
     virtual std::optional<std::pair<double, double>> lfoNow(int lfo) const = 0;
+    virtual double lfoLevelNow(int lfo) const = 0;
     // The param whose list (a ListButton's) is open, or -1: a list of the panel's own, which it lists (see
     // Panel::popups()) and whose entries the View picks as it picks every list's.
     virtual int openList() const = 0;
+    // Whether the list open is a filter's Model list (on its Type param, as its type's list is, see kModelList).
+    virtual bool openListModel() const = 0;
+    // Whether the list open was opened from a full-size shape editor's title row (see kEditorList), under its button
+    // there rather than under its card's.
+    virtual bool openListInEditor() const = 0;
     // Opens the list of `param` (one of the panel's own, as above), or with -1 closes the one open.
     virtual void showList(int param) = 0;
     // How strongly a grid's lines show: the GRID setting, or where its slider is dragged to (0..1, 0.5 as they were
@@ -146,12 +156,17 @@ public:
     // How strongly the graphs glow: the GLOW setting, or where its slider is dragged to (0..1).
     virtual float shownGlow() const = 0;
     // The cards of the rows the View shows (an effect's, a source's), by their number: a source's place, or kMaxSources
-    // and an effect's slot. Noting where one shows (as much of it as `shown` shows), for the mouse to find and a theme
-    // whose cards go without an outline to outline it under the mouse; a card's face, as every card's is painted
-    // (its shadow, its fill, tinted with `color` in a flat theme, faintly while it is off, and its outline in `color` at
-    // `edge` while it is on), noted; and what the View still lays out and paints of an effect's card: its widgets below
-    // its title row, and the card itself (its face, its title and its display; its widgets are painted with the others).
+    // and an effect's slot (or kMaxSources and a split's node, its container). Noting where one shows (as much of it as
+    // `shown` shows), for the mouse to find, a theme whose cards go without an outline to outline it under the mouse
+    // and its fold button to show then; a card's face, as every card's is painted (its shadow, its fill in the cards'
+    // plain color, or tinted with `color` as cardFace() says, and its outline in `color` at `edge` while it is on),
+    // noted; and what the View still lays out and
+    // paints of an effect's card: its widgets below its title row, and the card itself (its face, its title and its
+    // display; its widgets are painted with the others).
     virtual void noteCard(int card, Rect r, Rect shown) = 0;
+    // Whether a card's fold button shows: while the mouse is over the card, or always once a finger has touched the
+    // editor (with no mouse to show it, see View::touchDown()). Hidden, it still takes a click.
+    virtual bool cardFoldShown(int card) const = 0;
     virtual void paintCardFace(Canvas &c, Rect r, Color color, bool on, int card, bool dragged, float edge,
                                Rect shown) = 0;
     virtual void cardWidgets(std::vector<Widget> &list, int card, Rect r) const = 0;
@@ -174,6 +189,9 @@ public:
     // Each modulation of `param`'s range along `bar` (a route's label, a matrix cell), as a knob's ring shows them, the
     // one whose depth handle is under the mouse over the others, and where the set value is and modulation takes it now.
     virtual void paintModRange(Canvas &c, Rect bar, int param) = 0;
+    // Where modulation takes `param` now from its set value, as the dots on knobs show it: the newest voice's, or with
+    // none playing, what the macros and the mod wheel add (see View::liveOffset()).
+    virtual float modulatedBy(int param) const = 0;
     // A switch's face, as the View paints its own: lit, a tint of `color` (`tint` strong); hot (under the mouse, say);
     // its part of a row merged into a pill (see mergeButtons()).
     virtual void paintButtonFace(Canvas &c, const Widget &w, bool lit, bool hot, Color color, float tint,

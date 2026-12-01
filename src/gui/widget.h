@@ -30,7 +30,11 @@ struct MenuItem {
 };
 
 // The keys the window sends while typing goes on or a dialog is open (see View::typing() and View::dialogKey()).
-enum class Key { Enter, Escape, Backspace, Delete, Left, Right, Home, End, SelectAll, Up, Down, Copy, Cut, Paste, Tab, BackTab, Duplicate };
+// WordLeft and WordRight are Ctrl+Left and Ctrl+Right. The browser demo sends them by number (web/site/main.js).
+enum class Key {
+    Enter, Escape, Backspace, Delete, Left, Right, Home, End, SelectAll, Up, Down, Copy, Cut, Paste, Tab, BackTab,
+    Duplicate, WordLeft, WordRight
+};
 
 // What a widget is, which says what its param, a and b mean.
 enum class WidgetKind {
@@ -44,6 +48,9 @@ enum class WidgetKind {
     AlgorithmItem, // a = index in kAlgorithms: a thumbnail of the panel; a click sets the operators to it
     OpTab,        // a = InspectorTab: picks what the lower half of an operator's page shows
     ScopeCycles,  // b = how many cycles the scope shows
+    RatePoint,    // param = the level, a = op, b = 0-3: a breakpoint of its Rate/Level envelope on the display, dragged
+                  // up and down for the level, across for the rate
+    RateArea,     // a = op, b = 0-3: the display between a segment's breakpoints, lighting the segment under the mouse
 
     NodeTab,      // a = node: selects it; the selected one switches it on and off
     MatrixLabel,  // a = node: a matrix row's or column's name; a click does what the node's tab does
@@ -59,7 +66,8 @@ enum class WidgetKind {
     WaveMenuItem, // a = op, b = wave: an entry of the list
     Node,         // a = node (operators, then filters)
     NodeGhost,    // a = node that is off: a dashed button in the graph's top left that switches it on
-    NodeDelete,   // a = node: the x in a circle at a node's upper right, while the mouse is over it: switches it off
+    NodePower,    // a = node: the power symbol in a circle at a node's upper right, while the mouse is over it:
+                  // switches it off, or on (a node shown dim)
     Port,         // a = node: its edge, a band along its outline; drag from it to connect
     WireLabel,    // param = route amount, a = from node, b = to node
     OutLabel,     // param = output level, a = node
@@ -76,7 +84,6 @@ enum class WidgetKind {
     SourceGrip,   // a = source, b = its position among the sources: drag to reorder
     SourceMenuButton, // + SOURCE: opens the list of source types under it
     SourceRemove, // a = source
-    SourcesToggle, // collapses the modulation panel to its title row, or opens it again
     KeysToggle,    // collapses the keyboard panel to its top row, or opens it again
     SlotBar,      // param = slot amount, a = source, b = slot
     SlotRemove,   // a = source, b = slot
@@ -93,13 +100,14 @@ enum class WidgetKind {
     ModsAuxClear, // a = source, b = slot: the x on a MODS row's aux
     ModsAuxDepth, // a = source, b = slot: the aux depth on an aux's chip, dragged up and down
     ModsScroll,   // the MODS view's scrollbar: drag the thumb, or click the track to jump there
-    InputsScroll, // the operator page's INPUTS tab's scrollbar, as the MODS view's
+    InputsScroll, // the operator page's I/O tab's scrollbar, as the MODS view's
     ModListScroll, // a pill's open list's scrollbar, as the MODS view's
     CascadeMenu, // a = 1 on a level of the open cascading menu (b = the level), 0 around it (a click closes it)
     CascadeItem,  // a = level, b = entry: an entry of the open cascading menu
     SourceMods,   // a = source: the button on its card that shows its modulations in the MODS view
     ValueText,    // param, a = source, b = slot: a slot's depth in numbers; double-click types one
     EnvPoint,     // a = envelope (ops, then kOps + source), b = point
+    KeyPoint,     // param, a = op, b = 0 the keyboard scaling's breakpoint (across), 1 and 2 its left and right depth
     EnvCurve,     // param = curve, a = envelope, b = segment (attack, decay, release): bends it
     FilterPoint,  // a = filter (b = 1: the filter effect in slot a): cutoff and resonance handle
     ModDot,       // param = slot amount, a = source, b = slot: depth handle on a knob
@@ -161,16 +169,24 @@ enum class WidgetKind {
     ShapeGrid,    // a = axis (0 across, 1 up and down), b = -1 or 1 steps the grid, 0 is its count (wheel)
     ShapeCollapse, // a = lfo: its widened card back to a normal one
     ShapeExpand,  // a = lfo: opens its shape in the full-size editor, over the panels
+    ShapeBack,    // a = lfo: its widened card's plot, dimmed while the full-size editor has the shape: closes the editor
     ShapeWiden,   // a = lfo: a Custom LFO's normal card widened to have its shape, as a click on its display does
     ShapeTool,    // a = lfo, b = ShapeTool: a button in its widened card that changes the whole shape
     ShapeMode,    // a = lfo, b = 0 Points, 1 Steps (what a click on its shape does), 2 Snap (to the grid)
+    ShapeLoop,    // a = a Curve's shape: the strip over its plot holding its loop's bar, dragged as the SEQ view's loop
+    OpEnvEdit,    // a = op: its drawn envelope's pencil on its ENVELOPE tab, opening its full-size editor
     UndoButton,   // a = 0 undoes, 1 redoes
     Key,          // a = key of the keyboard (0 = the lowest): drag across keys to play them
     Octave,       // a = -1 or 1: shifts the keyboard down or up an octave
     PresetButton, // a = PresetAction
     PresetStep,   // a = -1 or 1: the previous or next preset in the library
     PresetNameBox, // the current preset's name: opens the preset browser
-    TempoBox,     // the host's tempo (see Controller::hasTempo()): drag up and down, scroll, or double-click to type
+    TempoBox,     // the synth's own tempo (see Controller::ownTempo()): drag up and down, scroll, or double-click to type
+    TempoHost,    // the tempo where TempoBox is while the synth follows the host's: shown dimmed, taking no edits
+    TuningMark,   // left of the H: a tuning fork while an MTS-ESP master or the patch's own tuning tunes the synth (its
+                  // tooltip says which, and the scale's name); a click does nothing
+    TempoSync,    // the H left of the tempo: whether the synth follows the host's tempo (see Controller::tempoSync()),
+                  // in a plugin host alone (see Controller::hasTempo())
     PresetInfoButton, // the (i) in the preset bar: opens the preset's info card
     InfoCard,     // a = 1 on the open info card, 0 around it (a click there closes it)
     InfoAction,   // a = 0 the star (a favorite), 1 Show in Browser, 2 Save As or Edit Info (see infoCardWidgets())
@@ -188,14 +204,17 @@ enum class WidgetKind {
     BrowserCrumb, // a = how many of the folder's parts: shows that folder
     BrowserChip,  // a = row of browserCategoryList(): a filter by it, whose click takes it off
     BrowserClose, // closes the browser
-    BrowserSideScroll, // the sidebar's scrollbar, at its right edge: drag the thumb, or click the track
+    BrowserSideScroll, // a = -1 the sidebar's scrollbar, at its right edge, 1 the list's, 2 the Save sheet's list of
+                       // folders': drag the thumb, or click the track
     BrowserShowFile, // shows the file of the preset picked in Explorer
-    BrowserSaveHere, // while a folder of the user's is shown: the Save dialog, on that folder
-    SaveBackdrop, // a = 1 on the Save dialog itself, 0 around it (a click there closes it)
+    BrowserSaveHere, // while a folder of the user's is shown: the Save sheet, on that folder
+    SaveBackdrop, // a = 1 on the Save sheet itself, 0 around it (a click there keeps what is typed), 2 around its open
+                  // list of folders (which closes it), 3 on that list
     SaveCategory, // a = row of saveCategoryList(), or -1 for None: the preset's category
     SaveNewCategory, // + New: opens the New Category form
-    SaveFolderRow, // a = row of the folders (0 the preset folder, then presetFolders() + 1): where it goes
-    SaveNewFolder, // New Folder: opens its form
+    SaveFolderList, // the folder it goes in: opens the list of folders, or closes it
+    SaveFolderRow, // a = row of the folders (0 the preset folder, then presetFolders() + 1), in the open list: where it goes
+    SaveNewFolder, // New Folder, under the list's rows: opens its form, for one in the folder picked
     SaveToFile,   // Save to File...: the file dialog, which puts it anywhere
     SaveButton,   // a = 1 saves (or replaces), 0 cancels
     SaveClose,
@@ -205,21 +224,31 @@ enum class WidgetKind {
     SearchField,  // a = Field: a text field (the browser's search, the MODS view's filter, the target menu's
                   // search): click to put the caret there, drag to select, double-click for a word
     SearchClear,  // a = Field: the x in a text field: empties it
-    SettingsButton, // the cog next to the preset buttons: opens the settings dialog
+    MoreButton,     // the overflow menu's button after Init and Save: opens or closes the menu
+    MoreMenu,       // a = 1 on the open overflow menu, 0 around it (a click there closes it)
+    MoreMenuItem,   // a = what it does: a View::PresetAction, kMoreImport (imports a DX7 sysex file), kMoreLoadTuning
+                    // or kMoreLoadMapping (the patch's own tuning) and their resets (kMoreResetTuning,
+                    // kMoreResetMapping: a button at the load row's right end), kMoreManual (opens the user manual) or
+                    // kMoreSettings (opens the settings dialog)
     ConfirmBackdrop, // a = 1 on the dialog asking before Init, Load or Save, 0 around it (a click there cancels)
     ConfirmButton,  // a = 1 goes ahead, 0 cancels
     SettingsBackdrop, // a = 1 on the dialog itself, 0 around it (a click there closes it)
     SettingsOption, // b = the oversampling factor it picks
     SettingsMpe,    // b = 1 switches MPE on, 0 off
     SettingsMpeRange, // b = the MPE bend range it picks, in semitones
+    SettingsMts,    // b = 1 switches MTS-ESP on, 0 off (see Controller::mtsOn())
+    SettingsMtsRetune, // b = 1 retunes held notes as the tuning changes, 0 only as notes start
     SettingsTheme,  // b = the theme it picks
     SettingsHandles, // b = the depth handles' size it picks
+    SettingsCards,  // b = 1 tints a flat theme's cards with their own color, 0 leaves them plain
     SettingsGlow,   // the slider for how strongly the graphs' curves glow
     SettingsHue,    // the slider for the theme's main color
     SettingsLinks,  // the slider for how strongly the sources' dashed lines are drawn
     SettingsGrid,   // the slider for how strongly the SEQ view's roll draws its grid
     SettingsClose,
-    ModWheel,     // param = mod wheel: drag or scroll
+    SettingsManual, // the book beside the x: opens the user manual in the web browser
+    SettingsTab,    // b = the tab it shows: 0 VISUAL, 1 ENGINE
+    ModWheel,    // param = mod wheel: drag or scroll
     BendWheel,    // drag; springs back to center on release
     // The effects graph (see fxpanel.cpp).
     FxMode,       // b = 0 the chain, 1 the graph: the switch at the FX panel's top right
@@ -252,14 +281,17 @@ enum class WidgetKind {
     SeqSnap,      // the snap's button: opens its list
     SeqSnapMenu,  // a = 1 on the open list, 0 around it (a click there closes it)
     SeqSnapItem,  // b = the snap it picks (see kSeqSnaps)
-    SeqMacroTab,  // the lane's tab of the macros' curves: shows the macro last shown and opens their list
+    SeqMacroTab,  // the lane's tab of the macros' curves, its label: shows the macro it names
+    SeqMacroArrow, // and its arrow, at its right end: opens the list of macros
     SeqMacroMenu, // a = 1 on the open list, 0 around it (a click there closes it)
     SeqMacroItem, // b = the macro whose curve it shows
     SeqStretch,   // b = 2 twice as long, -2 half as long: the notes picked, or the whole pattern
     SeqField,     // b = 0 pitch, 1 velocity, 2 chance, 3 length, 4 offset: a value of the notes picked, dragged
     SeqFlag,      // b = 0 Slide, 1 Mute: switches it for the notes picked
     SeqClear,     // removes every note of the pattern, asking first
-    SeqCopy,      // copies the pattern into the next empty one
+    SeqSize,      // the SEQ view at its full size, over the modulation panel too, or at its half (EditorSettings::seqFull)
+    SeqPreview,   // the Play button: the pattern played whatever Play says, or stopped (Controller::playSeqPreview())
+    SeqTile,      // b = a pattern, in the overview: a click shows it, a drag onto another tile copies it there
     SeqRoot,      // param = Root: dragged up and down, or scrolled, a semitone a step
     SeqFold,      // shows only the scale's rows, or every row
     SeqRuler,     // the bars over the roll: drag the loop's ends, or across it for a new loop
@@ -302,12 +334,15 @@ struct Widget {
     bool shrunk = false;  // a compact knob drawn smaller (the bend range, in the keyboard strip's top row)
     bool disabled = false; // dimmed, and takes no input (a fixed operator's Pitch and Detune, their depth handles)
     bool faint = false;    // dimmed, but takes input still (an amp's cabinet controls while the cabinet is off)
+    bool bare = false;     // a knob drawn without its label and value under it (a Rate/Level envelope's rates and levels)
     Rect clip{};          // on a card that may be scrolled partly out: drawn and hit only within this
     bool popup = false;   // in the open list of a pill (its row's bypass, depth and remove): over everything else
     // One of a row of buttons drawn merged into one pill, as Poly | Mono: the pill, and from where to where this
-    // one's part of it reaches (halfway across the gaps to its neighbors). group.w is 0 for a button on its own.
+    // one's part of it reaches (halfway across the gaps to its neighbors). group.w is 0 for a button on its own. In a
+    // column of them (stacked), partLeft and partRight are its part's top and bottom.
     Rect group{};
     float partLeft = 0.0f, partRight = 0.0f;
+    bool stacked = false;
     bool modeGlyph = false; // a wire label in the graph showing its route's mode (not Phase) inside it
     // A stepper's field (see isStepper()): drawn in place of its knob, and hit as its rect is. It may reach past the
     // rect's sides, as far as the widgets beside it leave room.
@@ -317,17 +352,27 @@ struct Widget {
 };
 
 // Merges the buttons added to `list` since `from` into one pill, as Poly | Mono, each its part of it (see
-// Widget::group).
+// Widget::group); buttons one under another into a column (ADSR over Curve).
 inline void mergeButtons(std::vector<Widget> &list, size_t from) {
     if (list.size() < from + 2)
         return;
+    const bool stacked = list[from + 1].rect.y >= list[from].rect.bottom() - 0.5f;
     Rect group = list[from].rect;
-    group.w = list.back().rect.right() - group.x;
+    if (stacked)
+        group.h = list.back().rect.bottom() - group.y;
+    else
+        group.w = list.back().rect.right() - group.x;
     for (size_t i = from; i < list.size(); ++i) {
         Widget &w = list[i];
         w.group = group;
-        w.partLeft = i == from ? group.x : (list[i - 1].rect.right() + w.rect.x) * 0.5f;
-        w.partRight = i + 1 == list.size() ? group.right() : (w.rect.right() + list[i + 1].rect.x) * 0.5f;
+        w.stacked = stacked;
+        if (stacked) {
+            w.partLeft = i == from ? group.y : (list[i - 1].rect.bottom() + w.rect.y) * 0.5f;
+            w.partRight = i + 1 == list.size() ? group.bottom() : (w.rect.bottom() + list[i + 1].rect.y) * 0.5f;
+        } else {
+            w.partLeft = i == from ? group.x : (list[i - 1].rect.right() + w.rect.x) * 0.5f;
+            w.partRight = i + 1 == list.size() ? group.right() : (w.rect.right() + list[i + 1].rect.x) * 0.5f;
+        }
     }
 }
 
@@ -364,8 +409,13 @@ struct TextField {
     size_t stopAt(float x) const;
     // Selects the word at `x`, up to the spaces either side.
     void selectWord(float x);
-    // Backspace, Delete, the arrows, Home, End and Select All, Shift growing the selection: whether the text
-    // changed. Enter, Escape, Up and Down are the field owner's.
+    // Where Ctrl+Left and Ctrl+Right take the caret from `at` in `text`: the start of the word before it, and the
+    // start of the word after it (or the end), words parted by spaces. A space is ASCII, so either lands on a
+    // character's first byte.
+    static size_t wordBefore(std::string_view text, size_t at);
+    static size_t wordAfter(std::string_view text, size_t at);
+    // Backspace, Delete, the arrows (with Ctrl a word at a time), Home, End and Select All, Shift growing the
+    // selection: whether the text changed. Enter, Escape, Up and Down are the field owner's.
     bool key(Key key, bool extend);
     // Its words, in lower case, and whether `text` holds every one of them, whatever its case.
     std::vector<std::string> words() const;

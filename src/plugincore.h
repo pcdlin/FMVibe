@@ -6,6 +6,7 @@
 
 #include "gui/controller.h"
 #include "gui/editor.h"
+#include "mtstuning.h"
 #include "presets.h"
 #include "sharedtelemetry.h"
 #include "state.h"
@@ -82,6 +83,8 @@ public:
     void layoutChanged() override;
     void playNote(int note, bool on, int velocity) override;
     void auditionNote(int note, bool on) override;
+    void auditionBend(double semitones) override;
+    void playSeqPreview(bool on, double from = -1.0) override;
     void setScope(int op, int cycles) override {
         scopeOp_.store(op, std::memory_order_relaxed);
         scopeCycles_.store(cycles, std::memory_order_relaxed);
@@ -96,7 +99,13 @@ public:
     bool presetWritable() const override {
         return presetHasFile() && !presetFile().starts_with(PresetLibrary::kFactoryPrefix);
     }
-    void choosePreset(bool save) override;
+    void choosePreset(gui::PresetDialog dialog) override;
+    // Imports DX7 sysex files (see gui/dx7.h), in their names' order: each of a file's voices saved as a preset into
+    // the Import folder beside the preset folder, in a folder named as the file (over the presets an earlier import of it saved),
+    // and the first voice saved loaded, so the preset bar's arrows step through the rest. How many of the files had
+    // voices saved: 0 where none held voices or none could be saved.
+    int importDx7(const std::vector<std::wstring> &paths) override;
+    std::string existingDx7Folder(const std::wstring &path) const override;
     void rescanPresets() override { // the favorites and categories other instances changed show along with their files
         presets_.rescan();
         readUserSettings();
@@ -114,14 +123,17 @@ public:
     bool savePresetIn(const std::string &folder, const std::string &name, const gui::PresetInfo &info) override;
     bool presetExists(const std::string &folder, const std::string &name) const override;
     bool setPresetInfo(int index, const gui::PresetInfo &info) override;
+    bool movePreset(int index, const std::string &folder) override;
     bool presetFavorite(int index) const override;
     void setPresetFavorite(int index, bool on) override;
     std::vector<int> recentPresets() const override;
+    // Both rise only, so their sum changes whenever either does.
+    uint64_t presetsRevision() const override { return presets_.scans() + userSettingsRevision(); }
     std::vector<gui::PresetCategory> userCategories() const override;
     void addUserCategory(const gui::PresetCategory &category) override;
     void removeUserCategory(const std::string &name) override;
-    std::string presetBrowserPlace() const override;
-    void setPresetBrowserPlace(const std::string &place) override;
+    std::string presetAuthor() const override;
+    void setPresetAuthor(const std::string &author) override;
 
     // gui::Controller's settings, main thread.
     int oversampling() const override { return oversampling_.load(); }
@@ -130,6 +142,20 @@ public:
     void setMpe(bool on) override;
     int mpeBendRange() const override { return mpeBendRange_.load(); }
     void setMpeBendRange(int semitones) override;
+    bool offersTuning() const override { return true; }
+    bool mtsOn() const override { return mtsOn_.load(); }
+    void setMtsOn(bool on) override;
+    bool mtsContinuous() const override { return mtsContinuous_.load(); }
+    void setMtsContinuous(bool on) override;
+    gui::TuningStatus tuningStatus() const override;
+    void chooseTuning(bool mapping) override;
+    std::optional<std::string> loadTuningFile(const std::wstring &path) override;
+    // A host that lets the editor set its tempo stands in for a transport of the plugin's own: the synth always plays
+    // its own tempo there, and the title bar shows no H.
+    bool tempoSync() const override { return !hasTempo() && tempoSync_.load(std::memory_order_relaxed); }
+    void setTempoSync(bool on) override;
+    double ownTempo() const override { return ownTempo_.load(); }
+    void setOwnTempo(double bpm) override;
     // The editor's look is the user's settings file's (see usersettings.h).
     gui::EditorSettings editorSettings() const override {
         gui::EditorSettings settings;
@@ -139,8 +165,12 @@ public:
         settings.handleSize = userSettings.handleSize;
         settings.linkIntensity = userSettings.links;
         settings.gridIntensity = userSettings.grid;
+        settings.seqFull = userSettings.seqFull;
+        settings.tintedCards = userSettings.tintedCards;
         return settings;
     }
+    // In the user's web browser.
+    void openManual() override;
 
     // Every param's value now. Any thread. ParamValues is large (about 150 KB): valuesInto() fills one in place, kept
     // off the stack.
@@ -153,7 +183,11 @@ public:
 
     // Main thread, while inactive: allocates the voices, for the current voice limit and oversampling, and takes the
     // latency the host is told. False where there isn't the memory for them: the host is told so, and the plugin plays
-    // silence (see outOfMemory()) until an activate goes through.
+    // silence (see outOfMemory()) until an activate goes through. The activate of a restart the plugin asked for
+    // (restartPending()), coming soon after the deactivate, with no key or pedal holding a note (a key let go meanwhile
+    // would reach no voice) and finding the voices fit to run as they are (Synth::fits()), keeps them: the notes in
+    // their release and the sequencer's play on through it, their envelopes, the sequencer and the effects where they
+    // were, and only the latency is new. Any other ends the notes, which the next block reports.
     bool activate(double sampleRate);
     // Whether the last activate() found no memory, which leaves the voices unfit to run. Any thread.
     bool outOfMemory() const { return outOfMemory_.load(std::memory_order_relaxed); }
@@ -164,7 +198,16 @@ public:
     // How late the output would be from an activate() at `sampleRate` with the params as they are now, for a host that
     // asks while the plugin is inactive. Main thread.
     int latencyAt(double sampleRate) const;
-    void deactivate() { telemetry_.store(*noTelemetry_); } // from one made ahead, not a 45 KB one on the stack
+    // Main thread, as the host deactivates the plugin: the editor's telemetry stops, and the next activate() knows
+    // how long it has been inactive.
+    void deactivate() {
+        stopProcessing();
+        deactivatedAt_ = steadyMs();
+    }
+    // The host stops processing: the editor's telemetry stops. Audio thread, or main thread while not processing.
+    void stopProcessing() { telemetry_.store(*noTelemetry_); } // from one made ahead, not a 45 KB one on the stack
+    // Whether a restart the plugin asked for (see hostRequestRestart()) has yet to come. Any thread.
+    bool restartPending() const { return restartAskedFor_.load() != 0; }
     // Main thread, while not processing (or the audio thread, between blocks).
     void resetVoices() {
         if (!outOfMemory())
@@ -195,6 +238,9 @@ public:
     // played rather than part of the patch, so nothing is undone or marked changed. True when the param changed: the
     // caller then tells the host its new value, in its place in the block, as a param edit from the plugin.
     bool playModWheel(double value);
+    // Audio thread: a MIDI SysEx message from the host, F0 to F7. MTS SysEx (MIDI Tuning Standard) retunes the synth
+    // while no MTS-ESP master is connected (see MtsTuning); anything else is passed by.
+    void playSysEx(const uint8_t *data, size_t size) { mts_.sysEx(data, size); }
 
     // The state, the same bytes in either format: the patch, then (`settings`) the settings and the preset chunks.
     // Preset files leave out the settings, and loading one keeps them as they are. Main thread.
@@ -204,6 +250,12 @@ public:
     // Main thread: what hostRequestCallback() asks for. The data the audio thread found missing is built and
     // registered here (see DataRegistry::noteMissing()).
     void onMainThread();
+    // Main thread: what hostTimer() starts, every kTimerMs.
+    void onTimer();
+    static constexpr uint32_t kTimerMs = 100;
+    // How long a voice limit raised past the voices allocated is left to settle before the host is asked for a
+    // restart: a knob dragged or stepped, or a host stepping the param, asks once, for where it stops.
+    static constexpr int64_t kVoicesSettleMs = 500;
 
     // The Wavetable and Sample operators' file and folder dialogs, through the editor window, and the library.
     void chooseOperatorFile(int op, DataKind kind) override;
@@ -225,15 +277,9 @@ public:
     }
 
 protected:
-    void performBeginEdit(int index) override {
-        if (hostListed(index))
-            hostBeginEdit(index);
-    }
+    void performBeginEdit(int index) override;
     void performSetValue(int index, double value) override;
-    void performEndEdit(int index) override {
-        if (hostListed(index))
-            hostEndEdit(index);
-    }
+    void performEndEdit(int index) override;
     void performStepBegin() override;
     void performStepEnd() override;
     // Each setting written into the file as it is set, as the settings dialog's buttons and sliders set it.
@@ -244,11 +290,17 @@ protected:
         userSettings.handleSize = settings.handleSize;
         userSettings.links = settings.linkIntensity;
         userSettings.grid = settings.gridIntensity;
+        userSettings.seqFull = settings.seqFull;
+        userSettings.tintedCards = settings.tintedCards;
         writeUserSettings();
     }
     void requestEditorSize(uint32_t width, uint32_t height) override { hostResizeEditor(width, height); }
     uint64_t dataBlocks() const override { return synth_.registry().blocks(); }
     bool dataIdle() const override { return !inBlock_.load(); }
+    void keysCollapsedSet(bool collapsed) override {
+        userSettings.keysCollapsed = collapsed;
+        writeUserSettings();
+    }
 
     // How each format tells its host. Main thread, unless they say otherwise.
     // An edit in the editor (or a preset load) of param `index`, one hosts are given (see hostListed()): a gesture's
@@ -271,6 +323,8 @@ protected:
     virtual void hostRequestRestart() = 0;
     // Any thread: onMainThread(), soon.
     virtual void hostRequestCallback() = 0;
+    // Main thread: onTimer() every kTimerMs from now on (`on`), or no more. False when the format can't start one.
+    virtual bool hostTimer(bool on) = 0;
     // The virtual keyboard played a note, while the host may have stopped processing.
     virtual void hostRequestProcess() {}
 
@@ -280,14 +334,27 @@ protected:
     // Main thread: tells the host when the remote pages differ.
     void sectionsChanged();
 
+    // Main thread, once the plugin knows its host: in a host that lets the editor set its tempo, the synth's own tempo
+    // starts at the host's (fmvibe-uihost's --tempo).
+    void startAtHostTempo();
+
 private:
+    // The Import folder's folder a sysex file's presets go into (see importDx7()).
+    static std::string dx7Folder(const std::wstring &path);
+    std::wstring saveDx7Presets(const std::wstring &path);
     void applyPlayMode();
+    // Flush the audio thread's denormals to zero while a block is processed, and put its floating point back.
+    void beginDenormals();
+    void endDenormals();
     void playKeys();
-    void voiceLimitChanged();
+    // The voice limit changed. More voices than are allocated ask for a restart once the limit has settled (see
+    // kVoicesSettleMs), or at once when it is `settled` already (a state or a preset loaded). Thread-safe.
+    void voiceLimitChanged(bool settled = false);
     // A new oversampling factor takes a deactivate/activate, like more voices.
     void restartIfNeeded();
     // Asks the host for a restart when the voices, the oversampling or the latency need one, unless it was asked for
-    // this already. Thread-safe.
+    // this already; nothing while a voice limit is still settling (see voiceLimitChanged()), and the latency alone
+    // nothing while keys are held (see keysHeld_). Thread-safe.
     void askRestart();
     // The latency the params make now, at the rate and oversampling activate() took (see latency()).
     int latencyNow() const;
@@ -312,6 +379,10 @@ private:
         bool on;
         bool audition = false; // heard on its own (see Controller::auditionNote())
         int velocity = 100;    // MIDI's, 0-127
+        bool bend = false;     // the notes heard on their own bent `semitones` (see Controller::auditionBend())
+        double semitones = 0.0;
+        bool preview = false; // the Play button, `on` or off, from the pattern's step `from` (Controller::playSeqPreview())
+        double from = -1.0;
     };
 
     Synth synth_;
@@ -319,6 +390,22 @@ private:
     // deactivate/activate: what the restart was last asked for (the voices times 16 plus the factor, times 4096, plus
     // the latency), or 0. A host that doesn't restart is asked again once something else needs one.
     std::atomic<int> restartAskedFor_{0};
+    // Audio thread, each block: whether a key or a sustain pedal holds a note (see Synth::holdsKeys()). A restart for
+    // the latency alone waits while one does (latencyWaiting_), since a key let go while the plugin is inactive would
+    // reach no voice, and the activate keeps the voices only while none does; once they are all up, the audio thread
+    // has the main-thread callback ask for it (latencyDue_).
+    std::atomic<bool> keysHeld_{false};
+    std::atomic<bool> latencyWaiting_{false};
+    std::atomic<bool> latencyDue_{false};
+    // When a voice limit raised past the voices allocated will have settled, in steadyMs(), or 0: until then
+    // askRestart() asks for nothing, and onTimer() asks once it is past. Written by either thread.
+    std::atomic<int64_t> voicesSettleAt_{0};
+    // Main thread: how many of the editor's gestures on Voices are open (they hold the restart off), and whether
+    // hostTimer() is on.
+    int voicesGestures_ = 0;
+    bool timerOn_ = false;
+    // Main thread: when the host last deactivated the plugin (steadyMs()), -1 before it first did.
+    int64_t deactivatedAt_ = -1;
     // The latency the host was told at activate() (see latency()), and how late each part of it is at that rate: one
     // path up and down at 2, 4 and 8 times it, and the voices' decimator. Set on the main thread while inactive.
     std::atomic<int> latency_{0};
@@ -334,6 +421,14 @@ private:
     std::atomic<bool> outOfMemory_{false}; // see outOfMemory()
     std::atomic<bool> mpe_{false};
     std::atomic<int> mpeBendRange_{kDefaultMpeBendRange};
+    // MTS-ESP's tuning, this instance's client of it, and whether the synth plays it and retunes held notes as it
+    // changes (see Settings): likewise.
+    MtsTuning mts_;
+    std::atomic<bool> mtsOn_{false};
+    std::atomic<bool> mtsContinuous_{true};
+    // Whether the synth plays at the host's tempo, and its own while it doesn't (see Settings): likewise.
+    std::atomic<bool> tempoSync_{true};
+    std::atomic<double> ownTempo_{gui::kDefaultTempo};
     // Written by the audio thread (param events) and the main thread (editor,
     // state load), read by both, hence atomics. The audio thread works from a
     // copy taken at the start of each block, which the block's param events update.
@@ -343,6 +438,9 @@ private:
     // block copies values_ only when they differ. Whether the snapshot changed since the synth last rendered, which
     // has it work out again what follows from the params (see Synth::render()).
     std::atomic<uint64_t> valuesVersion_{1};
+    // Main thread, as a preset or Init replaces the patch, before its values are stored: the notes playing and the
+    // effects' tails stop at the next block (see Synth::silence()), rather than playing on into the new patch.
+    std::atomic<bool> silenceAsked_{false};
     uint64_t snapshotVersion_ = 0;
     bool snapshotChanged_ = true;
     // Stores a value outside a block, so the next block's snapshot takes it; storing many at once, valuesChanged()
@@ -373,7 +471,8 @@ private:
     const std::unique_ptr<const Telemetry> noTelemetry_ = std::make_unique<const Telemetry>(); // what nothing playing shows
     std::atomic<bool> editorOpen_{false};
     std::atomic<bool> idleLfosShown_{false}; // see setIdleLfosShown()
-    // The tempo the synth played the last block at (the host's), 0 before the first: what a preset saved records.
+    // The tempo the synth played the last block at (the host's, or its own), 0 before the first: what a preset saved
+    // records.
     std::atomic<double> playedTempo_{0.0};
     std::atomic<int> scopeOp_{-1}; // what the editor's scope shows (see Controller::setScope())
     std::atomic<int> scopeCycles_{2};

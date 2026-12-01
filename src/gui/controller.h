@@ -11,6 +11,7 @@
 #include <cmath>
 #include <memory>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,14 +35,17 @@ static_assert(std::size(kSeqSnapNames) == std::size(kSeqSnaps));
 // What the lane under the roll shows: the notes' velocities or chances, or the pattern's pitch bend, mod wheel or a
 // macro's curve (see SeqCurve). Stored by number: only append.
 enum class SeqLane { Velocity, Chance, Bend, ModWheel, Macro1, Count = Macro1 + kMacros };
+constexpr bool seqLaneMacro(SeqLane lane) { return lane >= SeqLane::Macro1; }
 
 // What the lower half of an operator's page shows, one for every operator. Saved by number, so the tabs' order on
-// the page (Envelope, Unison, Warp, Inputs) is layout.h's opTab(). Warp is the WARP tab (its scope, warps and note
+// the page (Envelope, Unison, Warp, Inputs, Keys) is layout.h's opTab(). Warp is the WARP tab (its scope, warps and note
 // sync); Scope, which had a tab of its own, shows it too, so a layout saved on it opens WARP. A noise operator shows
 // its spectrum in Unison's place, and its envelope in Warp's (noise has no cycle to show, warp or sync).
-// Source, added later, is a Wavetable operator's TABLE tab and a Sample operator's SAMPLE tab (see layout.h's
-// opTab()); another operator shows its envelope there. Stored in the layout by number: only append.
-enum class InspectorTab { Unison, Envelope, Scope, Inputs, Warp, Source, Count };
+// Stored in the layout by number: only append.
+// Keys is keyboard level scaling: the operator's level across the keys. Source, added later, is a Wavetable
+// operator's TABLE tab and a Sample operator's SAMPLE tab (see layout.h's opTab()); another operator shows its envelope
+// there.
+enum class InspectorTab { Unison, Envelope, Scope, Inputs, Warp, Keys, Source, Count };
 
 // How many of the operator's cycles the scope shows across.
 constexpr int kScopeCycleChoices[] = {1, 2, 4};
@@ -119,6 +123,8 @@ inline int prefixCategory(std::string_view name) {
     return -1;
 }
 // Editor state that isn't a param but is saved with the patch.
+constexpr size_t kMaxMacroName = 24; // bytes of a macro's name, as the state saves it
+
 struct UiLayout {
     // Node positions in the routing graph, 0..1 within the graph area: the operators' circles, and the boxes of the
     // filters and then the shapers. Default: on the points of the grid Ctrl+drag snaps to (the centers of its 12 x 5
@@ -135,16 +141,19 @@ struct UiLayout {
     std::array<int, kMaxSources> sourceOrder = identitySourceOrder();
     RoutingView view = RoutingView::Graph;
     float zoom = 1.0f;       // editor size relative to the default, before DPI scaling
-    bool sourcesCollapsed = false; // the modulation panel shows only its title row; the editor is shorter
+    // Retired: the modulation panel collapsed to its title row once, and no longer does. Kept for its place in the
+    // layout chunk, read and written and otherwise left alone.
+    bool retiredSourcesCollapsed = false;
     bool keysCollapsed = false;    // the keyboard panel shows only its top row, without the wheels and keys
     // Routes (param indices) that keep their wire at 0 %, so modulation can still be dropped on
     // them. A route joins once it is on, and leaves only when it is disconnected.
     std::vector<int> keptRoutes;
-    // How many lines the shape editor's grid has across and up and down; Ctrl snaps to them.
+    // How many lines the shape editor's grid has across and up and down; Ctrl snaps to them. 8 x 8 to begin with.
     // Like the zoom, it belongs to the editor, not the patch: presets leave it alone.
-    int shapeGridX = 16;
+    int shapeGridX = 8;
     int shapeGridY = 8;
-    // The macros' names, empty for "Macro 1" and so on: part of the patch, like the node places.
+    // The macros' names, empty for "Macro 1" and so on: part of the patch, like the node places. UTF-8, at most
+    // kMaxMacroName bytes (whole characters), as the state saves them.
     std::array<std::string, kMacros> macroNames{};
     // The effect slots' and source places' cards folded to a narrow strip, a bit each; saved with the patch,
     // but not undone.
@@ -178,32 +187,43 @@ struct UiLayout {
     // The splits' containers in the row folded to a narrow strip, a bit each; saved with the patch, but not undone.
     uint32_t splitsFolded = 0;
     // The SEQ view's roll: whether a click draws (rather than selects), the grid it snaps to (kSeqSnaps), the lane it
-    // shows, the lowest pitch it shows, and whether it shows only the scale's rows. They belong to the editor, like the
-    // shape editor's grid.
+    // shows, the lowest pitch it shows, whether it shows only the scale's rows, and whether a click bends notes (the
+    // Bend tool, over seqDraw). They belong to the editor, like the shape editor's grid.
     bool seqDraw = false;
     int seqSnap = 3; // 1/16
     SeqLane seqLane = SeqLane::Velocity;
     int seqLow = 48;
     bool seqFold = false;
-    // The tempo the patch was last saved as a preset at, in BPM (the host's, whatever host it was), 0 for none (a
-    // preset saved before it was kept, Init). A host that lets the editor set the tempo (see Controller::hasTempo())
-    // takes it up as the preset loads, so a sequencer pattern plays at the tempo it was made at; a plugin host's tempo
-    // stays its own. Part of the patch, like the node places, but not undone.
+    bool seqBend = false;
+    // The tempo the patch was last saved as a preset at, in BPM (the one it played at, whatever host it was), 0 for
+    // none (a preset saved before it was kept, Init). The synth's own tempo (see Controller::ownTempo()) and a host
+    // that lets the editor set the tempo (see Controller::hasTempo()) take it up as the preset loads, so a sequencer
+    // pattern plays at the tempo it was made at; a plugin host's tempo stays its own. Part of the patch, like the node
+    // places, but not undone.
     float savedTempo = 0.0f;
     // What the preset says about itself (see PresetInfo). Part of the patch, but not undone: it changes as a preset is
     // saved, or its info edited.
     PresetInfo presetInfo;
+    // The names of the files the patch's own tuning came from (see TuningParam): its scale's and its keyboard
+    // mapping's, each the file's name without its extension, as the overflow menu shows them; empty for none. Part of
+    // the patch, undone with the tuning. UTF-8, at most kMaxTuningName bytes (whole characters).
+    std::string tuningName;
+    std::string mappingName;
+    // The nodes hidden from the routing graph while they are off, a bit each (see graphNodes()): a node switched off
+    // that is still wired shows dim in its place, until its menu's Hide docks it as a ghost under OUT. Switching it
+    // on again clears its bit. Part of the patch, like the node places.
+    uint32_t hiddenNodes = 0;
     // The wave each operator's source list goes back to on Wave, from Wavetable or Sample: the last plain wave it had
     // (Sine to begin with). Part of the patch, like the node places.
     std::array<int, kOps> plainWave{};
 };
+constexpr size_t kMaxTuningName = 64;
 
-// What a preset or Init leaves as it is, taken from the layout before it: how big the editor is, which panels are
-// collapsed, the shape editor's grid, the operator page's tab and the scope's cycles, and the view shown (the routing
+// What a preset or Init leaves as it is, taken from the layout before it: how big the editor is, whether the keyboard
+// strip is collapsed, the shape editor's grid, the operator page's tab and the scope's cycles, and the view shown (the routing
 // view's tab, and the FX view's row or graph). A host's project brings them all back.
 inline void keepEditorLayout(UiLayout &to, const UiLayout &from) {
     to.zoom = from.zoom;
-    to.sourcesCollapsed = from.sourcesCollapsed;
     to.keysCollapsed = from.keysCollapsed;
     to.shapeGridX = from.shapeGridX;
     to.shapeGridY = from.shapeGridY;
@@ -218,6 +238,7 @@ inline void keepEditorLayout(UiLayout &to, const UiLayout &from) {
     to.seqLane = from.seqLane;
     to.seqLow = from.seqLow;
     to.seqFold = from.seqFold;
+    to.seqBend = from.seqBend;
 }
 
 // How many empty modulations the MODS view keeps at most.
@@ -288,13 +309,45 @@ inline double clampTempo(double bpm) {
     return std::round(std::clamp(bpm, kMinTempo, kMaxTempo) * 100.0) / 100.0;
 }
 
-// A preset in the library: a factory preset, built in, or a .fmv file in the preset folder or one of its subfolders.
+// Where the user manual is online, the released version's (as the README links it).
+inline constexpr const char *kManualUrl = "https://pcdlin.github.io/FMVibe/manual.html";
+
+// A preset in the library: a factory preset, built in, or a .fmv file in the preset folder (User) or the Import folder
+// beside it, or one of their subfolders.
 struct PresetEntry {
     std::string name;   // the file's name without .fmv, or the factory preset's
-    std::string folder; // the subfolder it is in, its parts joined by '/', "" at the top (and for a factory preset)
+    std::string folder; // the folder it is in (see kImportFolder), "" at the preset folder's top (and for a factory preset)
     bool factory = false;
     PresetInfo info;    // as its file has it
 };
+
+// A folder of the library is named by its parts joined by '/', from the preset folder (User, "" itself). The Import
+// folder, beside the preset folder (where Import sysex saves the presets of DX7 voices, see PluginCore::importDx7()), is
+// named kImportFolder, and its subfolders with that as their first part (":import/rom1a"). No folder of the preset folder
+// has that name: a name can't hold ':' (see PresetLibrary::validName()).
+inline constexpr std::string_view kImportFolder = ":import";
+// Whether `folder` is the Import folder or one of its subfolders.
+inline bool importFolder(std::string_view folder) {
+    return folder.starts_with(kImportFolder) &&
+           (folder.size() == kImportFolder.size() || folder[kImportFolder.size()] == '/');
+}
+// Whether `folder` is one at the top of the library's tree, which can't be renamed or deleted: User or Import.
+inline bool rootFolder(std::string_view folder) { return folder.empty() || folder == kImportFolder; }
+// Whether the folder `f` is `folder` or in it: the preset folder ("") holds its own subfolders, not Import's.
+inline bool folderHolds(std::string_view folder, std::string_view f) {
+    if (folder.empty())
+        return !importFolder(f);
+    return f.starts_with(folder) && (f.size() == folder.size() || f[folder.size()] == '/');
+}
+// A folder as it sorts: each folder right after the one it is in, by name whatever the case, and Import's after all of
+// the preset folder's.
+std::string folderSortKey(const std::string &folder);
+// A folder as the editor names it in full: User or Import, then its parts, " / " between them.
+std::string folderLabel(const std::string &folder);
+
+// The file dialogs a host window opens for the presets: Load's and Save's (a preset's file), and the overflow menu's
+// Import sysex (a DX7 sysex file, see PluginCore::importDx7()).
+enum class PresetDialog { Load, Save, ImportDx7 };
 
 // The preset library and the patch as a file: what the preset bar, the preset browser and the Save dialog need from
 // the plugin, reached through Controller::presetStore(). Main thread only. Which preset the patch is, and whether it
@@ -309,8 +362,14 @@ public:
     virtual void resetPreset() = 0;
     virtual bool loadPreset(const std::wstring &path) = 0;
     virtual bool savePreset(const std::wstring &path) = 0;
-    // Asks the host window for a file dialog; the result comes back through load/savePreset.
-    virtual void choosePreset(bool save) = 0;
+    // Asks the host window for a file dialog; the result comes back through loadPreset(), savePreset() or importDx7().
+    virtual void choosePreset(PresetDialog dialog) = 0;
+    // Imports DX7 sysex files: each one's voices saved as presets, and the first voice saved loaded. How many of the
+    // files had their voices saved (0 where none could be).
+    virtual int importDx7(const std::vector<std::wstring> &) { return 0; }
+    // The folder importDx7() would save a sysex file's presets into (such as ":import/rom1a"), where it exists
+    // already, so the import overwrites what it holds; else empty.
+    virtual std::string existingDx7Folder(const std::wstring &) const { return {}; }
     // Whether presets are files that can be written (not in the browser demo, whose dialog only says so).
     virtual bool writesPresetFiles() const { return true; }
     // Whether Save can write over the patch's preset file: there is one (not Init), and it isn't a factory preset's,
@@ -328,12 +387,12 @@ public:
     virtual std::string presetName() const = 0;
     virtual bool loadPresetAt(int index) = 0;
     virtual std::wstring presetFolder() const = 0;
-    // Shows the preset folder's subfolder `folder` (its parts joined by '/', "" the preset folder) in Explorer.
+    // Shows the library's folder `folder` (see kImportFolder: "" the preset folder) in Explorer.
     virtual void openPresetFolder(const std::string &) {}
     // Shows the preset's file in Explorer, picked: not a factory preset's, which has none.
     virtual void showPresetFile(int) {}
-    // The preset folder's subfolders, as the last scan found them, empty ones too: each its parts joined by '/', every
-    // folder after the one it is in, by name.
+    // The preset folder's subfolders, then the Import folder (kImportFolder) and its subfolders where it is there, as
+    // the last scan found them, empty ones too: every folder after the one it is in, by name (see folderSortKey()).
     virtual std::vector<std::string> presetFolders() const { return {}; }
     // Makes the subfolder `folder` (its parts joined by '/') and scans again; false if it can't be made.
     virtual bool makePresetFolder(const std::string &) { return false; }
@@ -348,20 +407,26 @@ public:
     // Writes `info` into the file of the library's preset `index`, leaving its sound alone (and the patch, though it
     // is that preset: only its info then changes, as the file's). Not a factory preset's.
     virtual bool setPresetInfo(int, const PresetInfo &) { return false; }
+    // Moves the file of the library's preset `index` into the subfolder `folder`, replacing a preset of its name there,
+    // and scans again: the patch, a favorite and a recent preset that are that preset follow it. Not a factory
+    // preset's. False if it can't.
+    virtual bool movePreset(int, const std::string &) { return false; }
+    // The author the user typed into the Save sheet last, kept in their settings: a preset without one starts with it.
+    virtual std::string presetAuthor() const { return {}; }
+    virtual void setPresetAuthor(const std::string &) {}
     // The user's favorite presets and the ones loaded last (the last first), by entry: kept in the user's settings.
     virtual bool presetFavorite(int) const { return false; }
     virtual void setPresetFavorite(int, bool) {}
     virtual std::vector<int> recentPresets() const { return {}; }
+    // A number that changes whenever the presets listed, the favorite and recent ones or the user's categories may have
+    // changed, another instance's edits among them: what the editor keeps of them is worked out again then.
+    virtual uint64_t presetsRevision() const { return 0; }
     // The user's own categories, kept in their settings after the built-in ones (see kPresetCategories).
     virtual std::vector<PresetCategory> userCategories() const { return {}; }
     virtual void addUserCategory(const PresetCategory &) {}
     // Takes one of them out of the list by its name; the presets in it keep it (and show it as a category the list
     // doesn't know).
     virtual void removeUserCategory(const std::string &) {}
-    // Where the preset browser opens: the sidebar's entry picked last ("all", "favorites", "recent", "factory", or
-    // "folder:" and the folder, "" the preset folder itself), kept in the user's settings; "" for none yet.
-    virtual std::string presetBrowserPlace() const { return {}; }
-    virtual void setPresetBrowserPlace(const std::string &) {}
 };
 
 // The preset store of a host without files: an empty library, nothing to load or save, and Init leaving the patch as
@@ -372,7 +437,7 @@ public:
     void resetPreset() override {}
     bool loadPreset(const std::wstring &) override { return false; }
     bool savePreset(const std::wstring &) override { return false; }
-    void choosePreset(bool) override {}
+    void choosePreset(PresetDialog) override {}
     bool writesPresetFiles() const override { return false; }
     bool presetWritable() const override { return false; }
     void rescanPresets() override {}
@@ -411,6 +476,12 @@ struct EditorSettings {
     // How strongly the SEQ view's roll draws its grid lines, 0 (none) to 1; kDefaultGridIntensity to begin with, the
     // lines as they were before it could be set.
     double gridIntensity = kDefaultGridIntensity;
+    // Whether the SEQ view shows at its full size, over the modulation panel too, or at its half size, over the panels'
+    // row alone (see SeqPanel::full()); full to begin with.
+    bool seqFull = true;
+    // Whether a theme whose cards go without an outline (Spectrum, Porcelain) tints each effect's and source's card with
+    // its own color, as it did before cards were plain; off (plain cards) to begin with.
+    bool tintedCards = false;
 
     // Each held to its range, as Controller::setEditorSettings() stores them. A hue below 0 stays as it is: any such
     // is the theme's own (the settings dialog sets -1), and one the user's settings file holds is written back as read.
@@ -447,6 +518,16 @@ struct UndoStep {
     std::vector<int> seqPickedBefore, seqPickedAfter;
 };
 
+// Where the synth's tuning comes from (see Controller::tuningStatus()): nowhere, standard tuning (12-TET), an MTS-ESP
+// master plugin, MTS SysEx the plugin was sent while neither a master nor the patch tunes it, or the patch's own tuning
+// (a tuning file loaded into it); and the scale's name, as the master, the SysEx or the file names it.
+enum class TuningSource { Standard, Master, SysEx, Patch };
+struct TuningStatus {
+    TuningSource source = TuningSource::Standard;
+    std::string scale;
+    bool operator==(const TuningStatus &) const = default;
+};
+
 class Controller;
 
 // The editor's undo history: the steps it undoes and redoes, the one being recorded, and the preset the patch is,
@@ -463,7 +544,8 @@ public:
     // Each gesture is an undo step, unless a beginStep() around it groups it with others. While a three-band
     // dynamics is linked, an edit of one band's threshold, ratio or gain is made to every band's (see linkedBands()).
     // An edit of a three-band split's crossover that takes it past the other pushes that one along, a third of an
-    // octave away, in the same gesture (see crossoverPartner()).
+    // octave away, in the same gesture (see crossoverPartner()). An edit of Bend Range takes along the Pitch Bend's
+    // modulations of a fixed operator's Pitch that bend it as far as Bend Range (see bendFollowers()).
     void beginEdit(int index);
     void setValue(int index, double value);
     void endEdit(int index);
@@ -511,6 +593,14 @@ private:
     int crossoverPartner(int index) const;
     // Where the other crossover goes for `index` set to `value`: pushed a third of an octave past it, or as it is.
     double pushedCrossover(int index, double value) const;
+    // For an edit of Bend Range, the depths of the Pitch Bend's modulations of a fixed operator's Pitch that bend it as
+    // far as Bend Range bends the rest (as an imported DX7 voice's do, see dx7::toPatch()), so that they keep doing so;
+    // none for any other param. A depth set to bend it otherwise is left alone.
+    std::vector<int> bendFollowers(int index) const;
+    // Such a depth for Bend Range at `range`, its sign kept (bending up where it was at 0).
+    static double bendDepth(double depth, double range);
+    // Sets those depths for Bend Range going to `value` (before it does).
+    void followBend(int index, double value);
     void apply(const UndoStep &step, bool forward);
 
     Controller &controller_;
@@ -524,6 +614,7 @@ private:
     uint64_t patchLoads_ = 0;    // see patchLoads()
     std::wstring preset_;        // see presetFile()
     bool presetSet_ = false;     // setPreset() was called in the open step
+    std::vector<int> bendGesture_; // the depths a gesture on Bend Range took along (see bendFollowers())
 };
 
 // What the editor needs from the plugin: the params and their edits, the telemetry, the layout, the keyboard and the
@@ -565,6 +656,9 @@ public:
     // The editor's window would be this size (physical pixels): the plugin asks its host to resize it (see
     // Editor::followDpi()). A host that won't leaves it as it is.
     virtual void requestEditorSize(uint32_t, uint32_t) {}
+    // The user collapsed or opened the keyboard panel (UiLayout::keysCollapsed, set already): the plugin keeps it in the
+    // user's settings, so that a new instance opens with the panel as it was left last.
+    virtual void keysCollapsedSet(bool) {}
 
     // The virtual keyboard: a MIDI note number (60 is middle C) at a MIDI velocity (0-127; a note off ignores it).
     // (Its bend wheel is the Pitch Bend param, edited.)
@@ -572,6 +666,14 @@ public:
     // A note the SEQ view plays to be heard (a key or a note clicked in its roll): that note alone, never the
     // sequencer's pattern, as the keyboard's would in Key or Latch. At velocity 100.
     virtual void auditionNote(int note, bool on) { playNote(note, on, 100); }
+    // The notes heard so, bent `semitones` from their pitch (a note bend's point dragged in the SEQ view), until the next
+    // is heard. A Controller that can't bend them plays them unbent.
+    virtual void auditionBend(double) {}
+    // The SEQ view's Play button: the sequencer plays its pattern from the loop's start, or from the pattern's step
+    // `from` (the first note picked in the roll; -1 for none), as written but for Octave and Transpose, whatever Play
+    // says, until turned off (the keys playing notes meanwhile, as without it). The telemetry's seqPreview says whether
+    // it plays: the sequencer switched off or the plugin reset stops it.
+    virtual void playSeqPreview(bool, double /*from*/ = -1.0) {}
     // The operator whose output the scope shows (-1 while no scope is shown, so the audio thread captures nothing),
     // over how many of its cycles.
     virtual void setScope(int op, int cycles) = 0;
@@ -584,6 +686,8 @@ public:
     // Whether the patch is a preset file (not Init), and whether it changed since (see UndoHistory::patchEdited()).
     bool presetHasFile() const { return !history_.presetFile().empty(); }
     bool patchEdited() const { return history_.patchEdited(); }
+    // That file, for telling whether the patch became another preset (see UndoHistory::presetFile()).
+    const std::wstring &patchFile() const { return history_.presetFile(); }
     // Whether the current preset is a factory preset, built in (its info can't be changed, nor its file shown).
     bool presetFactory() { return presetHasFile() && !presetStore().presetWritable(); }
     // Writes the patch over its preset's file, as Save does.
@@ -601,17 +705,49 @@ public:
     virtual void setMpe(bool on) = 0;
     virtual int mpeBendRange() const = 0;
     virtual void setMpeBendRange(int semitones) = 0;
+    // MTS-ESP microtuning: whether the synth plays in the tuning an MTS-ESP master gives it (or MTS SysEx, while no
+    // master is connected), and whether a held note follows the tuning as it changes or keeps the one it started in.
+    // Off, and continuous, to begin with.
+    // A host without MTS-ESP (the browser demo) offers none: the settings' TUNING shows it, its buttons disabled.
+    virtual bool offersTuning() const { return false; }
+    virtual bool mtsOn() const { return false; }
+    virtual void setMtsOn(bool) {}
+    virtual bool mtsContinuous() const { return true; }
+    virtual void setMtsContinuous(bool) {}
+    // Where the synth's tuning comes from now, and its scale's name (see TuningStatus).
+    virtual TuningStatus tuningStatus() const { return {}; }
+    // A tuning of the patch's own, from a file, which presets keep (see tuningedits.h): opening the file dialog for a
+    // scale or tuning (.scl, .ascl, .tun) or, `mapping`, a keyboard mapping (.kbm) over the patch's scale. A host
+    // without files (the browser demo) tells the user so instead.
+    virtual void chooseTuning(bool mapping) { (void)mapping; }
+    // The file the dialog picked loaded into the patch, as its extension says what it holds (one undo step): nothing
+    // on success, else what to tell the user.
+    virtual std::optional<std::string> loadTuningFile(const std::wstring &path) {
+        (void)path;
+        return std::nullopt;
+    }
     // The editor's look (see EditorSettings). Unlike the settings above it is the user's: every FMVibe editor uses it,
     // whichever project it is in. Set, it is held to its ranges first, then stored.
     virtual EditorSettings editorSettings() const = 0;
     void setEditorSettings(const EditorSettings &settings) { storeEditorSettings(settings.clamped()); }
-    // The tempo, for a host that stands in for a transport and lets the editor set it (the browser demo, and
-    // fmvibe-uihost through FMVibe's own host extension, see src/hosttempo.h): the editor then shows it in the title
-    // bar, to drag, scroll or type. A plugin host's tempo is its own, and the editor shows none. In BPM, kMinTempo to
-    // kMaxTempo, in hundredths (see clampTempo()).
+    // The host's tempo, for a host that stands in for a transport and lets the plugin set it (the browser demo, and
+    // fmvibe-uihost through FMVibe's own host extension, see src/hosttempo.h). There the synth always plays its own
+    // tempo, which the host's follows, and the title bar shows no H. A plugin host's tempo is its own, which the title
+    // bar shows as the synth last played it while the synth follows it. In BPM, kMinTempo to kMaxTempo, in hundredths
+    // (see clampTempo()).
     virtual bool hasTempo() const { return false; }
     virtual double tempo() const { return kDefaultTempo; }
     virtual void setTempo(double) {}
+    // Whether the synth plays at the host's tempo (the title bar's H, on to begin with; never in a host that lets the
+    // editor set its tempo), and the tempo of its own it plays at while it doesn't, which the title bar's tempo drags,
+    // scrolls and types. Settings of the instance, saved with the host's project, which an edit marks changed but
+    // doesn't undo; a preset loaded sets the tempo of its own to the one it was saved at. In BPM, as above.
+    virtual bool tempoSync() const { return true; }
+    virtual void setTempoSync(bool) {}
+    virtual double ownTempo() const { return kDefaultTempo; }
+    virtual void setOwnTempo(double) {}
+    // Opens the user manual, online at kManualUrl (the settings dialog's book button).
+    virtual void openManual() {}
 
     // The tables and samples the Wavetable and Sample operators play (see DataStore), by key: a factory table is made
     // as it is first asked for; null for a key the patch doesn't hold.

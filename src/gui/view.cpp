@@ -8,6 +8,7 @@
 #include "lists.h"
 #include "routing.h"
 #include "theme.h"
+#include "tuningedits.h"
 #include "../effects.h"
 #include "../filter.h"
 #include "../uistrings.h"
@@ -43,7 +44,7 @@ constexpr Str kFxTitles[] = {Str::FxTitleShaper, Str::FxTitleDelay, Str::FxTitle
                              Str::FxTitleFilter, Str::FxTitleCompressor, Str::FxTitleMultiComp, Str::FxTitleReverb,
                              Str::FxTitlePhaser, Str::FxTitleFlanger, Str::FxTitleFreqShifter, Str::FxTitleDisperser,
                              Str::FxTitleWidener, Str::FxTitleMultiDyn, Str::FxTitleAmp, Str::FxTitleUtility,
-                             Str::FxTitleChorus};
+                             Str::FxTitleChorus, Str::FxTitleLoFi};
 static_assert(std::size(kFxTitles) == static_cast<size_t>(FxType::Count) - 1);
 const char *fxTitle(FxType type) {
     return type == FxType::None ? "" : tr(kFxTitles[static_cast<int>(type) - 1]);
@@ -51,6 +52,10 @@ const char *fxTitle(FxType type) {
 } // namespace detail
 
 namespace {
+// A file of the patch's own tuning as the overflow menu names it: its name, or Unnamed scale.
+std::string loadedName(const std::string &name) {
+    return name.empty() ? std::string(tr(Str::SettingsMtsUnnamed)) : name;
+}
 constexpr Str kMcBandNames[kMcBands] = {Str::BandButtonLow, Str::BandButtonMid, Str::BandButtonHigh};
 constexpr Str kViewNames[] = {Str::ViewRouting, Str::ViewMatrix, Str::ViewFx, Str::ViewMods, Str::ViewSeq};
 static_assert(std::size(kViewNames) == std::size(kViewTabs));
@@ -134,6 +139,25 @@ bool meterClipped(const Telemetry &t) {
 
 bool isSourcePower(int param) {
     return sourceFieldOf(param) == SourceParam::Enabled;
+}
+
+// A type list's icon (a shaper's curve, the reverb's algorithm, the amp's model, a MIDI source's input), for `value`,
+// in a box about 16 x 10 as an LFO shape's; none for the amp's cabinets, whose names say their speakers and need the
+// room.
+bool hasTypeIcon(int param) {
+    const FxParam field = fxFieldOf(param);
+    return isClipMode(param) || isMidiInput(param) || field == FxParam::ReverbType || field == FxParam::AmpModel;
+}
+void typeIcon(Canvas &c, Rect r, int param, int value, Color color) {
+    const FxParam field = fxFieldOf(param);
+    if (isClipMode(param))
+        clipModeIcon(c, r, static_cast<ClipMode>(value), color);
+    else if (isMidiInput(param))
+        midiInputIcon(c, r, static_cast<MidiInput>(value), color);
+    else if (field == FxParam::ReverbType)
+        reverbTypeIcon(c, r, static_cast<ReverbType>(value), color);
+    else if (field == FxParam::AmpModel)
+        ampModelIcon(c, r, static_cast<AmpModel>(value), color);
 }
 
 // An LFO shape's icon, as its list shows it, in a box about 16 x 10.
@@ -286,7 +310,7 @@ Point envSegmentPoint(const EnvShape &s, int segment, double t, double curve, do
 } // namespace
 
 float View::heightFor(const UiLayout &layout) {
-    return keyboardPanel(keyboardTop(layout.sourcesCollapsed), layout.keysCollapsed).bottom() + 16.0f;
+    return keyboardPanel(keyboardTop(), layout.keysCollapsed).bottom() + 16.0f;
 }
 
 View::View(Controller &controller)
@@ -468,10 +492,12 @@ Color View::listColor(int param) const {
         return kAccent;
     if (routeModeFrom(param) >= 0)
         return routeColor(routeModeFrom(param), routeModeTo(param));
-    if (isLfoShape(param) || isMidiInput(param))
+    if (isLfoShape(param) || isMidiInput(param) || isCurveClock(param))
         return kSourceColors[sourceOf(param)];
     if (isSplitSlope(param))
         return splitColor();
+    if (isEnvClock(param)) // an operator's, as its drawn envelope is
+        return kAccent;
     return shaperOf(param) >= 0 ? kShaperColor : fxSlotOf(param) >= 0 ? fxColor(fxSlotOf(param)) : kFilterColor;
 }
 
@@ -482,7 +508,16 @@ int View::listShown(int param) const {
     }
     if (isFilterSlope(param))
         return playedSlope(static_cast<FilterType>(std::lround(value(slopeTypeParam(param)))), filterSlope(value(param)));
+    if (isCurveClock(param)) // the mode the Curve's switches make
+        return static_cast<int>(lfoClockOf(sourceOf(param)));
     return static_cast<int>(std::lround(value(param)));
+}
+
+void View::pickListValue(int param, int to) {
+    if (isCurveClock(param))
+        setLfoClock(sourceOf(param), static_cast<LfoClock>(to));
+    else
+        edit(param, to);
 }
 
 bool View::listItemFits(int param, int item) const {
@@ -491,23 +526,28 @@ bool View::listItemFits(int param, int item) const {
     return !isFilterSlope(param) || slopeFits(static_cast<FilterType>(std::lround(value(slopeTypeParam(param)))), item);
 }
 
-void View::stepList(int param, int dir) {
+bool View::listOpenFor(const Widget &w) const {
+    return listMenu_ == w.param && listModel_ == isModelList(w) && listEditor_ == (w.a == kEditorList);
+}
+
+void View::stepList(int param, int dir, bool model) {
     // From the entry shown (from the list's end, for a value it doesn't offer) to the next one it can pick that way,
-    // round its ends, as a pick from the list would: one undo step, the list closed.
-    const int items = listCount(param);
+    // round its ends, as a pick from the list would: one undo step, the list closed. A filter's type steps along its
+    // families, keeping the model where the family has it, and its Model list along the family's models.
     const int shown = listShown(param);
+    const int items = listItems(param, shown, model);
     int at = dir > 0 ? -1 : items;
     for (int item = 0; item < items; ++item)
-        if (listItemValue(param, item) == shown)
+        if (listItemValue(param, item, shown, model) == shown)
             at = item;
     listMenu_ = -1;
     for (int k = 1; k <= items; ++k) {
         const int item = ((at + dir * k) % items + items) % items;
-        const int to = listItemValue(param, item);
+        const int to = listItemValue(param, item, shown, model);
         if (!listItemFits(param, to))
             continue;
         if (to != shown)
-            edit(param, to);
+            pickListValue(param, to);
         // An LFO holding the retired Custom shape (a state can) goes back to its size as it takes another, as a pick does.
         if (isLfoShape(param))
             shapes_.narrow(sourceOf(param));
@@ -528,6 +568,14 @@ bool View::inspectorCovered() const {
     return inspector_.covered();
 }
 
+bool View::sourcesHidden() const {
+    return seq_.wide() && seq_.full();
+}
+
+Rect View::panelsBand() const {
+    return sourcesHidden() ? kSeqBand : kPanelsBand;
+}
+
 void View::showView(RoutingView view) {
     controller_.layout().view = view;
     for (Panel *panel : panels_) // their menus (the MODS view's), opened on what showed before
@@ -546,6 +594,7 @@ std::optional<Widget> View::dwellTarget(const std::optional<Widget> &at) const {
     const RoutingView view = controller_.layout().view;
     switch (at->kind) {
     case Kind::ViewTab:
+    case Kind::OpTab: // the operator page's
         return at;
     case Kind::NodeTab: // the inspector's tab of a node
         return Widget{Kind::Node, {}, -1, at->a};
@@ -554,7 +603,7 @@ std::optional<Widget> View::dwellTarget(const std::optional<Widget> &at) const {
         if (view != RoutingView::Graph)
             return std::nullopt;
         return Widget{Kind::Node, {}, -1, at->a};
-    case Kind::MatrixLabel: // a row's or column's name in the matrix, not one of the INPUTS tab's rows
+    case Kind::MatrixLabel: // a row's or column's name in the matrix, not one of the I/O tab's rows
         if (view != RoutingView::Matrix || kInspector.contains(at->rect.center()))
             return std::nullopt;
         return Widget{Kind::Node, {}, -1, at->a};
@@ -574,6 +623,12 @@ bool View::dwellStep() {
             return false;
         modList_.reset(); // a pill's, of the view it leaves
         showView(static_cast<RoutingView>(w.a));
+        return true;
+    }
+    if (w.kind == Kind::OpTab) {
+        if (layout.opTab == static_cast<InspectorTab>(w.a))
+            return false;
+        layout.opTab = static_cast<InspectorTab>(w.a);
         return true;
     }
     if (layout.selectedNode == w.a)
@@ -643,6 +698,8 @@ float View::scrollLength(ScrollArea area) const {
 }
 
 bool View::sourceMenuShown() const {
+    if (sourcesHidden()) // the SEQ view over the panel
+        return false;
     if (sourceMenuAt_.x < 0.0f) // under + SOURCE, while there is a free place
         return sourceShadow();
     return sourceShadowCard().has_value();
@@ -661,7 +718,7 @@ bool View::sourceShadow() const {
 std::optional<Rect> View::sourceShadowCard() const {
     const std::vector<int> shown = sourcesShown();
     const float place = sourceOffset(shown, shown.size()) - sourceScroll();
-    if (!sourceShadow() || controller_.layout().sourcesCollapsed || !onScreen(place, kVisibleCards, kSourceShadowSpan))
+    if (!sourceShadow() || sourcesHidden() || !onScreen(place, kVisibleCards, kSourceShadowSpan))
         return std::nullopt;
     return sourceCard(place, kSourceShadowSpan);
 }
@@ -728,8 +785,8 @@ bool View::edgeScroll() {
     if (!handle && !card)
         return false;
     const Point p = drag_.now;
-    if (!controller_.layout().sourcesCollapsed) {
-        const float speed = edgePull(modPanel(false), p, card ? std::optional(drag_.start.x) : std::nullopt);
+    if (!sourcesHidden()) {
+        const float speed = edgePull(kModPanel, p, card ? std::optional(drag_.start.x) : std::nullopt);
         if (speed != 0.0f) {
             const float before = scrollFirst(ScrollArea::Sources);
             setScroll(ScrollArea::Sources, before + edgeScrollStep(speed));
@@ -753,7 +810,9 @@ int View::keyboardBase() const {
 }
 
 int View::keyVelocity(const Rect &key, Point p) {
-    const float along = key.h > 0.0f ? (p.y - key.y) / key.h : 1.0f;
+    // The bottom tenth of a key plays at full velocity, so 127 is easy to hit; above it velocity rises evenly.
+    constexpr float kFullBand = 0.1f;
+    const float along = key.h > 0.0f ? (p.y - key.y) / (key.h * (1.0f - kFullBand)) : 1.0f;
     // At least 1, so a key struck at its very top still sounds where velocity sets the level.
     return std::max(1, static_cast<int>(std::lround(std::clamp(along, 0.0f, 1.0f) * 127.0f)));
 }
@@ -840,7 +899,7 @@ float View::cardOf(int source) const {
     if (source >= 0 && source < kMaxSources && derived_.cards[source]) // only kept while a scope goes on
         return *derived_.cards[source];
     float card = kOffScreen;
-    if (!controller_.layout().sourcesCollapsed) {
+    if (!sourcesHidden()) {
         const std::vector<int> shown = sourcesShown();
         const auto at = std::find(shown.begin(), shown.end(), source);
         const float place = sourceOffset(shown, static_cast<size_t>(at - shown.begin())) - sourceScroll();
@@ -856,6 +915,8 @@ Rect View::shapeHome(int shape) const {
         return fxDisplayIn(fxCardOf(shape - kMaxSources).value_or(Rect{}), FxType::Shaper).inset(8.0f);
     if (isShaperCurve(shape)) // on its page in the inspector
         return kShaperDisplay.inset(8.0f);
+    if (isOpEnvCurve(shape)) // on its operator's ENVELOPE tab
+        return kOpEnvPlot;
     return lfoCardPlot(cardOf(shape)); // an LFO's, in its widened card
 }
 
@@ -885,28 +946,53 @@ void View::removeSource(int source) {
 
 // Snapshots come once per audio block, which can be tens of milliseconds apart;
 // in between, the phase moves on at the LFO's rate, so the dot glides. A host
-// that stopped processing doesn't send it far. A one-shot stops at the end of its cycle.
+// that stopped processing doesn't send it far. A one-shot stops at the end of its cycle, as does a Curve in Sustain
+// that has left its loop; else it comes round its loop region as the engine's does (see loopPhase()).
 double View::lfoPhaseNow(int lfo) const {
+    auto get = [this](int i) { return value(i); };
     const double age = std::clamp(static_cast<double>(telemetry_.age), 0.0, 0.1);
-    const double phase = telemetry_.lfoPhases[lfo] + telemetry_.lfoRates[lfo] * age;
-    if (lfoOneShot([this](int i) { return value(i); }, lfo))
+    const double before = telemetry_.lfoPhases[lfo];
+    double phase = before + telemetry_.lfoRates[lfo] * age;
+    if (lfoOneShot(get, lfo) || (telemetry_.lfoLeft & (1u << lfo)) != 0)
         return std::min(phase, 1.0);
-    return phase - std::floor(phase);
+    loopPhase(before, phase, lfoLoop(get, lfo));
+    return phase;
 }
 
 LfoClock View::lfoClockOf(int lfo) const {
     return lfoClock([this](int i) { return value(i); }, lfo);
 }
 
-int View::lfoClockCount(int lfo) const {
-    return mods_.lfoShapeOf(lfo) == LfoShape::Random ? kRandomClocks : kLfoModes;
+int View::listItems(int param, int shown, bool model) const {
+    return isCurveClock(param) ? lfoClockCount(sourceOf(param)) : listCount(param, shown, model);
 }
 
-// Free, Anchor and One-Shot set for `clock` alone (none for Retrigger), in one undo step.
+int View::lfoClockCount(int lfo) const {
+    return mods_.lfoShapeOf(lfo) == LfoShape::Random       ? kRandomClocks
+           : mods_.sourceTypeOf(lfo) == SourceType::Curve ? kCurveModes
+                                                           : kLfoModes;
+}
+
+void View::pickEnvMode(int op, OpEnvMode mode) {
+    const int param = paramIndex(op, OpParam::EnvMode);
+    if (mode == opEnvMode(value(param)))
+        return;
+    if (mode == OpEnvMode::Curve) {
+        shapes_.drawEnvelope(op);
+        return;
+    }
+    if (shapeEditing() == opEnvCurve(op))
+        shapes_.close();
+    edit(param, static_cast<double>(mode));
+}
+
+// Free, Global, Anchor, One-Shot and a Curve's Sustain set for `clock` alone (none for Retrigger), in one undo step.
 void View::setLfoClock(int lfo, LfoClock clock) {
     const std::pair<SourceParam, LfoClock> modes[] = {{SourceParam::Free, LfoClock::Free},
+                                                      {SourceParam::Global, LfoClock::Global},
                                                       {SourceParam::Anchor, LfoClock::Anchor},
-                                                      {SourceParam::OneShot, LfoClock::OneShot}};
+                                                      {SourceParam::OneShot, LfoClock::OneShot},
+                                                      {SourceParam::CurveSustain, LfoClock::Sustain}};
     std::vector<std::pair<int, double>> changes;
     for (const auto &[field, mode] : modes) {
         const double to = mode == clock ? 1.0 : 0.0;
@@ -939,7 +1025,8 @@ bool View::lfoInTail(const Telemetry &t, int lfo) {
 bool View::lfoPhaseUsed(int lfo) const {
     // An anchored LFO stood at its Phase at the song's start.
     auto get = [this](int i) { return value(i); };
-    return (!lfoShared(get, lfo) || lfoAnchored(get, lfo)) && mods_.lfoShapeOf(lfo) != LfoShape::Random;
+    return (!lfoShared(get, lfo) || lfoAnchored(get, lfo) || lfoGlobal(get, lfo)) &&
+           mods_.lfoShapeOf(lfo) != LfoShape::Random;
 }
 
 double View::lfoValueNow(int lfo) const {
@@ -956,6 +1043,10 @@ double View::lfoValueNow(int lfo) const {
     if (shape == LfoShape::Custom)
         return shapeValue([this](int index) { return value(index); }, lfo, lfoPhaseNow(lfo));
     return lfoValue(shape, lfoPhaseNow(lfo), 0.0);
+}
+
+double View::lfoLevelNow(int lfo) const { // with what a Curve that has left its loop carries on top (see Synth::Lfo)
+    return lfoValueNow(lfo) + telemetry_.lfoOffsets[lfo];
 }
 
 void View::traceRandomLfos() {
@@ -1023,30 +1114,43 @@ bool View::poll() {
         }
     }
     if (changed)
+    {
         routing_.keepRoutes(); // whatever turned a route on, the editor or the host
+        routing_.unhideOnNodes(); // and whatever switched a node on
+    }
     if (bendMoved)
-        in(keyboardPanel(keyboardTop(controller_.layout().sourcesCollapsed), controller_.layout().keysCollapsed));
+        in(keyboardPanel(keyboardTop(), controller_.layout().keysCollapsed));
     closeGoneLists(); // the host may have changed what a list belongs to
     // The audio thread captures the operator whose scope shows, and nothing while none does.
     controller_.setScope(inspector_.scopeShown(), controller_.layout().scopeCycles);
     Telemetry t;
     controller_.telemetry(t);
+    // Where the tuning comes from, and its scale's name (MTS-ESP's only while it is on, which the controller sees to):
+    // the title bar's mark, or with the settings open, them too, and the overflow menu's tuning entries while it is
+    // open.
+    if (TuningStatus tuning = controller_.tuningStatus(); tuning != tuning_) {
+        tuning_ = std::move(tuning);
+        everywhere = everywhere || settingsOpen_;
+        in({0.0f, 0.0f, kWidth, kTitleBarH});
+        if (moreMenuOpen_)
+            in(moreMenu(true, true)); // as tall as it gets: the lines naming the files may come or go
+    }
     // Where the bend stands, and what the sequencer's curve adds to the mod wheel: the wheels.
     if (t.bend != telemetry_.bend || t.bendSet != telemetry_.bendSet || t.seqWheel != telemetry_.seqWheel)
-        in(keyboardPanel(keyboardTop(controller_.layout().sourcesCollapsed), controller_.layout().keysCollapsed));
+        in(keyboardPanel(keyboardTop(), controller_.layout().keysCollapsed));
     // Where the sequencer's curves hold the macros' knobs: the knobs, and with no voice to tell where they take their
     // targets, whatever those are.
     for (int m = 0; m < kMacros; ++m)
         if (t.seqMacro[m] != telemetry_.seqMacro[m]) {
-            in(keyboardPanel(keyboardTop(controller_.layout().sourcesCollapsed), controller_.layout().keysCollapsed));
+            in(keyboardPanel(keyboardTop(), controller_.layout().keysCollapsed));
             everywhere = everywhere || t.voices == 0;
         }
     everywhere = everywhere || changed; // a param: it may show anywhere
     const Rect header{0.0f, 0.0f, kWidth, kHeaderH};
     // The editor's bands, as paint() leaves out those an area doesn't reach: the panels' row (the routing panel or
-    // the FX view, and the inspector, or the shape and partial editors over them), and what lies under it (the source
-    // cards and the keyboard strip).
-    const Rect panels = kPanelsBand;
+    // the FX view, and the inspector, or the shape and partial editors over them; or the SEQ view, reaching down over
+    // the source cards), and what lies under it (the source cards and the keyboard strip).
+    const Rect panels = panelsBand();
     const Rect lower{0.0f, kRouting.bottom(), kWidth, wholeArea().bottom() - kRouting.bottom()};
     // A source's card, where its output, its LFO's dot, its envelope's and its own params' modulation show; or the
     // full-size shape editor, while it shows that source. A folded card or one scrolled away shows none of them.
@@ -1056,7 +1160,7 @@ bool View::poll() {
             everywhere = true;
             return;
         }
-        if (controller_.layout().sourcesCollapsed || sourceFolded(s))
+        if (sourcesHidden() || sourceFolded(s))
             return;
         const auto at = std::find(shown.begin(), shown.end(), s);
         if (at == shown.end())
@@ -1102,6 +1206,9 @@ bool View::poll() {
         for (int i = 0; i < kModulatedCount && !everywhere; ++i)
             if (t.modOffset[i] != telemetry_.modOffset[i])
                 inTarget(i);
+        for (int k = 0; k < kSeqFeelCount && !everywhere; ++k)
+            if (t.seqFeel[k] != telemetry_.seqFeel[k])
+                inTarget(seqFeelIndex(k));
         for (int m = 0; m < kMacros && !everywhere; ++m)
             if (t.macroOffset[m] != telemetry_.macroOffset[m])
                 inTarget(paramIndex(m, MacroParam::Value));
@@ -1113,9 +1220,16 @@ bool View::poll() {
         for (int s = 0; s < kMaxSources && !everywhere; ++s)
             if (t.sources[s] != telemetry_.sources[s] || t.lfoPhases[s] != telemetry_.lfoPhases[s] ||
                 t.lfoRates[s] != telemetry_.lfoRates[s] || t.lfoFrom[s] != telemetry_.lfoFrom[s] ||
-                t.lfoTo[s] != telemetry_.lfoTo[s] || t.envPos[s] != telemetry_.envPos[s] ||
-                (t.voices > 0 && t.lfoRates[s] != 0.0f))
+                t.lfoTo[s] != telemetry_.lfoTo[s] || t.lfoOffsets[s] != telemetry_.lfoOffsets[s] ||
+                t.envPos[s] != telemetry_.envPos[s] || (t.voices > 0 && t.lfoRates[s] != 0.0f))
                 inCard(s);
+        // An operator's drawn envelope open full size: its dot and level line move across the whole of it, not only
+        // where the inspector is under it.
+        if (const int shape = shapeEditing(); isOpEnvCurve(shape)) {
+            const int op = opOfEnvCurve(shape);
+            if (t.opEnvPhase[op] != telemetry_.opEnvPhase[op] || t.opEnvLevels[op] != telemetry_.opEnvLevels[op])
+                in(shapes_.shapePanel());
+        }
     }
     // A compressor's and an amp's meters move on while a tail drives them once the notes have ended, in the FX view;
     // the host's tempo shows in the synced effects' and LFOs' captions, and the title bar, whether notes play or not.
@@ -1144,8 +1258,7 @@ bool View::poll() {
             light = next;
         }
         if (t.keys != telemetry_.keys || moved) {
-            const bool collapsed = controller_.layout().sourcesCollapsed;
-            in(keyboardPanel(keyboardTop(collapsed), controller_.layout().keysCollapsed));
+            in(keyboardPanel(keyboardTop(), controller_.layout().keysCollapsed));
         }
     }
     // The output meter falls while it shows anything, also once the audio has stopped and the snapshot ages, and
@@ -1197,7 +1310,7 @@ bool View::poll() {
                 continue;
             if (shapeEditing() == s) {
                 everywhere = true;
-            } else if (!controller_.layout().sourcesCollapsed && !sourceFolded(s)) {
+            } else if (!sourcesHidden() && !sourceFolded(s)) {
                 const float card = sourceOffset(shown, position) - sourceScroll();
                 if (onScreen(card, kVisibleCards, sourceSpan(s)))
                     in(sourceCard(card, sourceSpan(s)));
@@ -1307,13 +1420,23 @@ std::string View::importOperatorFile(int op, DataKind kind, const std::vector<ui
 }
 
 bool View::isStepperParam(int param) {
-    // The voice limit, an operator's unison count and fixed Mult, and a MIDI source's controller number; every other
-    // stepped value stays a knob.
+    // The voice limit, an operator's unison count and fixed Mult, a shaper's Stack (a voice's and an effect's), the
+    // phase disperser's Stages, a MIDI source's controller number, and the sequencer's Speed, patterns' Length, Octave
+    // and Transpose; every other stepped value stays a knob.
     if (param < 0)
         return false;
     if (param == paramIndex(GlobalParam::Voices) || opOfField(param, OpParam::Unison) >= 0 ||
-        opOfField(param, OpParam::FixedMult) >= 0)
+        opOfField(param, OpParam::FixedMult) >= 0 || fxFieldOf(param) == FxParam::ShaperStack ||
+        fxFieldOf(param) == FxParam::DisperserStages ||
+        param == paramIndex(SeqParam::Rate) || param == paramIndex(SeqParam::Octave) ||
+        param == paramIndex(SeqParam::Transpose))
         return true;
+    for (int p = 0; p < kSeqPatterns; ++p)
+        if (param == paramIndex(p, SeqPatternParam::Length))
+            return true;
+    for (int s = 0; s < kShapers; ++s)
+        if (param == paramIndex(s, ShaperParam::Stack))
+            return true;
     for (int s = 0; s < kMaxSources; ++s)
         if (param == paramIndex(s, SourceParam::CcNumber))
             return true;
@@ -1541,7 +1664,7 @@ std::vector<View::Widget> View::widgets() const {
     std::vector<int> envs;
     // Cards partly scrolled out are there too, cut off at the row's ends: (position, screen place).
     const std::vector<int> cardSources = sourcesShown();
-    const bool collapsed = controller_.layout().sourcesCollapsed;
+    const bool collapsed = sourcesHidden(); // under the SEQ view
     std::vector<std::pair<int, float>> cards;
     for (int position = 0; position < static_cast<int>(cardSources.size()) && !collapsed; ++position)
         if (const float place = sourceOffset(cardSources, position) - sourceScroll();
@@ -1554,9 +1677,9 @@ std::vector<View::Widget> View::widgets() const {
         envelopeWidgets(list, env);
 
     const Str envLabels[] = {Str::LabelAttack, Str::LabelHold, Str::LabelDecay, Str::LabelSustain, Str::LabelRelease};
-    // Modulation panel: the collapse toggle, the add buttons, the scrollbar, then the cards.
-    add(Kind::SourcesToggle, sourcesToggle());
-    add(Kind::SourceMenuButton, sourceMenuButton());
+    // Modulation panel, unless the SEQ view covers it: the add button, the scrollbar, then the cards.
+    if (!collapsed)
+        add(Kind::SourceMenuButton, sourceMenuButton());
     if (scrollLength(ScrollArea::Sources) > kVisibleCards + 0.01f && !collapsed)
         add(Kind::Scrollbar, sourceScrollTrack().inset(-4.0f), -1, static_cast<int>(ScrollArea::Sources));
     const size_t sourceCardsStart = list.size();
@@ -1577,11 +1700,10 @@ std::vector<View::Widget> View::widgets() const {
         const bool lfo = runsLfo(mods_.sourceTypeOf(s)); // an LFO, or Random, a random one
         const bool widened = s == wideLfo();
         const bool widens = lfo && !widened && mods_.lfoShapeOf(s) == LfoShape::Custom;
-        const float gripEnd = widened ? lfoCardButton(card, 1).x - 4.0f // short of the reset, leftmost
-                              : widens ? lfoWidenButton(card).x - 4.0f
-                                       : cardTitleRight(p);
-        add(Kind::SourceGrip, {p.x, p.y, gripEnd - p.x, 34.0f}, -1, s, position);
-        add(Kind::SourceFold, cardFold(p), -1, s);
+        // Its always-shown buttons beside the switch: a widened card's three, or the one that widens it.
+        const int tools = widened ? kWideSourceTools : widens ? 1 : 0;
+        add(Kind::SourceGrip, {p.x, p.y, cardTitleRight(p, true, tools) - p.x, 34.0f}, -1, s, position);
+        add(Kind::SourceFold, cardFold(p, true, tools), -1, s);
         add(Kind::SourceHandle, sourceHandleRect(p), -1, s);
         add(Kind::Toggle, sourcePower(card, span), sourceEnabledIndex(s));
         add(Kind::SourceRemove, sourceRemove(card, span), -1, s);
@@ -1590,46 +1712,50 @@ std::vector<View::Widget> View::widgets() const {
         if (widened)
             shapes_.cardWidgets(list, s, card);
         if (lfo) {
-            // An LFO's shape list, or a Random or Curve card's Unipolar | Bipolar in its place, one of them lit, as the
-            // clock modes are: a Random card's sets its Bipolar, a Curve card's its Unipolar (on in the first).
+            // An LFO's shape list, and under it its clock modes, a list too; a Curve's and a Random's clock modes in
+            // the shape list's place. Every clock list keys on the source's Free switch (see isCurveClock()) and sets
+            // the clock switches together (see setLfoClock()).
             const bool random = mods_.sourceTypeOf(s) == SourceType::Random;
             const bool curve = mods_.sourceTypeOf(s) == SourceType::Curve;
-            if (random || curve) {
-                const size_t polarity = list.size();
-                for (int bipolar = 0; bipolar < 2; ++bipolar)
-                    add(Kind::Choice, randomPolaritySwitch(card, bipolar),
-                        paramIndex(s, random ? SourceParam::Bipolar : SourceParam::Unipolar), s,
-                        random ? bipolar : 1 - bipolar);
-                merge(polarity);
+            const bool clockFirst = curve || random; // no shape list: laid out as a Curve card
+            const int clock = paramIndex(s, SourceParam::Free);
+            if (clockFirst) {
+                add(Kind::ListButton, lfoShapeButton(card), clock);
+                if (listMenu_ == clock && !listEditor_) // a Curve's full-size editor's opens under its own button
+                    lfoList = lfoShapeButton(card);
             } else {
                 add(Kind::ListButton, lfoShapeButton(card), paramIndex(s, SourceParam::Shape));
                 if (listMenu_ == paramIndex(s, SourceParam::Shape))
                     lfoList = lfoShapeButton(card);
+                add(Kind::ListButton, lfoClockButton(card), clock);
+                if (listMenu_ == clock)
+                    lfoList = lfoClockButton(card);
             }
             if (!widened)
-                add(Kind::LfoDisplay, sourceDisplay(card, random), -1, s);
-            if (random) {
-                knob(paramIndex(s, SourceParam::RandomSmooth), randomKnob(card, 0), 30.0f, tr(Str::LabelSmooth));
-                knob(paramIndex(s, SourceParam::RandomChaos), randomKnob(card, 1), 30.0f, tr(Str::LabelChaos));
-            }
-            // Synced, the knob picks a note value instead of a rate and shows it as its label.
-            add(Kind::Toggle, sourceSync(card), paramIndex(s, SourceParam::Sync));
-            // Its clock modes under the shape list, one of them lit, as Poly | Mono; each sets Free, Anchor and
-            // One-Shot for it (see setLfoClock()), and stands for them all. Unipolar under the sync switch.
-            // A Random or Curve card has no Unipolar switch, which its polarity stands for, and a Random one no Phase,
-            // which it takes none of.
-            const size_t modes = list.size();
-            const int clocks = lfoClockCount(s);
-            for (int i = 0; i < clocks; ++i)
-                add(Kind::Choice, lfoModeSwitch(card, i, clocks), paramIndex(s, SourceParam::Free), s, i);
-            merge(modes);
-            if (!random && !curve)
-                add(Kind::Toggle, lfoUnipolarSwitch(card), paramIndex(s, SourceParam::Unipolar));
+                add(Kind::LfoDisplay, sourceDisplay(card), -1, s);
+            // Synced, the knob picks a note value instead of a rate and shows it as its label. An LFO's Unipolar switch
+            // between its shape list and the knobs, its sync switch under it, beside its clock list; a Curve's and a
+            // Random's two under their list's right end, Unipolar first, their three knobs alike beside it. A Random's
+            // Unipolar is its Bipolar switch, lit while it is off.
+            add(Kind::Toggle, clockFirst ? curveSyncButton(card) : lfoSyncButton(card), paramIndex(s, SourceParam::Sync));
+            add(Kind::Toggle, clockFirst ? curveUnipolarSwitch(card) : lfoUnipolarSwitch(card),
+                paramIndex(s, random ? SourceParam::Bipolar : SourceParam::Unipolar));
+            // A Curve playing its curve once from each note takes and shows a length (see shownValue()).
             const bool synced = value(paramIndex(s, SourceParam::Sync)) >= 0.5;
+            const bool length = mods_.curveRateAsLength(s);
             knob(synced ? paramIndex(s, SourceParam::Division) : paramIndex(s, SourceParam::Rate),
-                 lfoKnob(card, 0), 30.0f, synced ? nullptr : tr(Str::LabelRate));
-            if (!random)
-                knob(paramIndex(s, SourceParam::Phase), lfoKnob(card, 1), 30.0f, tr(Str::LabelPhase));
+                 clockFirst ? curveKnob(card, 0) : lfoKnob(card, 0), 30.0f,
+                 synced ? nullptr : tr(length ? Str::LabelLength : Str::LabelRate));
+            // A Random card has no Phase, which it takes none of, but Smooth and Chaos.
+            if (random) {
+                knob(paramIndex(s, SourceParam::RandomSmooth), curveKnob(card, 1), 30.0f, tr(Str::LabelSmooth));
+                knob(paramIndex(s, SourceParam::RandomChaos), curveKnob(card, 2), 30.0f, tr(Str::LabelChaos));
+            } else {
+                knob(paramIndex(s, SourceParam::Phase), curve ? curveKnob(card, 1) : lfoKnob(card, 1), 30.0f,
+                     tr(Str::LabelPhase));
+            }
+            if (curve)
+                knob(paramIndex(s, SourceParam::CurveSlew), curveKnob(card, 2), 30.0f, tr(Str::LabelSlew));
         } else if (mods_.sourceTypeOf(s) == SourceType::Env) {
             const EnvIndices e = envIndices(kOps + s);
             const int params[] = {e.attack, e.hold, e.decay, e.sustain, e.release};
@@ -1658,7 +1784,7 @@ std::vector<View::Widget> View::widgets() const {
 
     // The macros: their knobs, the names under them and their handles, before the depth handles, which a macro's knob
     // takes too.
-    const float macros = keyboardTop(controller_.layout().sourcesCollapsed);
+    const float macros = keyboardTop();
     for (int macro = 0; macro < kMacros; ++macro) {
         const Point center = macroKnob(macros, macro);
         std::snprintf(macroLabels_[macro].data(), macroLabels_[macro].size(), "%s",
@@ -1674,7 +1800,8 @@ std::vector<View::Widget> View::widgets() const {
     add(Kind::NoteDisplay, velocityDisplay(macros), -1, kVelocitySource);
 
     // The steppers' fields. Under the knob's place, over its depth handles, as wide as the widgets beside it leave room
-    // for (two steppers side by side sharing what is between them), from 36 to 56 px; on a side with nothing beside it
+    // for (two steppers side by side sharing what is between them), from 36 to 66 px (as wide as - and + leave room for
+    // "16 bars" between them, so every stepper shows them alike where it can); on a side with nothing beside it
     // (the end of a row of knobs, whose card's edge is half a column out), half the way to the knob on the other side,
     // less 6 px. In the header and a title row, under its label where the knob and its number were.
     for (size_t i = 0; i < list.size(); ++i) {
@@ -1689,7 +1816,7 @@ std::vector<View::Widget> View::widgets() const {
         const float h = r.w >= 32.0f ? 22.0f : 20.0f;
         const float bottom = r.y + r.w - 5.5f; // clear of the depth handles under it
         const float cx = r.center().x, top = bottom - h;
-        float sides[2] = {28.0f, 28.0f}; // left, right
+        float sides[2] = {33.0f, 33.0f}; // left, right
         bool open[2] = {true, true};
         float column = 0.0f; // to the nearest knob beside it, center to center
         for (size_t j = 0; j < list.size(); ++j) {
@@ -1731,8 +1858,11 @@ std::vector<View::Widget> View::widgets() const {
     std::vector<Assignment> here;
     for (size_t i = 0; i < count; ++i) {
         const Kind kind = list[i].kind;
+        // PATTERN's row of buttons takes them once, under its first (see seqPatternRow()), as a knob does.
+        const bool patternRow =
+            kind == Kind::Choice && list[i].param == paramIndex(SeqParam::Pattern) && list[i].b == 0;
         if (kind != Kind::Knob && kind != Kind::WireLabel && kind != Kind::OutLabel && kind != Kind::GridCell &&
-            kind != Kind::SlotBar)
+            kind != Kind::SlotBar && !patternRow)
             continue;
         here.clear();
         forEachMod(list[i].param, [&](const Assignment &m) { here.push_back(m); });
@@ -1746,24 +1876,31 @@ std::vector<View::Widget> View::widgets() const {
             list.back().clip = list[i].clip;
             list.back().disabled = list[i].disabled;
         };
-        if (kind != Kind::Knob) {
+        if (kind != Kind::Knob && !patternRow) {
             // Leftwards from the corner, 8 px apart on a label and 7 on a cell or depth bar, no further out than
             // stays inside it at the user's size; past what fits, as many as leave room for the pill. A wire's or
-            // OUT label, in the graph and on the operator page's INPUTS tab, has them centered just under it and its
+            // OUT label, in the graph and on the operator page's I/O tab, has them centered just under it and its
             // ranges on its outline's top, so its depth stays readable. A matrix cell has them centered along its
-            // foot, its ranges along its top; a depth bar in its top right corner, its ranges along its bottom.
+            // foot, its ranges along its top; a depth bar in its top right corner, its ranges along its bottom. A
+            // cell's sit low enough that a large handle's aux ring clears its number, and no lower than keeps the ring
+            // (5.55 px out, its stroke 1.3) inside the 4 px gap above the next cell. A label in the routing graph,
+            // larger (see kWireLabelH), has them, and their pill, in a knob's size, as far apart as under a knob.
             const bool cell = kind == Kind::GridCell || kind == Kind::SlotBar;
-            const float margin = std::max(cell ? 4.0f : 3.0f, sizes.dotCompact + 1.0f), step = cell ? 7.0f : 8.0f,
-                        y = kind == Kind::GridCell ? r.bottom() - 4.0f
+            const bool large = !cell && kRouting.contains(r.center());
+            const float dot = large ? sizes.dot : sizes.dotCompact, gap = large ? 5.0f : 4.25f;
+            const float pillH = large ? sizes.pillH : sizes.pillCompactH;
+            const float margin = std::max(cell ? 4.0f : 3.0f, dot + 1.0f), step = cell ? 7.0f : large ? 10.0f : 8.0f,
+                        y = kind == Kind::GridCell ? r.bottom() - 2.5f
                             : cell                 ? r.y + 4.0f
-                                                   : r.bottom() + 0.75f + sizes.dotCompact;
+                                                   : r.bottom() + (large ? 1.25f : 0.75f) + dot;
             const int fit = static_cast<int>((r.w - 2.0f * margin) / step) + 1;
             int shown = n;
             float pillW = 0.0f;
             if (n > fit) {
-                // The pill's left edge stays 1 px inside: 4.25 px left of the last handle shown, or at the corner.
-                pillW = n - std::max(fit - 2, 0) >= 10 ? sizes.pillWideCompact : sizes.pillCompact;
-                const float room = r.w - margin - 4.25f - pillW - 1.0f;
+                // The pill's left edge stays 1 px inside: `gap` left of the last handle shown, or at the corner.
+                const bool wide = n - std::max(fit - 2, 0) >= 10;
+                pillW = large ? (wide ? sizes.pillWide : sizes.pill) : (wide ? sizes.pillWideCompact : sizes.pillCompact);
+                const float room = r.w - margin - gap - pillW - 1.0f;
                 shown = room < 0.0f ? 0 : std::min(static_cast<int>(std::floor(room / step)) + 1, n - 1);
             }
             // The first handle's center; under a label and along a matrix cell's foot, the handles and pill as a
@@ -1771,21 +1908,21 @@ std::vector<View::Widget> View::widgets() const {
             float first = r.right() - margin;
             if (kind != Kind::SlotBar) {
                 const float span = static_cast<float>(std::max(shown - 1, 0)) * step;
-                const float right = shown > 0 ? sizes.dotCompact : 0.0f;
-                const float left = n > fit ? -(shown > 0 ? span + 4.25f : 0.0f) - pillW : -span - sizes.dotCompact;
+                const float right = shown > 0 ? dot : 0.0f;
+                const float left = n > fit ? -(shown > 0 ? span + gap : 0.0f) - pillW : -span - dot;
                 first = r.center().x - 0.5f * (left + right);
             }
+            const float hit = large ? 10.0f : 7.0f; // as wide as a knob's handle takes the mouse, or a compact one's
             for (int k = 0; k < shown; ++k) {
                 const Point c{first - static_cast<float>(k) * step, y};
-                add(Kind::ModDot, {c.x - 3.5f, c.y - 3.5f, 7.0f, 7.0f},
+                add(Kind::ModDot, {c.x - 0.5f * hit, c.y - 0.5f * hit, hit, hit},
                     slotAmountIndex(here[k].source, here[k].slot), here[k].source, here[k].slot);
-                list.back().compact = true;
+                list.back().compact = !large;
                 list.back().clip = list[i].clip; // a depth bar's is cut off with its card
             }
             if (n > fit) {
-                const float edge =
-                    first - static_cast<float>(std::max(shown - 1, 0)) * step - (shown > 0 ? 4.25f : 0.0f);
-                pill({edge - pillW, y - 0.5f * sizes.pillCompactH, pillW, sizes.pillCompactH}, shown, true);
+                const float edge = first - static_cast<float>(std::max(shown - 1, 0)) * step - (shown > 0 ? gap : 0.0f);
+                pill({edge - pillW, y - 0.5f * pillH, pillW, pillH}, shown, !large);
             }
             continue;
         }
@@ -1797,15 +1934,17 @@ std::vector<View::Widget> View::widgets() const {
         const float tableHandlesW = r.w - 2.0f * 30.0f;
         const bool stepper = isStepper(list[i]);
         const Rect well = list[i].well;
-        const Point base = isRatioDisplay(list[i])         ? Point{r.center().x, kRatioBox.bottom() - 1.0f}
-                           : tableDisplay               ? Point{r.center().x, r.bottom() - 8.0f}
+        const Point base = patternRow                       ? Point{seqPatternRow().center().x, kSeqPatternHandlesY}
+                           : isRatioDisplay(list[i])         ? Point{r.center().x, kRatioBox.bottom() - 1.0f}
+                           : tableDisplay                    ? Point{r.center().x, r.bottom() - 8.0f}
                            : stepper && list[i].compact ? Point{well.center().x, well.bottom() + 4.5f}
                            : list[i].compact            ? Point{r.x + 18.0f, r.y + 37.0f}
                                                         : Point{r.center().x, r.y + r.w - 1.0f};
         // The Ratio readout keeps its handles clear of its box's rounded corners.
         constexpr float kStep = 10.0f;
-        const float width = isRatioDisplay(list[i]) ? r.w - 9.0f
-                            : tableDisplay          ? tableHandlesW
+        const float width = patternRow                ? seqPatternRow().w
+                            : isRatioDisplay(list[i]) ? r.w - 9.0f
+                            : tableDisplay            ? tableHandlesW
                             : stepper               ? well.w - 6.0f
                             : list[i].compact       ? 34.0f
                                                     : r.w;
@@ -1842,7 +1981,7 @@ std::vector<View::Widget> View::widgets() const {
 
     // Keyboard strip. The white keys come first, so the black keys on top win the hits. Collapsed, only its top row
     // stays, where the wheels' handles are anyway.
-    const float keys = keyboardTop(controller_.layout().sourcesCollapsed);
+    const float keys = keyboardTop();
     const bool keysCollapsed = controller_.layout().keysCollapsed;
     add(Kind::KeysToggle, keysToggle(keys));
     add(Kind::MacroHandle, bendHandle(keys), -1, kBendSource);
@@ -1867,16 +2006,36 @@ std::vector<View::Widget> View::widgets() const {
     }
     for (int redo = 0; redo < 2; ++redo)
         add(Kind::UndoButton, undoButton(redo), -1, redo);
-    if (controller_.hasTempo())
-        add(Kind::TempoBox, kTempoBox);
+    if (tuning_.source == TuningSource::Master || tuning_.source == TuningSource::Patch)
+        add(Kind::TuningMark, kTuningMark);
+    // A host that lets the editor set its tempo has the synth play its own always: no H there.
+    if (!controller_.hasTempo())
+        add(Kind::TempoSync, kTempoSync);
+    add(!controller_.hasTempo() && controller_.tempoSync() ? Kind::TempoHost : Kind::TempoBox, kTempoBox);
+    if (seq_.seqOn()) // the SEQ card's Play button again, the SEQ view's to press, paint and tell of (b 1)
+        add(Kind::SeqPreview, kTitleSeqPreview, -1, -1, 1);
     add(Kind::PresetStep, presetStep(-1), -1, -1);
     add(Kind::PresetNameBox, kPresetName);
     if (controller_.presetHasFile())
         add(Kind::PresetInfoButton, {kPresetName.right() - 48.0f, kPresetName.center().y - 10.0f, 20.0f, 20.0f});
     add(Kind::PresetStep, presetStep(1), -1, 1);
-    for (int action = 0; action < 4; ++action)
-        add(Kind::PresetButton, toolbarButton(action), -1, action);
-    add(Kind::SettingsButton, toolbarButton(4));
+    add(Kind::PresetButton, toolbarButton(kToolbarInit), -1, static_cast<int>(PresetAction::Init));
+    add(Kind::PresetButton, toolbarButton(kToolbarSave), -1, static_cast<int>(PresetAction::Save));
+    add(Kind::MoreButton, toolbarButton(kToolbarMore));
+    // The overflow menu under it: Init, Load, Save, Save As (Save and Save As greyed out, and passed by, while they
+    // have nothing to save) and Import sysex, the patch's own tuning (each load's reset, over its row's right end, only
+    // while there is something to take out), then the user manual and Settings.
+    if (moreMenuOpen_) {
+        const bool scale = patchHasScale(controller_), mapping = patchHasMapping(controller_);
+        add(Kind::MoreMenu, {0.0f, 0.0f, View::kWidth, height()}, -1, 0);
+        add(Kind::MoreMenu, moreMenu(scale, mapping), -1, 1);
+        for (int item = 0; item < kMoreItems; ++item) {
+            if ((item == kMoreResetTuning && !scale) || (item == kMoreResetMapping && !mapping))
+                continue;
+            add(Kind::MoreMenuItem, moreMenuItem(item, scale, mapping), -1, item);
+            list.back().disabled = item < kMoreImport && !presetActionOn(static_cast<PresetAction>(item));
+        }
+    }
 
     // The list of source types, under + SOURCE or where the dashed card was clicked, while that is on screen.
     if (sourceMenuOpen_ && sourceMenuShown()) {
@@ -1894,21 +2053,27 @@ std::vector<View::Widget> View::widgets() const {
         (fxGraph() || !fxFolded(listSlot))) {
         if (const std::optional<Rect> shown = fxCardOf(listSlot)) {
             const Rect card = *shown;
-            const Rect button = listField == FxParam::ReverbType    ? reverbTypeButton(card)
+            const FilterType filterType = filterTypeOf(value(paramIndex(listSlot, FxParam::FilterType)));
+            const Rect display = fxDisplayIn(card, FxType::Filter);
+            const bool model = listModel_ && listField == FxParam::FilterType;
+            const Rect button = model                               ? filterModelMenuButton(filterModelButton(display, true))
+                                : listField == FxParam::ReverbType    ? reverbTypeButton(card)
                                 : listField == FxParam::FilterType  ? filterTypeListButton(card)
                                 : listField == FxParam::FilterSlope
-                                    ? (filterTypeOf(value(paramIndex(listSlot, FxParam::FilterType))) == FilterType::Morph
-                                           ? morphSlopeButton(fxDisplayIn(card, FxType::Filter))
-                                           : slopeButton(fxDisplayIn(card, FxType::Filter)))
+                                    ? (filterType == FilterType::Morph ? morphSlopeButton(display)
+                                       : hasFilterModels(filterType)   ? filterModelSlopeButton(display, true)
+                                                                       : slopeButton(display))
                                 : listField == FxParam::AmpModel    ? ampModelButton(card)
                                 : listField == FxParam::AmpCab      ? ampCabButton(card)
                                                                     : clipModeButton(card, clipMode(value(listMenu_)) ==
                                                                                                     ClipMode::Custom);
-            const int items = listCount(listMenu_);
+            const int picked = listShown(listMenu_);
+            const int items = listCount(listMenu_, picked, model);
             add(Kind::ListMenu, {0.0f, 0.0f, View::kWidth, height()}, -1, 0);
             add(Kind::ListMenu, listMenu(button, items), -1, 1);
             for (int item = 0; item < items; ++item)
-                add(Kind::ListItem, listMenuItem(button, items, item), listMenu_, -1, listItemValue(listMenu_, item));
+                add(Kind::ListItem, listMenuItem(button, items, item), listMenu_, model ? kModelList : -1,
+                    listItemValue(listMenu_, item, picked, model));
         }
     }
     // A split's list of slopes, under its button on its card (in the row's container or the graph's inspector).
@@ -1927,7 +2092,7 @@ std::vector<View::Widget> View::widgets() const {
     // An LFO's list of shapes, under its button on its card, cut off at the row's ends like the card, though
     // reaching past its bottom.
     if (lfoList.w > 0.0f) {
-        const int items = listCount(listMenu_);
+        const int items = listItems(listMenu_);
         add(Kind::ListMenu, {0.0f, 0.0f, View::kWidth, height()}, -1, 0);
         add(Kind::ListMenu, listMenu(lfoList, items), -1, 1);
         list.back().clip = sourceListClip();
@@ -1991,7 +2156,7 @@ std::vector<View::Widget> View::widgets() const {
         }
         if (modListEnd() > 0.0f) {
             const Rect track = modListScrollTrack(panel);
-            add(Kind::ModListScroll, {track.x - 3.0f, track.y, track.w + 5.0f, track.h});
+            add(Kind::ModListScroll, {track.x - 2.0f, track.y, track.w + 3.0f, track.h});
             list.back().popup = true;
         }
     }
@@ -2015,32 +2180,48 @@ void View::effectCardWidgets(std::vector<Widget> &list, int slot, Rect card) con
     auto knobs = [&](std::initializer_list<int> params, std::initializer_list<const char *> labels,
                      float y = 240.0f) {
         const float step = card.w / static_cast<float>(params.size());
-        const float diameter = params.size() > 3 ? 32.0f : (y == 240.0f ? 36.0f : 30.0f);
+        // Four or more across a card of the usual width take smaller knobs, leaving room between them for their
+        // labels; a wide card's keep their size.
+        const bool narrow = card.w < 1.5f * kFxCardW;
+        const float diameter = params.size() > 4 && narrow   ? 24.0f
+                               : params.size() > 3 && narrow ? 26.0f
+                               : params.size() > 3           ? 32.0f
+                               : y == 240.0f                 ? 36.0f
+                                                             : 30.0f;
         for (size_t i = 0; i < params.size(); ++i)
             if (params.begin()[i] >= 0) // -1 leaves its place empty
                 knob(params.begin()[i], {card.x + step * (static_cast<float>(i) + 0.5f), card.y + y}, diameter,
                      labels.begin()[i]);
     };
+    // Feedback and Mix as the lower row, kFxPairX in from the card's sides (see there).
+    auto pair = [&](int feedback, int mix) {
+        knob(feedback, {card.x + card.w * kFxPairX, card.y + kFxKnobsY2}, 30.0f, tr(Str::LabelFeedback));
+        knob(mix, {card.right() - card.w * kFxPairX, card.y + kFxKnobsY2}, 30.0f, tr(Str::LabelMix));
+    };
     switch (type) {
     case FxType::Shaper: {
-        const bool custom = clipMode(value(at(FxParam::ShaperMode))) == ClipMode::Custom;
+        const ClipMode mode = clipMode(value(at(FxParam::ShaperMode)));
+        const bool custom = mode == ClipMode::Custom, stacked = mode == ClipMode::Stack;
         add(Kind::ListButton, clipModeButton(card, custom), at(FxParam::ShaperMode));
         if (custom)
             add(Kind::ClipDisplay, clipEditButton(card), -1, slot);
         const size_t switches = list.size();
         if (custom)
             add(Kind::Toggle, clipSymButton(card), at(FxParam::ShaperSymmetric));
-        add(Kind::Toggle, clipLinkButton(card, custom), at(FxParam::ShaperLink));
+        add(Kind::Toggle, clipLinkButton(card, custom, stacked), at(FxParam::ShaperLink));
         merge(switches);
+        // How many stages a Stack runs: a stepper right of LINK (its field placed with the other steppers'), the two
+        // centered together, without a label (its rect the knob's place alone, clear of the knobs under it).
+        if (stacked) {
+            knob(at(FxParam::ShaperStack), clipStackCenter(card), kClipStackKnob, nullptr);
+            list.back().rect.h = kClipStackKnob;
+        }
         if (custom)
             drawnCurve(slot, fxDisplayIn(card, type));
-        if (clipMode(value(at(FxParam::ShaperMode))) == ClipMode::Stack) // and how many stages it runs
-            knobs({at(FxParam::ShaperDrive), at(FxParam::ShaperStack), at(FxParam::ShaperOutput),
-                   at(FxParam::ShaperMix)},
-                  {tr(Str::LabelDrive), tr(Str::LabelStack), tr(Str::LabelOutput), tr(Str::LabelMix)});
-        else
-            knobs({at(FxParam::ShaperDrive), at(FxParam::ShaperOutput), at(FxParam::ShaperMix)},
-                  {tr(Str::LabelDrive), tr(Str::LabelOutput), tr(Str::LabelMix)});
+        // Drive, Tone (which end the curve drives harder), Output and Mix. Its oversampling is in its title's
+        // right-click menu.
+        knobs({at(FxParam::ShaperDrive), at(FxParam::ShaperTone), at(FxParam::ShaperOutput), at(FxParam::ShaperMix)},
+              {tr(Str::LabelDrive), tr(Str::LabelTone), tr(Str::LabelOutput), tr(Str::LabelMix)}, kShaperKnobsY);
         break;
     }
     case FxType::Delay: {
@@ -2061,9 +2242,9 @@ void View::effectCardWidgets(std::vector<Widget> &list, int slot, Rect card) con
         const Str left = synced ? (linked ? Str::LabelRate : Str::LabelRateL)
                                 : (linked ? Str::LabelTime : Str::LabelTimeL);
         knobs({timeL, linked ? -1 : timeR, at(FxParam::DelayFeedback)},
-              {tr(left), tr(synced ? Str::LabelRateR : Str::LabelTimeR), tr(Str::LabelFeedback)}, 206.0f);
-        knobs({at(FxParam::DelayTone), at(FxParam::DelayWidth), at(FxParam::DelayMix)},
-              {tr(Str::LabelTone), tr(Str::LabelWidth), tr(Str::LabelMix)}, 266.0f);
+              {tr(left), tr(synced ? Str::LabelRateR : Str::LabelTimeR), tr(Str::LabelFeedback)}, kFxKnobsY1);
+        knobs({at(FxParam::DelayTone), at(FxParam::DelayDuck), at(FxParam::DelayWidth), at(FxParam::DelayMix)},
+              {tr(Str::LabelTone), tr(Str::LabelDuck), tr(Str::LabelWidth), tr(Str::LabelMix)}, kFxKnobsY2);
         break;
     }
     case FxType::Eq:
@@ -2101,6 +2282,10 @@ void View::effectCardWidgets(std::vector<Widget> &list, int slot, Rect card) con
         if (filterType == FilterType::Morph) {
             add(Kind::ListButton, morphSlopeButton(fxDisplayIn(card, type)), at(FxParam::FilterSlope));
             add(Kind::Toggle, morphNotchButton(fxDisplayIn(card, type)), at(FxParam::FilterMorphMode));
+        } else if (hasFilterModels(filterType)) { // its Model list beside the slope's, short and without arrows
+            add(Kind::ListButton, filterModelButton(fxDisplayIn(card, type), true), at(FxParam::FilterType),
+                kModelListPlain);
+            add(Kind::ListButton, filterModelSlopeButton(fxDisplayIn(card, type), true), at(FxParam::FilterSlope));
         } else {
             add(Kind::ListButton, slopeButton(fxDisplayIn(card, type)), at(FxParam::FilterSlope));
         }
@@ -2110,22 +2295,22 @@ void View::effectCardWidgets(std::vector<Widget> &list, int slot, Rect card) con
         add(Kind::FilterPoint, {handle.x - 8.0f, handle.y - 8.0f, 16.0f, 16.0f}, -1, slot, 1);
         const FilterKnobLabels names = filterKnobLabels(filterType, true);
         knobs({at(FxParam::FilterCutoff), at(FxParam::FilterResonance), at(FxParam::FilterKeyTrack)},
-              {tr(names.cutoff), tr(names.resonance), tr(Str::LabelKeyTrack)}, 206.0f);
+              {tr(names.cutoff), tr(names.resonance), tr(Str::LabelKeyTrack)}, kFxKnobsY1);
         const bool formant = filterType == FilterType::Formant, morph = filterType == FilterType::Morph;
         knobs({at(FxParam::FilterDrive),
                formant ? at(FxParam::FilterVowel) : morph ? at(FxParam::FilterMorph) : -1,
                at(FxParam::FilterMix)},
               {tr(Str::LabelDrive), formant ? tr(Str::LabelVowel) : morph ? tr(Str::LabelMorph) : nullptr,
                tr(Str::LabelMix)},
-              266.0f);
+              kFxKnobsY2);
         break;
     }
     case FxType::Compressor:
-        knobs({at(FxParam::CompThreshold), at(FxParam::CompRatio), at(FxParam::CompKnee)},
-              {tr(Str::LabelThreshold), tr(Str::LabelRatio), tr(Str::LabelKnee)}, 206.0f);
+        knobs({at(FxParam::CompThreshold), at(FxParam::CompRatio), at(FxParam::CompKnee), at(FxParam::CompDetectorHp)},
+              {tr(Str::LabelThresh), tr(Str::LabelRatio), tr(Str::LabelKnee), tr(Str::LabelDetectorHp)}, kFxKnobsY1);
         knobs({at(FxParam::CompAttack), at(FxParam::CompRelease), at(FxParam::CompMakeup),
                at(FxParam::CompMix)},
-              {tr(Str::LabelAttack), tr(Str::LabelRelease), tr(Str::LabelMakeup), tr(Str::LabelMix)}, 266.0f);
+              {tr(Str::LabelAttack), tr(Str::LabelRelease), tr(Str::LabelMakeup), tr(Str::LabelMix)}, kFxKnobsY2);
         break;
     case FxType::MultiDyn: {
         // RMS and LINK at the right end of the line over the shared knobs. Each band's row picks the band its knobs set, its threshold lines
@@ -2173,33 +2358,38 @@ void View::effectCardWidgets(std::vector<Widget> &list, int slot, Rect card) con
     }
     case FxType::Reverb:
         add(Kind::ListButton, reverbTypeButton(card), at(FxParam::ReverbType));
+        // Three rows: the space; its tone, spread and diffusion; what goes in and how much is heard, Mix at the bottom
+        // right as on the other cards. A shimmer's, four to a row, puts Diffuse after Pre (the labels' widths allow it
+        // there) and its interval and how much of what goes round it shifts together in the middle of the second.
         if (reverbType(value(at(FxParam::ReverbType))) == ReverbType::Shimmer) {
-            // Its interval and how much of what goes round it shifts, among the others.
             knobs({at(FxParam::ReverbSize), at(FxParam::ReverbDecay), at(FxParam::ReverbPreDelay),
-                   at(FxParam::ReverbShimmerPitch)},
-                  {tr(Str::LabelSize), tr(Str::LabelDecay), tr(Str::LabelPreDelay), tr(Str::LabelPitch)},
-                  206.0f);
-            knobs({at(FxParam::ReverbDamping), at(FxParam::ReverbWidth), at(FxParam::ReverbShimmer),
-                   at(FxParam::ReverbMix)},
-                  {tr(Str::LabelDamp), tr(Str::LabelWidth), tr(Str::LabelShimmer), tr(Str::LabelMix)}, 266.0f);
-            break;
+                   at(FxParam::ReverbDiffusion)},
+                  {tr(Str::LabelSize), tr(Str::LabelDecay), tr(Str::LabelPreDelay), tr(Str::LabelDiffusion)},
+                  kReverbKnobsY[0]);
+            knobs({at(FxParam::ReverbDamping), at(FxParam::ReverbShimmerPitch), at(FxParam::ReverbShimmer),
+                   at(FxParam::ReverbWidth)},
+                  {tr(Str::LabelDamp), tr(Str::LabelPitch), tr(Str::LabelShimmer), tr(Str::LabelWidth)},
+                  kReverbKnobsY[1]);
+        } else {
+            knobs({at(FxParam::ReverbSize), at(FxParam::ReverbDecay), at(FxParam::ReverbPreDelay)},
+                  {tr(Str::LabelSize), tr(Str::LabelDecay), tr(Str::LabelPreDelay)}, kReverbKnobsY[0]);
+            knobs({at(FxParam::ReverbDamping), at(FxParam::ReverbWidth), at(FxParam::ReverbDiffusion)},
+                  {tr(Str::LabelDamp), tr(Str::LabelWidth), tr(Str::LabelDiffusion)}, kReverbKnobsY[1]);
         }
-        knobs({at(FxParam::ReverbSize), at(FxParam::ReverbDecay), at(FxParam::ReverbPreDelay)},
-              {tr(Str::LabelSize), tr(Str::LabelDecay), tr(Str::LabelPreDelay)}, 206.0f);
-        knobs({at(FxParam::ReverbDamping), at(FxParam::ReverbWidth), at(FxParam::ReverbMix)},
-              {tr(Str::LabelDamp), tr(Str::LabelWidth), tr(Str::LabelMix)}, 266.0f);
+        knobs({at(FxParam::ReverbLowCut), at(FxParam::ReverbHighCut), at(FxParam::ReverbMix)},
+              {tr(Str::LabelLowCut), tr(Str::LabelHighCut), tr(Str::LabelMix)}, kReverbKnobsY[2]);
         break;
     case FxType::Phaser:
     case FxType::Flanger: {
-        // Under the display: at the left, over the Rate knob, SYNC (the delay's metronome), then STEREO, two
-        // switches of their own; at the right the polarity, + and - as one choice. Synced, the Rate knob
+        // Under the display: at the left, over the Rate knob, SYNC (the delay's metronome), in the middle STEREO (two
+        // speakers facing apart), two switches of their own; at the right the polarity, + and - as one choice. Synced, the Rate knob
         // picks a note value and shows it as its label.
         const bool phaser = type == FxType::Phaser;
         const int sync = at(phaser ? FxParam::PhaserSync : FxParam::FlangerSync);
         const Rect display = fxDisplayIn(card, type);
         const float under = display.bottom() + 4.0f;
         add(Kind::Toggle, {display.x, under, 32.0f, 18.0f}, sync);
-        add(Kind::Toggle, {display.x + 36.0f, under, 60.0f, 18.0f},
+        add(Kind::Toggle, {display.center().x - 22.0f, under, 44.0f, 18.0f},
             at(phaser ? FxParam::PhaserStereo : FxParam::FlangerStereo));
         const int negative = at(phaser ? FxParam::PhaserNegative : FxParam::FlangerNegative);
         const size_t polarity = list.size();
@@ -2210,16 +2400,20 @@ void View::effectCardWidgets(std::vector<Widget> &list, int slot, Rect card) con
         const int rate = synced ? at(phaser ? FxParam::PhaserDivision : FxParam::FlangerDivision)
                                 : at(phaser ? FxParam::PhaserRate : FxParam::FlangerRate);
         if (phaser) {
-            knobs({rate, at(FxParam::PhaserDepth), at(FxParam::PhaserCenter)},
-                  {synced ? nullptr : tr(Str::LabelRate), tr(Str::LabelDepth), tr(Str::LabelCenter)}, 206.0f);
+            knobs({rate, at(FxParam::PhaserDepth), at(FxParam::PhaserCenter), at(FxParam::PhaserSpread)},
+                  {synced ? nullptr : tr(Str::LabelRate), tr(Str::LabelDepth), tr(Str::LabelCenter),
+                   tr(Str::LabelSpread)},
+                  kFxKnobsY1);
             knobs({at(FxParam::PhaserStages), at(FxParam::PhaserFeedback), at(FxParam::PhaserMix)},
-                  {tr(Str::LabelStages), tr(Str::LabelFeedback), tr(Str::LabelMix)}, 266.0f);
+                  {tr(Str::LabelStages), tr(Str::LabelFeedback), tr(Str::LabelMix)}, kFxKnobsY2);
             break;
         }
         knobs({rate, at(FxParam::FlangerDepth), at(FxParam::FlangerDelay)},
-              {synced ? nullptr : tr(Str::LabelRate), tr(Str::LabelDepth), tr(Str::LabelDelay)}, 206.0f);
-        knobs({at(FxParam::FlangerFeedback), -1, at(FxParam::FlangerMix)},
-              {tr(Str::LabelFeedback), nullptr, tr(Str::LabelMix)}, 266.0f);
+              {synced ? nullptr : tr(Str::LabelRate), tr(Str::LabelDepth), tr(Str::LabelDelay)}, kFxKnobsY1);
+        pair(at(FxParam::FlangerFeedback), at(FxParam::FlangerMix));
+        // Through zero, a switch in the place between them.
+        add(Kind::Toggle, {card.center().x - 20.0f, card.y + kFxKnobsY2 - 9.0f, 40.0f, 18.0f},
+            at(FxParam::FlangerThroughZero));
         break;
     }
     case FxType::Chorus: {
@@ -2231,27 +2425,32 @@ void View::effectCardWidgets(std::vector<Widget> &list, int slot, Rect card) con
                 kChorusVoiceChoices[i]);
         merge(voices);
         knobs({at(FxParam::ChorusRate), at(FxParam::ChorusDepth), at(FxParam::ChorusDelay)},
-              {tr(Str::LabelRate), tr(Str::LabelDepth), tr(Str::LabelDelay)}, 206.0f);
+              {tr(Str::LabelRate), tr(Str::LabelDepth), tr(Str::LabelDelay)}, kFxKnobsY1);
         knobs({at(FxParam::ChorusFeedback), at(FxParam::ChorusSpread), at(FxParam::ChorusMix)},
-              {tr(Str::LabelFeedback), tr(Str::LabelSpread), tr(Str::LabelMix)}, 266.0f);
+              {tr(Str::LabelFeedback), tr(Str::LabelSpread), tr(Str::LabelMix)}, kFxKnobsY2);
         break;
     }
     case FxType::FreqShifter:
         // The range, then the share of it the shift takes.
         knobs({at(FxParam::ShiftRange), at(FxParam::ShiftAmount), at(FxParam::ShiftSpread)},
-              {tr(Str::LabelRange), tr(Str::LabelShift), tr(Str::LabelSpread)}, 206.0f);
-        knobs({at(FxParam::ShiftFeedback), -1, at(FxParam::ShiftMix)},
-              {tr(Str::LabelFeedback), nullptr, tr(Str::LabelMix)}, 266.0f);
+              {tr(Str::LabelRange), tr(Str::LabelShift), tr(Str::LabelSpread)}, kFxKnobsY1);
+        pair(at(FxParam::ShiftFeedback), at(FxParam::ShiftMix));
         break;
     case FxType::Disperser:
-        knobs({at(FxParam::DisperserFreq), at(FxParam::DisperserStages), at(FxParam::DisperserPinch),
-               at(FxParam::DisperserMix)},
-              {tr(Str::LabelFreq), tr(Str::LabelStages), tr(Str::LabelPinch), tr(Str::LabelMix)});
+        // Where it disperses and how, over what moves it with the note, how often it repeats and how much is heard.
+        knobs({at(FxParam::DisperserFreq), at(FxParam::DisperserStages), at(FxParam::DisperserPinch)},
+              {tr(Str::LabelFreq), tr(Str::LabelStages), tr(Str::LabelPinch)}, kFxKnobsY1);
+        knobs({at(FxParam::DisperserKeyTrack), at(FxParam::DisperserStretch), at(FxParam::DisperserMix)},
+              {tr(Str::LabelKeyTrack), tr(Str::LabelStretch), tr(Str::LabelMix)}, kFxKnobsY2);
         break;
     case FxType::Widener:
         knobs({at(FxParam::WidenerSize), at(FxParam::WidenerWidth), at(FxParam::WidenerHighPass),
                at(FxParam::WidenerMix)},
               {tr(Str::LabelSize), tr(Str::LabelWidth), tr(Str::LabelHighPass), tr(Str::LabelMix)});
+        break;
+    case FxType::LoFi:
+        knobs({at(FxParam::LoFiBits), at(FxParam::LoFiRate), at(FxParam::LoFiSmooth), at(FxParam::LoFiMix)},
+              {tr(Str::LabelBits), tr(Str::LabelRate), tr(Str::LabelSmooth), tr(Str::LabelMix)});
         break;
     case FxType::Utility: {
         // On its display, a handle for each knob: Gain's on the strip at its left, Pan's at the top of the
@@ -2263,9 +2462,9 @@ void View::effectCardWidgets(std::vector<Widget> &list, int slot, Rect card) con
                 slot, handle);
         }
         knobs({at(FxParam::UtilityGain), at(FxParam::UtilityPan)}, {tr(Str::LabelGain), tr(Str::LabelPan)},
-              206.0f);
+              kFxKnobsY1);
         knobs({at(FxParam::UtilityWidth), at(FxParam::UtilityMonoBass)},
-              {tr(Str::LabelWidth), tr(Str::LabelMonoBass)}, 266.0f);
+              {tr(Str::LabelWidth), tr(Str::LabelMonoBass)}, kFxKnobsY2);
         break;
     }
     case FxType::Amp: {
@@ -2316,8 +2515,23 @@ std::optional<View::Widget> View::hitTest(Point p) const {
     if (!settingsOpen_ && confirm_ < 0 && panel)
         panel->widgets(dialog);
     const std::vector<Widget> &list = overlay ? dialog : scopedWidgets();
+    // The open lists are painted over everything else (see paint()), so they take the mouse first: what they cover takes
+    // nothing, though it is listed after them (the routing graph's labels, moved past every other widget).
+    std::optional<Widget> hit = hitIn(list, p, true);
+    return hit ? hit : hitIn(list, p, false);
+}
+
+bool View::isOpenList(const Widget &w) {
+    return w.kind == Kind::FxMenu || w.kind == Kind::FxAdd || w.kind == Kind::FxAddNode || w.kind == Kind::SourceMenu ||
+           w.kind == Kind::SourceMenuItem || w.kind == Kind::MoreMenu || w.kind == Kind::MoreMenuItem ||
+           w.kind == Kind::ListMenu || w.kind == Kind::ListItem || w.kind == Kind::PeqTypeMenu ||
+           w.kind == Kind::PeqTypeItem || w.kind == Kind::WaveMenu || w.kind == Kind::WaveMenuItem || w.popup;
+}
+
+// The last of the list's widgets under p, among the open lists or among the rest.
+std::optional<View::Widget> View::hitIn(const std::vector<Widget> &list, Point p, bool lists) const {
     for (auto it = list.rbegin(); it != list.rend(); ++it) {
-        if ((it->clip.w > 0.0f && !it->clip.contains(p)) || it->disabled)
+        if (isOpenList(*it) != lists || (it->clip.w > 0.0f && !it->clip.contains(p)) || it->disabled)
             continue;
         // A panel's own whose shape isn't its rect (a wire along its path, an operator's circle, a node's edge).
         std::optional<bool> own;
@@ -2356,7 +2570,7 @@ void View::paint(Canvas &c, Rect area) {
     };
     const float lowerTop = kRouting.bottom();
     const bool headerShown = touches({0.0f, 0.0f, kWidth, kHeaderH});
-    const bool panelsShown = touches({0.0f, kHeaderH, kWidth, lowerTop - kHeaderH});
+    const bool panelsShown = touches(panelsBand()); // the SEQ view's reaches down past lowerTop
     const bool lowerShown = touches({0.0f, lowerTop, kWidth, whole.bottom() - lowerTop});
     constexpr float kWidgetReach = 64.0f;
     if (partial)
@@ -2392,8 +2606,10 @@ void View::paint(Canvas &c, Rect area) {
     hue_ = shownHue();
     look = withAccentHue(kThemes[theme_], hue_); // its main color turned to the hue the settings pick
     glow_ = glowing = shownGlow();
+    tintedCards = controller_.editorSettings().tintedCards;
     links_ = shownLinks();
     handles_ = controller_.editorSettings().handleSize;
+    ++cardPaint_;
     if (partial) {
         c.fillRect(area, kBackground);
     } else {
@@ -2428,8 +2644,8 @@ void View::paint(Canvas &c, Rect area) {
         inspector_.paintBack(c);
     if (lowerShown) {
         paintKeyboard(c);
-        paintNoteSource(c, keyboardTop(controller_.layout().sourcesCollapsed));
-        paintVelocitySource(c, keyboardTop(controller_.layout().sourcesCollapsed));
+        paintNoteSource(c, keyboardTop());
+        paintVelocitySource(c, keyboardTop());
         paintSources(c);
     }
     // A switched-off card's displays are dimmed under an overlay of its own face, which leaves the face as it is: as
@@ -2442,16 +2658,14 @@ void View::paint(Canvas &c, Rect area) {
         c.fillRect(d.area, d.face.alpha(1.0f - kDimOpacity), kRadiusCard - 1.0f);
         c.popClip();
     }
+    // An operator's page in the inspector is painted in its operator's color, its widgets as its displays (see
+    // InspectorPanel::paintBack()).
+    const int opPage = panelsShown ? inspector_.opPageShown() : -1;
+    auto onOpPage = [&](const Widget &w) { return opPage >= 0 && kInspector.contains(w.rect.center()); };
     // The open lists (of effects, curves, EQ shapes, waves) go over everything else, the dimmed cards included.
     auto paintWidgets = [&](bool lists) {
         for (const Widget &w : list) {
-            const bool open = w.kind == Kind::FxMenu || w.kind == Kind::FxAdd || w.kind == Kind::FxAddNode ||
-                              w.kind == Kind::SourceMenu ||
-                              w.kind == Kind::SourceMenuItem || w.kind == Kind::ListMenu ||
-                              w.kind == Kind::ListItem || w.kind == Kind::PeqTypeMenu ||
-                              w.kind == Kind::PeqTypeItem || w.kind == Kind::WaveMenu ||
-                              w.kind == Kind::WaveMenuItem || w.popup;
-            if (open != lists || !touches(w.rect.inset(-kWidgetReach)))
+            if (isOpenList(w) != lists || !touches(w.rect.inset(-kWidgetReach)))
                 continue;
             if (w.clip.w > 0.0f)
                 c.pushClip(w.clip);
@@ -2462,7 +2676,10 @@ void View::paint(Canvas &c, Rect area) {
             const bool idleOnly = dim && !lists && knobIdle(w) && !w.disabled && !w.faint &&
                                   std::none_of(dimmed.begin(), dimmed.end(), inDimmedArea);
             if (dim)
-                c.pushLayer({0.0f, 0.0f}, idleOnly ? kIdleOpacity : kDimOpacity, w.rect.inset(-kWidgetReach));
+                c.pushLayer({0.0f, 0.0f}, idleOnly ? idleOpacity() : kDimOpacity, w.rect.inset(-kWidgetReach));
+            std::optional<AccentAs> accent;
+            if (onOpPage(w))
+                accent.emplace(opColor(opPage));
             paintWidget(c, w);
             if (dim)
                 c.popLayer();
@@ -2476,6 +2693,9 @@ void View::paint(Canvas &c, Rect area) {
         if ((w.kind == Kind::EnvPoint || w.kind == Kind::EnvCurve) && (isHovered(w) || isActive(w))) {
             if (w.clip.w > 0.0f)
                 c.pushClip(w.clip);
+            std::optional<AccentAs> accent;
+            if (onOpPage(w))
+                accent.emplace(opColor(opPage));
             paintEnvReadout(c, w);
             if (w.clip.w > 0.0f)
                 c.popClip();
@@ -2532,13 +2752,14 @@ void View::paint(Canvas &c, Rect area) {
 }
 
 void View::paintPanels(Canvas &c) {
-    const bool collapsed = controller_.layout().sourcesCollapsed;
-    std::vector<Rect> panels = {modPanel(collapsed),
-                                keyboardPanel(keyboardTop(collapsed), controller_.layout().keysCollapsed)};
-    if (shapeEditing() >= 0 && isClipCurve(shapeEditing()))
-        panels.push_back(shapes_.shapePanel()); // the shaper curve's editor, narrower than the effects it covers
+    const Rect keyboard = keyboardPanel(keyboardTop(), controller_.layout().keysCollapsed);
+    std::vector<Rect> panels;
+    if (sourcesHidden()) // the SEQ view, over the routing panel's place and the modulation panel's
+        panels = {keyboard, kSeqPanel};
+    else if (shapeEditing() >= 0 && !isShaperCurve(shapeEditing())) // a full-size editor, narrower than the row
+        panels = {kModPanel, keyboard, shapes_.shapePanel()};             // (a voice shaper's has the inspector beside)
     else // the effects or the modulations across it, or the routing panel with the inspector floating over it
-        panels.push_back(kFxPanel);
+        panels = {kModPanel, keyboard, kFxPanel};
     // A theme with soft shadows lifts its panels off the background with one, instead of an outline.
     if (look.panelShadow > 0.0f) {
         auto shadow = [&](Rect p, float radius) { softShadow(c, p, radius, 5, 1.2f, 2.0f, look.panelShadow); };
@@ -2614,7 +2835,9 @@ void View::paintHeader(Canvas &c) {
 
     // The output scope: the last span the audio thread took (see kOutScopeBins), its level (see followScopeLevel()) at
     // the display's edges (but lifted by no more than 24 dB, so a fading tail shrinks away), over a faint middle line.
-    c.fillRect(kOutScope, kDisplayColor, kRadiusControl);
+    // On a dark flat theme's header, whose bottom is about the displays' color, it is lifted off it, raised, as the
+    // header's buttons are (see paintButtonFace()).
+    c.fillRect(kOutScope, look.flat && !lightTheme() ? kRaised : kDisplayColor, kRadiusControl);
     if (outlined())
         c.strokeRect(kOutScope, kBorder, 1.0f, kRadiusControl);
     const Rect inner{kOutScope.x + 5.0f, kOutScope.y + 4.0f, kOutScope.w - 10.0f, kOutScope.h - 8.0f};
@@ -2641,7 +2864,7 @@ void View::paintHeader(Canvas &c) {
 }
 
 void View::paintKeyboard(Canvas &c) {
-    const float top = keyboardTop(controller_.layout().sourcesCollapsed);
+    const float top = keyboardTop();
     if (controller_.layout().keysCollapsed) { // the wheels' names under their handles, with the wheels folded away
         for (const auto &[handle, name] : {std::pair{bendHandle(top), Str::HeadingBend}, std::pair{wheelHandle(top), Str::HeadingMod}})
             c.text({handle.x - 10.0f, handle.bottom() + 1.0f, handle.w + 20.0f, 12.0f}, tr(name), kTextLabel, kFaint,
@@ -2810,7 +3033,7 @@ void View::paintFxCard(Canvas &c, int slot, Rect card, bool dragged) {
     const Color fx = fxTypeColor(type); // each type of effect in a color of its own
     paintCardFace(c, card, fx, on, kMaxSources + slot, dragged, 0.45f, kFxPanel);
     // Title row: the effect's icon (a widget of its own, which also switches it) and its name, up to the fold button.
-    const float titleRight = fxGraph() ? cardPowerInGraph(card).x - 3.0f : cardTitleRight(card);
+    const float titleRight = fxGraph() ? cardPower(card, false).x - 3.0f : cardTitleRight(card);
     const Rect titleRect{card.x + 33.0f, card.y + kCardTitleY, titleRight - card.x - 33.0f, 20.0f};
     const char *title = fxTitle(type);
     float titleSize = kTextBody; // smaller for a long name, so it fits beside the icon
@@ -2864,6 +3087,9 @@ void View::paintFxCard(Canvas &c, int slot, Rect card, bool dragged) {
         break;
     case FxType::Utility:
         paintUtility(c, display, slot);
+        break;
+    case FxType::LoFi:
+        paintLoFi(c, display, slot);
         break;
     case FxType::Amp: {
         paintAmp(c, display, slot);
@@ -3098,10 +3324,7 @@ void compressorPlot(Canvas &c, Rect plot, double threshold, double ratio, double
 
 // A downward bar for `db` of gain reduction.
 void reductionMeter(Canvas &c, Rect meter, float db, Color color) {
-    c.fillRect(meter, meterWell(), kRadiusMark);
-    const float h = std::clamp(db / kMeterRangeDb, 0.0f, 1.0f) * meter.h;
-    if (h > 0.5f)
-        c.fillRect({meter.x, meter.y, meter.w, h}, color, kRadiusMark);
+    paintMeter(c, meter, db / kMeterRangeDb, color, true);
 }
 
 } // namespace
@@ -3438,24 +3661,29 @@ void View::paintChorus(Canvas &c, Rect r, int slot) {
 // The partials of a 220 Hz tone, faint, and where the shifter moves them: the left side above the
 // line, the right below, on a log axis from 50 Hz to 10 kHz.
 // The disperser's delay across frequency: how much later than the rest each part of the sound comes out,
-// rising to its peak at Freq, taller and narrower with more stages and more pinch. Behind it, on the same axis, what
-// it puts out, measured.
+// rising to its peak at Freq (where Key Track moves it with the note), taller and narrower with more stages and more
+// pinch, and coming again across the spectrum when stretched. Behind it, on the same axis, what it puts out, measured.
 void View::paintDisperser(Canvas &c, Rect r, int slot) {
     const Color fx = fxColor(slot);
     const Rect inner{r.x + 8.0f, r.y + 20.0f, r.w - 16.0f, r.h - 28.0f};
     auto at = [&](FxParam f) { return liveValue(paramIndex(slot, f)); }; // as modulation takes them now
     const int stages = static_cast<int>(std::lround(at(FxParam::DisperserStages)));
     constexpr double kRate = 48000.0;
+    const double center = disperserCenter(at(FxParam::DisperserFreq), at(FxParam::DisperserKeyTrack),
+                                          telemetry_.fxPitch);
+    const int stretch = disperserStretch(at(FxParam::DisperserStretch), kRate);
+    // Finer across where it is stretched, so each copy's narrow peak is drawn.
+    const int steps = 160 * std::min(stretch, 4);
     std::vector<double> delays;
     double most = 1e-4;
-    for (int i = 0; i <= 160; ++i) {
-        delays.push_back(disperserDelay(cutoffFromNorm(i / 160.0), at(FxParam::DisperserFreq),
-                                        at(FxParam::DisperserPinch), stages, kRate));
+    for (int i = 0; i <= steps; ++i) {
+        delays.push_back(disperserDelay(cutoffFromNorm(static_cast<double>(i) / steps), center,
+                                        at(FxParam::DisperserPinch), stages, kRate, stretch));
         most = std::max(most, delays.back());
     }
     std::vector<Point> points;
-    for (int i = 0; i <= 160; ++i)
-        points.push_back({inner.x + inner.w * i / 160.0f,
+    for (int i = 0; i <= steps; ++i)
+        points.push_back({inner.x + inner.w * static_cast<float>(i) / static_cast<float>(steps),
                           inner.bottom() - static_cast<float>(delays[i] / (most * 1.1)) * inner.h});
     paintSpectrum(c, inner, telemetry_.fxSpectrum[slot], telemetry_.age);
     c.line({inner.x, inner.bottom()}, {inner.right(), inner.bottom()}, kBorder, 1.0f);
@@ -3464,9 +3692,53 @@ void View::paintDisperser(Canvas &c, Rect r, int slot) {
     area.push_back({inner.x, inner.bottom()});
     c.fillPolygon(area.data(), area.size(), fx.alpha(0.12f * static_cast<float>(at(FxParam::DisperserMix)) + 0.04f));
     plotLine(c, points.data(), points.size(), fx, 1.8f);
+    // Where it centers, as Freq's text reads (moved by Key Track), and how late its peak comes.
     char freq[32], text[80];
-    formatParam(paramIndex(slot, FxParam::DisperserFreq), at(FxParam::DisperserFreq), freq, sizeof(freq));
+    const int freqParam = paramIndex(slot, FxParam::DisperserFreq);
+    formatParam(freqParam, std::clamp(normFromCutoff(center), 0.0, 1.0), freq, sizeof(freq));
     std::snprintf(text, sizeof(text), "%s", trf(Str::CaptionDispersion, {freq, number("%.1f", most * 1000.0)}).c_str());
+    c.text({r.x + 8.0f, r.y + 4.0f, r.w - 16.0f, 14.0f}, text, kTextLabel, kDim, Align::Left);
+}
+
+// The Lo-Fi's steps: two cycles of a sine (faint) and what it makes of it, held between the samples Rate takes (the
+// sine a fiftieth of Rate, as a 240 Hz one is at 12 kHz) at the levels Bits leaves, smoothed as far as Smooth takes
+// it. Over it, how many bits and the rate.
+void View::paintLoFi(Canvas &c, Rect r, int slot) {
+    const Color fx = fxColor(slot);
+    const Rect inner{r.x + 8.0f, r.y + 22.0f, r.w - 16.0f, r.h - 30.0f};
+    auto at = [&](FxParam f) { return liveValue(paramIndex(slot, f)); }; // as modulation takes them now
+    const LoFiSettings set = loFiSettings(at(FxParam::LoFiBits), at(FxParam::LoFiRate), 48000.0);
+    const double smoothing = at(FxParam::LoFiSmooth);
+    constexpr int kSamples = 24; // across the display: two cycles of a twelfth of the rate's samples each, at most
+    const double perCycle = std::clamp(set.rateHz / 240.0, 2.0, 400.0); // samples a cycle of the sine
+    const double cycles = std::min(2.0, kSamples / perCycle * 2.0);
+    auto y = [&](double v) { return inner.center().y - static_cast<float>(v) * 0.45f * inner.h; };
+    std::vector<Point> sine, steps;
+    for (int i = 0; i <= 96; ++i) {
+        const double t = i / 96.0;
+        sine.push_back({inner.x + static_cast<float>(t) * inner.w, y(0.9 * std::sin(2.0 * std::numbers::pi * cycles * t))});
+    }
+    plotLine(c, sine.data(), sine.size(), fx.alpha(0.3f), 1.2f);
+    // Held samples, drawn as steps, their corners eased as far as Smooth takes them toward the smoothed line.
+    const int held = std::max(1, static_cast<int>(std::lround(perCycle * cycles)));
+    for (int k = 0; k <= held; ++k) {
+        const double t0 = static_cast<double>(k) / held, t1 = std::min(1.0, static_cast<double>(k + 1) / held);
+        const double v = loFiLevel(0.9 * std::sin(2.0 * std::numbers::pi * cycles * t0), set.step);
+        const float x0 = inner.x + static_cast<float>(t0) * inner.w, x1 = inner.x + static_cast<float>(t1) * inner.w;
+        const float eased = static_cast<float>(smoothing) * (x1 - x0) * 0.5f;
+        if (k > 0)
+            steps.push_back({x0 + eased, y(v)});
+        else
+            steps.push_back({x0, y(v)});
+        if (k < held)
+            steps.push_back({x1 - eased, y(v)});
+    }
+    plotLine(c, steps.data(), steps.size(), fx, 1.8f);
+    char rate[32], text[80];
+    formatParam(paramIndex(slot, FxParam::LoFiRate), at(FxParam::LoFiRate), rate, sizeof(rate));
+    std::snprintf(text, sizeof(text), "%s",
+                  trf(Str::CaptionLoFi, {std::to_string(static_cast<int>(std::lround(at(FxParam::LoFiBits)))), rate})
+                      .c_str());
     c.text({r.x + 8.0f, r.y + 4.0f, r.w - 16.0f, 14.0f}, text, kTextLabel, kDim, Align::Left);
 }
 
@@ -3533,7 +3805,7 @@ void View::paintUtility(Canvas &c, Rect r, int slot) {
     const double width = std::clamp(at(FxParam::UtilityWidth), 0.0, kMaxUtilityWidth);
     const double mono = at(FxParam::UtilityMonoBass);
     const Rect strip = utilityStrip(r), field = utilityField(r);
-    c.fillRect(strip, kTrack, kRadiusMark);
+    c.fillRect(strip, kTrack, kRadiusMark); // a fader's track, as the MIDI source's bar's
     if (const float level = strip.bottom() - static_cast<float>(gainNorm) * strip.h; gainNorm > 0.0)
         c.fillRect({strip.x, level, strip.w, strip.bottom() - level}, fx.alpha(0.8f), kRadiusMark);
     const double unity = utilityGainNorm(1.0);
@@ -3625,12 +3897,13 @@ void View::paintAmp(Canvas &c, Rect r, int slot) {
     const bool cabOn = value(paramIndex(slot, FxParam::AmpCabOn)) >= 0.5;
     constexpr double kTopDb = 12.0, kBottomDb = -30.0;
     const Rect plot{r.x + 6.0f, r.y + 18.0f, r.w - 26.0f, r.h - 24.0f};
+    // The grid as every response's (the filter's, the Param EQ's): 100 Hz, 1 kHz and 10 kHz dashed and faint, 0 dB solid.
     for (double hz : {100.0, 1000.0, 10000.0}) {
         const float x = plot.x + plot.w * static_cast<float>(std::log10(hz / 20.0) / 3.0);
-        c.line({x, plot.y}, {x, plot.bottom()}, kBorder, 1.0f);
+        c.line({x, plot.y}, {x, plot.bottom()}, kBorder.alpha(0.5f), 1.0f, true);
     }
     const float zero = plot.y + plot.h * static_cast<float>(kTopDb / (kTopDb - kBottomDb));
-    c.line({plot.x, zero}, {plot.right(), zero}, kBorder, 1.0f, true);
+    c.line({plot.x, zero}, {plot.right(), zero}, kBorder, 1.0f);
     constexpr int kSteps = 80;
     std::vector<Point> tone, out;
     for (int i = 0; i <= kSteps; ++i) {
@@ -3653,11 +3926,7 @@ void View::paintAmp(Canvas &c, Rect r, int slot) {
     plotLine(c, out.data(), out.size(), fx, 1.8f);
     const float drive = telemetry_.fxReduction[slot][0];
     constexpr float kDriveRangeDb = 36.0f;
-    const Rect meter{r.right() - 12.0f, r.y + 8.0f, 6.0f, r.h - 16.0f};
-    c.fillRect(meter, meterWell(), kRadiusMark);
-    const float h = std::clamp(drive / kDriveRangeDb, 0.0f, 1.0f) * meter.h;
-    if (h > 0.5f)
-        c.fillRect({meter.x, meter.bottom() - h, meter.w, h}, fx, kRadiusMark);
+    paintMeter(c, {r.right() - 12.0f, r.y + 8.0f, 6.0f, r.h - 16.0f}, drive / kDriveRangeDb, fx);
     c.text({r.x + 8.0f, r.y + 3.0f, r.w - 28.0f, 14.0f}, trf(Str::CaptionAmpDrive, {number("%.1f", drive)}),
            kTextSmall, drive > 0.05f ? kText : kDim, Align::Left);
 }
@@ -3995,6 +4264,13 @@ void View::paintLfo(Canvas &c, Rect r, int lfo) {
     plotLine(c, points.data(), points.size(), color, 2.0f);
 
     if (lfoRunning(lfo) && (sweep || holding || shape != LfoShape::Random)) {
+        // A Curve's dot keeps to its curve, as an envelope's does, and a line across shows the level it puts out, which
+        // a release in Sustain takes off the curve for a while (see Synth::Lfo).
+        if (mods_.sourceTypeOf(lfo) == SourceType::Curve) {
+            const double level = std::clamp(lfoLevelNow(lfo), -1.0, 1.0);
+            const float y = inner.center().y - static_cast<float>(level) * inner.h * 0.5f;
+            c.line({inner.x, y}, {inner.right(), y}, color.alpha(0.35f), 1.0f, true);
+        }
         const Point dot = sweep || holding ? points.back()
                                 : Point{inner.x + static_cast<float>(lfoPhaseNow(lfo)) * inner.w,
                                         inner.center().y - static_cast<float>(lfoValueNow(lfo)) * inner.h * 0.5f};
@@ -4004,8 +4280,12 @@ void View::paintLfo(Canvas &c, Rect r, int lfo) {
 }
 
 void View::paintSources(Canvas &c) {
-    if (controller_.layout().sourcesCollapsed)
-        return; // the chips and the toggle are widgets
+    if (sourcesHidden())
+        return; // under the SEQ view
+    // The panel's title, at its top left, in line with the cards' left edges.
+    const Rect title = modTitle();
+    c.text({kModPanel.x + 12.0f, title.y, title.w, title.h}, tr(Str::HeadingModulation), kTextBody, kDim, Align::Left,
+           true);
     const std::vector<int> shown = sourcesShown();
     if (shown.empty()) {
         c.text({kModPanel.x, kCardTop + kCardH * 0.5f - 10.0f, kModPanel.w, 20.0f}, tr(Str::HintNoSources), kTextValue,
@@ -4056,25 +4336,25 @@ void View::paintSource(Canvas &c, float card, int s) {
     }
 
     // Title row: the handle (a widget) and the name, grey while the source is off; the row drags the card.
-    // In capitals, as an effect card's title.
-    c.text({p.x + 40.0f, p.y + 7.0f, 80.0f, 21.0f}, upperCase(mods_.sourceName(s)), kTextBody,
+    // In title case, as an effect card's title.
+    c.text({p.x + kSourceHandleX + kSourceHandleW + 5.0f, p.y + 7.0f, 80.0f, 21.0f}, mods_.sourceName(s), kTextBody,
            mods_.sourceOn(s) ? kText : kDim, Align::Left, true);
 
     if (s == wideLfo()) {
         shapes_.paintLfoCard(c, card, s);
     } else if (lfo) {
-        paintLfo(c, sourceDisplay(card, mods_.lfoShapeOf(s) == LfoShape::Random), s);
+        paintLfo(c, sourceDisplay(card), s);
     } else if (mods_.sourceTypeOf(s) == SourceType::Env) {
         paintEnvelope(c, sourceDisplay(card), kOps + s, color, true);
     } else {
         // MIDI: what the newest voice gets from it, as a bar from the left (from the middle while it is bipolar, where
         // its depths swing both ways), and in numbers.
         const Rect d = sourceDisplay(card);
-        c.fillRect(d, kBackground, kRadiusCard);
+        c.fillRect(d, kDisplayColor, kRadiusCard); // a display, as an LFO's
         const bool live = mods_.sourceOn(s) && telemetry_.voices > 0;
         const double out = live ? std::clamp(static_cast<double>(telemetry_.sources[s]), 0.0, 1.0) : 0.0;
         const Rect track{d.x + 12.0f, d.center().y - 3.0f, d.w - 24.0f, 6.0f};
-        c.fillRect(track, kTrack, kRadiusMark);
+        c.fillRect(track, kTrack, kRadiusMark); // a fader's track (a meter's well would melt into the display)
         const bool bipolar = mods_.sourceBipolar(s);
         const float from = bipolar ? track.center().x : track.x;
         const float to = track.x + track.w * static_cast<float>(out);
@@ -4083,7 +4363,7 @@ void View::paintSource(Canvas &c, float card, int s) {
         if (bipolar)
             c.line({track.center().x, track.y - 4.0f}, {track.center().x, track.bottom() + 4.0f}, kFaint, 1.0f);
         char text[16];
-        std::snprintf(text, sizeof(text), "%.0f%%", (bipolar ? out * 2.0 - 1.0 : out) * 100.0);
+        std::snprintf(text, sizeof(text), "%.0f %%", (bipolar ? out * 2.0 - 1.0 : out) * 100.0);
         if (live)
             c.text({d.x, d.y + 2.0f, d.w - 12.0f, 16.0f}, text, kTextLabel, kDim, Align::Right);
     }
@@ -4091,16 +4371,20 @@ void View::paintSource(Canvas &c, float card, int s) {
 }
 
 // A switch's face: lit, a tint of `color` (`tint` strong) outlined in it; hot (under the mouse, say), the track's; else
-// raised. In a flat theme, a well without an outline, lit filled solid with `color`, hot a little darker or lighter.
+// raised. In a flat theme, a well without an outline, lit filled solid with `color`, hot a little darker or lighter;
+// on a dark flat theme's header, whose bottom is about the wells' color, and on the inspector's displays, which are the
+// wells' color, lifted off it instead (raised, hot the track's), as the browser's footer buttons are.
 void View::paintButtonFace(Canvas &c, const Widget &w, bool lit, bool hot, Color color, float tint, float radius) {
     if (look.flat) {
-        const Color face = lit ? color : hot ? wellHover() : wellColor();
+        const bool lifted = !lightTheme() && (w.rect.bottom() <= kHeaderH || inspector_.onPageWell(w.rect));
+        const Color face = lit ? color : lifted ? (hot ? kTrack : kRaised) : hot ? wellHover() : wellColor();
         if (w.group.w <= 0.0f) {
             c.fillRect(w.rect, face, radius);
             return;
         }
         // Its part of the row's well, lit to its edges (the well's outer corners rounded), as the well is.
-        c.pushClip({w.partLeft, w.group.y, w.partRight - w.partLeft, w.group.h});
+        c.pushClip(w.stacked ? Rect{w.group.x, w.partLeft, w.group.w, w.partRight - w.partLeft}
+                             : Rect{w.partLeft, w.group.y, w.partRight - w.partLeft, w.group.h});
         c.fillRect(w.group, face, radius);
         c.popClip();
         lastPartLit_ = lit;
@@ -4116,22 +4400,32 @@ void View::paintButtonFace(Canvas &c, const Widget &w, bool lit, bool hot, Color
     // Its part of the pill: the pill painted within it, so only the pill's outer corners are rounded. The outline is
     // drawn inside the pill, and the lines between parts (round-capped) stop half a pixel short of its top and bottom,
     // so nothing reaches past it.
-    const bool first = w.partLeft <= w.group.x, last = w.partRight >= w.group.right();
+    // A column's (stacked) the same turned on its side: its parts from top to bottom, the lines between them across.
+    const bool first = w.partLeft <= (w.stacked ? w.group.y : w.group.x);
+    const bool last = w.partRight >= (w.stacked ? w.group.bottom() : w.group.right());
     if (first)
         lastPartLit_ = false;
-    c.pushClip({w.partLeft, w.group.y, w.partRight - w.partLeft, w.group.h});
-    const float top = w.group.y + 0.5f, bottom = w.group.bottom() - 0.5f;
+    c.pushClip(w.stacked ? Rect{w.group.x, w.partLeft, w.group.w, w.partRight - w.partLeft}
+                         : Rect{w.partLeft, w.group.y, w.partRight - w.partLeft, w.group.h});
+    const float top = (w.stacked ? w.group.x : w.group.y) + 0.5f;
+    const float bottom = (w.stacked ? w.group.right() : w.group.bottom()) - 0.5f;
+    auto between = [&](float at, float from, float to, Color ink) { // a line between two parts
+        if (w.stacked)
+            c.line({from, at}, {to, at}, ink, 1.0f);
+        else
+            c.line({at, from}, {at, to}, ink, 1.0f);
+    };
     if (fill.a < 1.0f) // a lit part's tint goes over the pill's own fill
         c.fillRect(w.group, kRaised, radius);
     c.fillRect(w.group, fill, radius);
     c.strokeRect(w.group, lit ? color : kTrack, 1.0f, radius);
     if (lit) {
         if (!first)
-            c.line({w.partLeft + 0.5f, top}, {w.partLeft + 0.5f, bottom}, color, 1.0f);
+            between(w.partLeft + 0.5f, top, bottom, color);
         if (!last)
-            c.line({w.partRight - 0.5f, top}, {w.partRight - 0.5f, bottom}, color, 1.0f);
+            between(w.partRight - 0.5f, top, bottom, color);
     } else if (!first && !lastPartLit_) {
-        c.line({w.partLeft, top + 1.0f}, {w.partLeft, bottom - 1.0f}, kTrack, 1.0f);
+        between(w.partLeft, top + 1.0f, bottom - 1.0f, kTrack);
     }
     c.popClip();
     lastPartLit_ = lit;
@@ -4154,10 +4448,15 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         break;
     case Kind::Choice:
     case Kind::Toggle: {
-        const bool clockMode = isLfoClockChoice(w);
-        const bool on = clockMode                ? static_cast<int>(lfoClockOf(w.a)) == w.b
+        // An operator's drawn envelope's One-Shot | Sustain, as a Curve's clock modes.
+        const bool envClock = w.kind == Kind::Choice && opOfField(w.param, OpParam::EnvSustain) >= 0;
+        const bool clockMode = isLfoClockChoice(w) || envClock;
+        const int clock = envClock ? static_cast<int>(w.b == 1 ? LfoClock::Sustain : LfoClock::OneShot) : w.b;
+        // A Random card's Unipolar switch is its Bipolar param's, lit while it is off.
+        const bool inverted = w.kind == Kind::Toggle && sourceFieldOf(w.param) == SourceParam::Bipolar;
+        const bool on = isLfoClockChoice(w)                ? static_cast<int>(lfoClockOf(w.a)) == w.b
                         : w.kind == Kind::Choice ? std::lround(value(w.param)) == w.b
-                                                 : value(w.param) >= 0.5;
+                                                 : (value(w.param) >= 0.5) != inverted;
         const Str clipModes[] = {Str::SwitchHard, Str::SwitchSoft, Str::SwitchAsym};
         constexpr Str kMicShortNames[] = {Str::MicDynamicShort, Str::MicCondenserShort, Str::MicRibbonShort};
         static_assert(std::size(kMicShortNames) == static_cast<size_t>(AmpMic::Count));
@@ -4166,20 +4465,18 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         const bool power =
             isPowerParam(w.param) || isSourcePower(w.param) || field == FxParam::Enabled || field == FxParam::AmpCabOn;
         const std::string count = std::to_string(w.b); // the partial editor's resolution
-        const bool modeChoice = routeModeFrom(w.param) >= 0; // an operator's INPUTS row's, as glyphs
+        const bool modeChoice = routeModeFrom(w.param) >= 0; // an operator's I/O row's, as glyphs
         const bool notchSwitch = isMorphMode(w.param); // a morph's, as the notch's icon
         const char *text = power || modeChoice || notchSwitch ? ""
                            : isPartialCount(w.param) || field == FxParam::ChorusVoices ? count.c_str()
                            : w.param == paramIndex(GlobalParam::Mono) ? tr(w.b == 0 ? Str::SwitchPoly : Str::SwitchMono)
                            : w.param == paramIndex(GlobalParam::Legato) ? tr(Str::SwitchLegato)
                            : field == FxParam::ShaperMode               ? tr(clipModes[std::clamp(w.b, 0, 2)])
-                           : field == FxParam::PhaserStereo || field == FxParam::FlangerStereo ||
-                                     field == FxParam::AmpStereo
-                               ? tr(Str::SwitchStereo)
                            : field == FxParam::AmpMic ? tr(kMicShortNames[std::clamp(w.b, 0, 2)])
                            : field == FxParam::MdRms                                            ? tr(Str::SwitchRms)
-                           : opOfField(w.param, OpParam::Sync) >= 0                     ? tr(Str::SwitchHardSync)
+                           : field == FxParam::FlangerThroughZero ? tr(Str::SwitchThroughZero)
                            : isJoinSolo(w.param)                                                ? tr(Str::SwitchSolo)
+                           : isKeyCurveParam(w.param)                                           ? tr(Str::SwitchExp)
                                                                                                : tr(Str::SwitchAlways);
         // LFO switches take their LFO's color, effect switches the effects' color.
         Color color = kAccent;
@@ -4199,6 +4496,9 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         else if (notchSwitch)
             filterIcon(c, {w.rect.center().x - 11.0f, w.rect.center().y - 5.0f, 22.0f, 10.0f}, FilterType::Notch,
                        on ? litInk(color) : (hovered ? kText : kDim));
+        else if (modeChoice && isFeedbackModeParam(w.param)) // a feedback's, as its label's list
+            feedbackModeIcon(c, w.rect.center(), static_cast<FeedbackMode>(w.b),
+                             on ? litInk(color) : (hovered ? kText : kDim));
         else if (modeChoice)
             routeModeIcon(c, w.rect.center(), static_cast<RouteMode>(w.b), on ? litInk(color) : (hovered ? kText : kDim));
         else if (opOfField(w.param, OpParam::LoopMode) >= 0) // a Sample operator's loop and how it plays, as icons
@@ -4210,6 +4510,8 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         else if (opOfField(w.param, OpParam::Warp) >= 0) // a sine as the warp reads it
             warpIcon(c, {w.rect.center().x - 9.0f, w.rect.center().y - 5.0f, 18.0f, 10.0f}, static_cast<OpWarp>(w.b),
                      on ? litInk(color) : (hovered ? kText : kDim));
+        else if (opOfField(w.param, OpParam::EnvMode) >= 0) // an AHDSR's shape, a curve through its points, a DX7's
+            envModeIcon(c, w.rect.center(), w.b, on ? litInk(color) : (hovered ? kText : kDim), switchIconScale() * 0.95f);
         else if (opOfField(w.param, OpParam::UnisonCurve) >= 0) // where five copies' pitches go
             uniCurveIcon(c, w.rect.center(), static_cast<UniCurve>(w.b), on ? litInk(color) : (hovered ? kText : kDim));
         else if (opOfField(w.param, OpParam::UnisonPan) >= 0) // and where they sit
@@ -4224,19 +4526,30 @@ void View::paintWidget(Canvas &c, const Widget &w) {
             polaritySign(c, w.rect.center(), w.b == 1, on ? litInk(color) : (hovered ? kText : kDim));
         else if (isFxIconSwitch(field))
             fxSwitchIcon(c, w.rect.center(), field, on ? litInk(color) : (hovered ? kText : kDim));
-        else if (isLfoSync(w.param)) // an LFO's SYNC, the effects' metronome
+        else if (isLfoSync(w.param) || opOfField(w.param, OpParam::EnvSync) >= 0) // SYNC, the effects' metronome
             fxSwitchIcon(c, w.rect.center(), FxParam::DelaySync, on ? litInk(color) : (hovered ? kText : kDim));
-        else if (clockMode)
-            lfoClockIcon(c, w.rect.center(), static_cast<LfoClock>(w.b), on ? litInk(color) : (hovered ? kText : kDim),
+        else if (clockMode && w.label) { // a Curve's full-size editor's: its icon, then its name
+            const Color ink = on ? litInk(kText) : (hovered ? kText : kDim);
+            const float textW = c.textWidth(w.label, kTextLabel, on);
+            const float left = w.rect.center().x - (26.0f + textW) * 0.5f;
+            lfoClockIcon(c, {left + 10.0f, w.rect.center().y}, static_cast<LfoClock>(clock), on ? litInk(color) : ink,
+                         switchIconScale());
+            c.text({left + 26.0f, w.rect.y, textW + 2.0f, w.rect.h}, w.label, kTextLabel, ink, Align::Left, on);
+        } else if (clockMode)
+            lfoClockIcon(c, w.rect.center(), static_cast<LfoClock>(clock), on ? litInk(color) : (hovered ? kText : kDim),
                          switchIconScale());
         else if (sourceFieldOf(w.param) == SourceParam::Unipolar) // humps on a baseline, as a MODS row's; a Curve
                                                                    // card's choice either one
             polarityIcon(c, w.rect.center(), w.kind == Kind::Choice && w.b == 0,
                          on ? litInk(color) : (hovered ? kText : kDim), switchIconScale());
-        else if (sourceFieldOf(w.param) == SourceParam::Bipolar) // a Random card's: either one, as a MODS row's
-            polarityIcon(c, w.rect.center(), w.b == 1, on ? litInk(color) : (hovered ? kText : kDim), switchIconScale());
+        else if (sourceFieldOf(w.param) == SourceParam::Bipolar) // a Random card's Unipolar, as an LFO's
+            polarityIcon(c, w.rect.center(), false, on ? litInk(color) : (hovered ? kText : kDim), switchIconScale());
+        else if (field == FxParam::PhaserStereo || field == FxParam::FlangerStereo || field == FxParam::AmpStereo)
+            stereoIcon(c, w.rect.center(), on ? litInk(color) : (hovered ? kText : kDim)); // named in its tooltip
+        else if (opOfField(w.param, OpParam::Sync) >= 0) // NOTE, named in its tooltip
+            noteIcon(c, w.rect.center(), on ? litInk(color) : (hovered ? kText : kDim));
         else
-            c.text(w.rect, text, kTextLabel, on ? litInk(kText) : kDim, Align::Center, on);
+            c.text(w.rect, text, kTextLabel, on ? litInk(kText) : hovered ? kText : kDim, Align::Center, on);
         break;
     }
     case Kind::ViewTab: {
@@ -4279,7 +4592,7 @@ void View::paintWidget(Canvas &c, const Widget &w) {
             working = value(paramIndex(SeqParam::Enabled)) >= 0.5;
         }
         if (working)
-            c.fillCircle(viewTabDot(w.a), 2.5f, kAccent);
+            c.fillCircle(viewTabDot(w.a), kTabDotRadius, kAccent);
         break;
     }
     case Kind::SourceMenuButton: { // and how many places are taken after it, as the effects' beside + EFFECT
@@ -4294,11 +4607,7 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         // The widget is the track with some room around it, so the thin bar is easy to hit. Away from the mouse it
         // is drawn thinner still.
         const auto area = static_cast<ScrollArea>(w.a);
-        const float thin = hovered || active ? 0.0f : 1.0f;
-        const Rect track = w.rect.inset(4.0f), thumb = scrollThumb(area);
-        c.fillRect({track.x, track.y + thin, track.w, track.h - 2.0f * thin}, kRaised, kRadiusMark - thin);
-        c.fillRect({thumb.x, thumb.y + thin, thumb.w, thumb.h - 2.0f * thin}, hovered || active ? kDim : kFaint,
-                   kRadiusMark - thin);
+        paintScrollbar(c, w.rect.inset(4.0f), scrollThumb(area), hovered || active);
         break;
     }
     case Kind::SourceGrip:
@@ -4314,18 +4623,13 @@ void View::paintWidget(Canvas &c, const Widget &w) {
             c.line({x, bar.y - 2.5f}, {x, bar.bottom() + 2.5f}, kText, 2.0f);
         }
         break;
-    case Kind::SourcesToggle:
     case Kind::KeysToggle: {
-        // A chevron pointing down while open, right while collapsed, and the panel's title beside it.
-        const bool sources = w.kind == Kind::SourcesToggle;
-        const bool collapsed = sources ? controller_.layout().sourcesCollapsed : controller_.layout().keysCollapsed;
-        const Point m{w.rect.x + 9.0f, w.rect.center().y};
-        const Point open[] = {{m.x - 4.0f, m.y - 2.0f}, {m.x, m.y + 2.5f}, {m.x + 4.0f, m.y - 2.0f}};
-        const Point shut[] = {{m.x - 2.0f, m.y - 4.0f}, {m.x + 2.5f, m.y}, {m.x - 2.0f, m.y + 4.0f}};
-        c.polyline(collapsed ? shut : open, 3, hovered ? kText : kDim, 1.5f);
-        c.text({w.rect.x + 20.0f, w.rect.y, w.rect.w - 20.0f, w.rect.h},
-               tr(sources ? Str::HeadingModulation : Str::HeadingKeyboard), kTextBody, hovered ? kText : kDim, Align::Left,
-               true);
+        // A chevron pointing down while open, right while collapsed, and the strip's title beside it.
+        const bool collapsed = controller_.layout().keysCollapsed;
+        paintChevron(c, {w.rect.x + 9.0f, w.rect.center().y}, hovered ? kText : kDim,
+                     collapsed ? ChevronWay::Right : ChevronWay::Down);
+        c.text({w.rect.x + 20.0f, w.rect.y, w.rect.w - 20.0f, w.rect.h}, tr(Str::HeadingKeyboard), kTextBody,
+               hovered ? kText : kDim, Align::Left, true);
         break;
     }
     case Kind::SourceHandle:
@@ -4360,42 +4664,22 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         // Another source modulating this depth shows how far it takes it, under the bar.
         paintModRange(c, {track.x, cy + 6.0f, track.w, 1.5f}, w.param);
         char text[16];
-        std::snprintf(text, sizeof(text), "%+.0f%%", amount * 100.0);
+        std::snprintf(text, sizeof(text), "%+.0f %%", amount * 100.0);
         c.text({w.rect.right() + 2.0f, w.rect.y, 38.0f, w.rect.h}, text, kTextLabel, kDim, Align::Right);
         break;
     }
-    case Kind::SlotRemove: {
-        const Point center = w.rect.center();
-        const Color color = hovered ? kText : kFaint;
-        c.line({center.x - 3.5f, center.y - 3.5f}, {center.x + 3.5f, center.y + 3.5f}, color, 1.5f);
-        c.line({center.x - 3.5f, center.y + 3.5f}, {center.x + 3.5f, center.y - 3.5f}, color, 1.5f);
+    case Kind::SlotRemove:
+        paintCross(c, w.rect.center(), hovered ? kText : kFaint);
         break;
-    }
     case Kind::SourceMods: {
-        // How many modulations the source has, and MODS with a chevron at the right; with none, an invitation to add
-        // one there.
+        // A link, without a face: how many modulations the source has (No modulations with none), dim, lit under
+        // the mouse.
         const size_t count = usedSlots(w.a).size();
-        if (look.flat) { // as the list buttons on the card: in a well, without an outline, tinted with its color under the mouse
-            c.fillRect(w.rect, wellColor(), kRadiusControl);
-            if (hovered)
-                c.fillRect(w.rect, kSourceColors[w.a].alpha(0.24f), kRadiusControl);
-        } else {
-            c.fillRect(w.rect, hovered ? kTrack : kRaised, kRadiusControl);
-            c.strokeRect(w.rect, hovered ? kSourceColors[w.a].alpha(0.6f) : kBorder, 1.0f, kRadiusControl);
-        }
-        const Point m{w.rect.right() - 12.0f, w.rect.center().y};
-        const Point chevron[] = {{m.x - 2.0f, m.y - 4.0f}, {m.x + 2.0f, m.y}, {m.x - 2.0f, m.y + 4.0f}};
-        c.polyline(chevron, 3, hovered ? kText : kDim, 1.4f);
-        if (count == 0) {
-            c.text({w.rect.x + 10.0f, w.rect.y, w.rect.w - 30.0f, w.rect.h}, tr(Str::CardNoModulations), kTextBody,
-                   hovered ? kText : kDim, Align::Left);
-            break;
-        }
-        c.text({w.rect.x + 10.0f, w.rect.y, w.rect.w - 80.0f, w.rect.h},
-               count == 1 ? tr(Str::ModsCountOne) : trf(Str::ModsCount, {std::to_string(count)}), kTextBody, kText,
-               Align::Left);
-        c.text({w.rect.right() - 80.0f, w.rect.y, 58.0f, w.rect.h}, tr(Str::ViewMods), kTextLabel, hovered ? kText : kDim,
-               Align::Right, true);
+        c.text(w.rect,
+               count == 0   ? tr(Str::CardNoModulations)
+               : count == 1 ? tr(Str::ModsCountOne)
+                            : trf(Str::ModsCount, {std::to_string(count)}),
+               kTextLabel, hovered ? kText : kDim, Align::Left);
         break;
     }
     case Kind::ValueText:
@@ -4403,12 +4687,9 @@ void View::paintWidget(Canvas &c, const Widget &w) {
     case Kind::UndoButton: {
         const bool redo = w.a == 1;
         const bool can = (redo ? controller_.nextRedo() : controller_.nextUndo()) != nullptr;
-        c.fillRect(w.rect, hovered && can ? kTrack : kRaised, kRadiusControl);
-        if (outlined())
-            c.strokeRect(w.rect, kBorder, 1.0f, kRadiusControl);
+        const Color color = paintActionFace(c, w.rect, hovered, can);
         // An arrow curving over the top, its head at the left end (undo) or the right (redo), pointing down.
         const Point m{w.rect.center().x, w.rect.center().y + 2.0f};
-        const Color color = !can ? kFaint : (hovered ? kText : kDim);
         constexpr float kEnd = 1.9f, kRadius = 5.5f;
         c.arc(m, kRadius, -kEnd, kEnd, color, 1.5f);
         const float angle = redo ? kEnd : -kEnd;
@@ -4422,13 +4703,9 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         c.fillPolygon(head, std::size(head), color);
         break;
     }
-    case Kind::EnvPoint: {
-        const Point center = w.rect.center();
-        const Color color = w.a < kOps ? kAccent : kSourceColors[w.a - kOps];
-        c.fillCircle(center, hovered || active ? 5.5f : 4.0f, hovered || active ? color : kPanel);
-        c.strokeCircle(center, hovered || active ? 5.5f : 4.0f, color, 1.8f);
-        break; // its readout goes over the other handles (paintEnvReadout())
-    }
+    case Kind::EnvPoint: // its readout goes over the other handles (paintEnvReadout())
+        paintCurvePoint(c, w.rect.center(), w.a < kOps ? kAccent : kSourceColors[w.a - kOps], hovered || active, false);
+        break;
     case Kind::FilterPoint: // the filter effect's (a voice filter's is the inspector's)
         paintFilterHandle(c, w.rect.center(), hovered || active, fxColor(w.a), fxFilterArea(w.a), fxFilterParams(w.a),
                           [this](int index) { return value(index); });
@@ -4438,18 +4715,18 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         break; // drawn with their card, editor, matrix or the keyboard strip
     case Kind::FxFold:
     case Kind::SourceFold: {
-        // Unfolded, a chevron in the title row that folds the card; folded, the strip below the cross, lit
-        // while hovered, which unfolds it.
+        // Unfolded, a chevron in the title row that folds the card, shown while the card is under the mouse; folded,
+        // the strip below the cross, lit while hovered, which unfolds it.
         const bool folded = w.kind == Kind::FxFold ? fxFolded(w.a) : sourceFolded(w.a);
         if (folded) {
             if (hovered)
                 c.fillRect(w.rect.inset(3.0f), kText.alpha(0.06f), kRadiusControl);
             break;
         }
-        const Color color = hovered ? kText : kDim;
-        const Point m = w.rect.center();
-        const Point chevron[] = {{m.x + 2.5f, m.y - 5.0f}, {m.x - 2.5f, m.y}, {m.x + 2.5f, m.y + 5.0f}};
-        c.polyline(chevron, 3, color, 1.5f);
+        if (!hovered && !cardFoldShown(w.kind == Kind::FxFold ? kMaxSources + w.a : w.a))
+            break;
+        paintTitleActionFace(c, w.rect, hovered);
+        paintChevron(c, w.rect.center(), hovered ? kText : kDim, ChevronWay::Left);
         break;
     }
     case Kind::MacroName: // the knob draws the name; hovered, a line under it says it can be changed
@@ -4504,10 +4781,8 @@ void View::paintWidget(Canvas &c, const Widget &w) {
     case Kind::FxRemove:
     case Kind::FxNodeRemove:
     case Kind::SourceRemove: {
-        const Point center = w.rect.center();
-        const Color color = hovered ? kText : kFaint;
-        c.line({center.x - 4.0f, center.y - 4.0f}, {center.x + 4.0f, center.y + 4.0f}, color, 1.5f);
-        c.line({center.x - 4.0f, center.y + 4.0f}, {center.x + 4.0f, center.y - 4.0f}, color, 1.5f);
+        paintTitleActionFace(c, w.rect, hovered); // a small action, as the fold
+        paintCross(c, w.rect.center(), hovered ? kText : kFaint);
         break;
     }
     case Kind::AmpMic: { // a capsule pointing at the cone, its front its color; ringed under the mouse
@@ -4540,24 +4815,20 @@ void View::paintWidget(Canvas &c, const Widget &w) {
             c.fillRect(cap, focused ? edge : kText, kRadiusMark);
             break;
         }
-        if (focused)
-            c.strokeCircle(h, 9.0f, edge.alpha(0.45f), 3.0f);
-        c.fillCircle(h, 4.5f, focused ? edge : kDisplayColor);
-        c.strokeCircle(h, 4.5f, edge, 1.5f);
+        paintCurvePoint(c, h, edge, focused, false); // as every display's point
         break;
     }
     case Kind::PeqPoint: {
         const Point center = w.rect.center();
-        // Ringed for the band whose knobs show; faint for one switched off, which can still be moved.
+        // As every display's point, large enough for its number: picked for the band whose knobs show; faint for one
+        // switched off, which can still be moved.
         const bool focused = hovered || active;
         const bool on = value(peqOnIndex(w.a, w.b)) >= 0.5;
         const Color color = on ? kSourceColors[w.b] : kFaint;
-        if (std::min(fxPanel_.band(w.a), kPeqBands - 1) == w.b && on)
-            c.strokeCircle(center, 10.5f, color.alpha(0.45f), 3.0f);
-        c.fillCircle(center, focused ? 7.5f : 6.5f, focused ? color : kPanel);
-        c.strokeCircle(center, focused ? 7.5f : 6.5f, color, on ? 1.8f : 1.2f);
+        const bool picked = std::min(fxPanel_.band(w.a), kPeqBands - 1) == w.b && on;
+        paintCurvePoint(c, center, color, focused, picked, 6.5f);
         c.text({center.x - 8.0f, center.y - 7.0f, 16.0f, 14.0f}, std::to_string(w.b + 1), kTextLabel,
-               focused ? kBackground : (on ? kText : kFaint), Align::Center, true);
+               focused || picked ? kBackground : (on ? kText : kFaint), Align::Center, true);
         if (focused) {
             char freq[32], gain[32], q[32], text[112];
             formatParam(peqFreqIndex(w.a, w.b), value(peqFreqIndex(w.a, w.b)), freq, sizeof(freq));
@@ -4577,48 +4848,49 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         const int shown = listShown(w.param);
         const bool relevant =
             !isFilterSlope(w.param) || hasSlope(static_cast<FilterType>(std::lround(value(slopeTypeParam(w.param)))));
-        const bool lit = relevant && (hovered || listMenu_ == w.param);
+        const bool open = listOpenFor(w);
+        const bool lit = relevant && (hovered || open);
         const Color color = listColor(w.param);
-        if (look.flat) { // filled dark, without an outline, tinted with its color under the mouse
-            c.fillRect(w.rect, wellColor(), kRadiusControl);
-            if (lit)
-                c.fillRect(w.rect, color.alpha(0.24f), kRadiusControl);
-        } else {
-            c.fillRect(w.rect, lit ? color.alpha(0.18f) : kRaised, kRadiusControl);
-            c.strokeRect(w.rect, color.alpha(lit ? 0.9f : relevant ? 0.45f : 0.2f), 1.0f, kRadiusControl);
-        }
+        paintListFace(c, w.rect, lit, color, relevant);
         const Color text = !relevant ? kFaint : lit ? kText : kDim;
-        // An LFO's shape and a filter's type show their icons before their names.
-        const bool filterType = isFilterTypeList(w.param);
-        const float indent = isLfoShape(w.param) ? 24.0f : filterType ? 30.0f : 0.0f;
+        // An LFO's shape and a filter's type show their icons before their names: a type's list its family's, a
+        // Model list its model's (but on the filter effect's card, where it shows the model's short name alone).
+        const bool model = isModelList(w), plain = w.a == kModelListPlain;
+        const bool filterType = isFilterTypeList(w.param) && !plain;
+        const bool clockList = isCurveClock(w.param) || isEnvClock(w.param);
+        const bool typed = hasTypeIcon(w.param) && !plain;
+        const float indent = isLfoShape(w.param) || clockList || typed ? 24.0f : filterType ? 30.0f : 0.0f;
         // A list with arrows has them at its ends (see the ListStep widgets), and no chevron.
-        const bool steps = isSteppableList(w.param);
+        const bool steps = isSteppableList(w.param) && !plain;
         const float left = w.rect.x + (steps ? kListStepW + 2.0f : 10.0f);
         if (isLfoShape(w.param))
             lfoShapeIcon(c, {left, w.rect.center().y - 5.0f, 16.0f, 10.0f}, static_cast<LfoShape>(shown), color);
+        if (typed)
+            typeIcon(c, {left, w.rect.center().y - 5.0f, 16.0f, 10.0f}, w.param, shown, color);
+        if (clockList) // a Curve's clock mode (an envelope's One-Shot or Sustain), by its icon, as its buttons have it
+            lfoClockIcon(c, {left + 9.0f, w.rect.center().y},
+                         isEnvClock(w.param) ? envClockOf(shown) : static_cast<LfoClock>(shown), color,
+                         switchIconScale());
         if (filterType) {
             const Rect icon = filterTypeIconRect(w.rect);
-            filterIcon(c, {icon.x + left - (w.rect.x + 10.0f), icon.y, icon.w, icon.h}, static_cast<FilterType>(shown),
-                       color);
+            const FilterType type = filterTypeAt(shown);
+            filterIcon(c, {icon.x + left - (w.rect.x + 10.0f), icon.y, icon.w, icon.h},
+                       model ? type : filterFamilyTypes(type).types[0], color);
         }
         const float right = w.rect.right() - (steps ? kListStepW + 2.0f : 20.0f);
-        c.text({left + indent, w.rect.y, right - left - indent, w.rect.h}, listItemName(w.param, shown),
+        c.text({left + indent, w.rect.y, right - left - indent, w.rect.h},
+               plain ? std::string(filterModelShortName(filterTypeAt(shown))) : listItemName(w.param, shown, model),
                kTextBody, text, Align::Left, true);
-        if (!steps) {
-            const Point m{w.rect.right() - 13.0f, w.rect.center().y};
-            const Point chevron[] = {{m.x - 4.0f, m.y - 2.0f}, {m.x, m.y + 2.5f}, {m.x + 4.0f, m.y - 2.0f}};
-            c.polyline(chevron, 3, text, 1.5f);
-        }
+        if (!steps)
+            paintChevron(c, {w.rect.right() - 13.0f, w.rect.center().y}, text,
+                         open ? ChevronWay::Up : ChevronWay::Down);
         break;
     }
     case Kind::ListStep: { // an arrow pointing the way it steps, lit under the mouse
         const Color color = listColor(w.param);
         if (hovered)
             c.fillRect(w.rect, color.alpha(look.flat ? 0.24f : 0.18f), kRadiusMark);
-        const Point m = w.rect.center();
-        const float d = w.b > 0 ? 1.0f : -1.0f;
-        const Point arrow[] = {{m.x - 1.5f * d, m.y - 4.0f}, {m.x + 2.0f * d, m.y}, {m.x - 1.5f * d, m.y + 4.0f}};
-        c.polyline(arrow, 3, hovered ? kText : kDim, 1.5f);
+        paintChevron(c, w.rect.center(), hovered ? kText : kDim, w.b > 0 ? ChevronWay::Right : ChevronWay::Left);
         break;
     }
     case Kind::ListMenu:
@@ -4689,25 +4961,37 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         paintMenuRow(c, w.rect, hovered && fits, selected);
         const bool modeChoice = routeModeFrom(w.param) >= 0;
         const bool filterType = isFilterTypeList(w.param);
-        const float indent = isLfoShape(w.param) || modeChoice ? 24.0f : filterType ? 30.0f : 0.0f;
+        const bool clockList = isCurveClock(w.param) || isEnvClock(w.param);
+        const bool iconed = isLfoShape(w.param) || clockList || modeChoice || hasTypeIcon(w.param);
+        const float indent = iconed ? 24.0f : filterType ? 30.0f : 0.0f;
         if (isLfoShape(w.param))
             lfoShapeIcon(c, {w.rect.x + 10.0f, w.rect.center().y - 5.0f, 16.0f, 10.0f}, static_cast<LfoShape>(w.b),
                          selected ? listColor(w.param) : kDim);
-        if (filterType)
-            filterIcon(c, filterTypeIconRect(w.rect), static_cast<FilterType>(w.b), selected ? listColor(w.param) : kDim);
-        if (modeChoice)
+        if (hasTypeIcon(w.param))
+            typeIcon(c, {w.rect.x + 10.0f, w.rect.center().y - 5.0f, 16.0f, 10.0f}, w.param, w.b,
+                     selected ? listColor(w.param) : kDim);
+        if (clockList)
+            lfoClockIcon(c, {w.rect.x + 19.0f, w.rect.center().y},
+                         isEnvClock(w.param) ? envClockOf(w.b) : static_cast<LfoClock>(w.b),
+                         selected ? listColor(w.param) : kDim, switchIconScale());
+        if (filterType) // a family's icon, or on a Model list the model's
+            filterIcon(c, filterTypeIconRect(w.rect),
+                       isModelList(w) ? filterTypeAt(w.b) : filterFamilyTypes(filterTypeAt(w.b)).types[0],
+                       selected ? listColor(w.param) : kDim);
+        if (modeChoice && isFeedbackModeParam(w.param))
+            feedbackModeIcon(c, {w.rect.x + 16.0f, w.rect.center().y}, static_cast<FeedbackMode>(w.b),
+                             selected ? listColor(w.param) : kDim);
+        else if (modeChoice)
             routeModeIcon(c, {w.rect.x + 16.0f, w.rect.center().y}, static_cast<RouteMode>(w.b),
                           selected ? listColor(w.param) : kDim);
-        c.text({w.rect.x + 10.0f + indent, w.rect.y, w.rect.w - 20.0f - indent, w.rect.h}, listItemName(w.param, w.b),
+        c.text({w.rect.x + 10.0f + indent, w.rect.y, w.rect.w - 20.0f - indent, w.rect.h},
+               listItemName(w.param, w.b, isModelList(w)),
                kTextBody, !fits ? kFaint : hovered || selected ? kText : kDim, Align::Left, selected);
         break;
     }
-    case Kind::EnvCurve: {
-        const bool focused = hovered || active;
-        const Color color = w.a < kOps ? kAccent : kSourceColors[w.a - kOps];
-        c.fillCircle(w.rect.center(), focused ? 4.5f : 3.0f, focused ? kText : color.alpha(0.6f));
-        break; // its readout goes over the handles (paintEnvReadout())
-    }
+    case Kind::EnvCurve: // its readout goes over the handles (paintEnvReadout())
+        paintCurveBend(c, w.rect.center(), w.a < kOps ? kAccent : kSourceColors[w.a - kOps], hovered || active);
+        break;
     case Kind::Key:
         paintKey(c, w, hovered, active);
         break;
@@ -4716,114 +5000,121 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         paintWheel(c, w, hovered, active);
         break;
     case Kind::PresetButton: {
-        // Save and Save As greyed out while they have nothing to save.
-        const bool off = !presetActionOn(static_cast<PresetAction>(w.a));
-        c.fillRect(w.rect, hovered && !off ? kTrack : kRaised, kRadiusControl);
-        if (outlined())
-            c.strokeRect(w.rect, kBorder, 1.0f, kRadiusControl);
-        const Point m = w.rect.center();
-        const Color color = off ? kFaint : hovered ? kText : kDim;
-        switch (static_cast<PresetAction>(w.a)) {
-        case PresetAction::Init:
-            resetIcon(c, m, color);
-            break;
-        case PresetAction::Load: {
-            // An open folder: a tab on the back, the front tilted forward.
-            const Point back[] = {{m.x - 7.0f, m.y + 5.0f}, {m.x - 7.0f, m.y - 5.0f}, {m.x - 2.5f, m.y - 5.0f},
-                                  {m.x - 1.0f, m.y - 3.5f}, {m.x + 5.0f, m.y - 3.5f}, {m.x + 5.0f, m.y - 1.0f}};
-            const Point front[] = {{m.x - 7.0f, m.y + 5.0f}, {m.x - 4.5f, m.y - 1.0f}, {m.x + 7.5f, m.y - 1.0f},
-                                   {m.x + 5.0f, m.y + 5.0f}, {m.x - 7.0f, m.y + 5.0f}};
-            c.polyline(back, std::size(back), color, 1.4f);
-            c.polyline(front, std::size(front), color, 1.4f);
-            break;
-        }
-        case PresetAction::Save: {
-            // A floppy disk: a clipped corner, the shutter at the top and the label below.
-            const Point body[] = {{m.x - 6.5f, m.y - 6.5f}, {m.x + 3.5f, m.y - 6.5f}, {m.x + 6.5f, m.y - 3.5f},
-                                  {m.x + 6.5f, m.y + 6.5f}, {m.x - 6.5f, m.y + 6.5f}, {m.x - 6.5f, m.y - 6.5f}};
-            c.polyline(body, std::size(body), color, 1.4f);
-            c.fillRect({m.x - 3.5f, m.y - 6.5f, 6.0f, 3.5f}, color);
-            c.strokeRect({m.x - 3.5f, m.y + 1.0f, 7.0f, 5.5f}, color, 1.2f);
-            break;
-        }
-        case PresetAction::SaveAs: {
-            // The same disk, its bottom right corner left open for a plus: a new file.
-            const Point body[] = {{m.x + 6.5f, m.y + 1.0f}, {m.x + 6.5f, m.y - 3.5f}, {m.x + 3.5f, m.y - 6.5f},
-                                  {m.x - 6.5f, m.y - 6.5f}, {m.x - 6.5f, m.y + 6.5f}, {m.x + 1.0f, m.y + 6.5f}};
-            c.polyline(body, std::size(body), color, 1.4f);
-            c.fillRect({m.x - 3.5f, m.y - 6.5f, 6.0f, 3.5f}, color);
-            const Point plus{m.x + 5.0f, m.y + 5.0f};
-            c.line({plus.x - 3.5f, plus.y}, {plus.x + 3.5f, plus.y}, color, 1.5f);
-            c.line({plus.x, plus.y - 3.5f}, {plus.x, plus.y + 3.5f}, color, 1.5f);
-            break;
-        }
-        }
+        // Save greyed out while it has nothing to save.
+        const Color color = paintActionFace(c, w.rect, hovered, presetActionOn(static_cast<PresetAction>(w.a)));
+        if (static_cast<PresetAction>(w.a) == PresetAction::Init)
+            resetIcon(c, w.rect.center(), color);
+        else
+            saveIcon(c, w.rect.center(), color, false);
         break;
     }
-    case Kind::Octave: { // in a flat theme in a well, without an outline, as its switches
-        if (look.flat) {
-            c.fillRect(w.rect, hovered ? wellHover() : wellColor(), kRadiusMark);
-        } else {
-            c.fillRect(w.rect, hovered ? kTrack : kRaised, kRadiusMark);
-            c.strokeRect(w.rect, kBorder, 1.0f, kRadiusMark);
+    case Kind::MoreButton:
+        moreIcon(c, w.rect.center(), paintActionFace(c, w.rect, hovered || moreMenuOpen_));
+        break;
+    case Kind::MoreMenu:
+        if (w.a == 1) { // the menu's panel, separators across it before the tuning's entries and before the user manual
+                        // and Settings: in the faint text's color, as the border's barely parts from a popup's face in
+                        // the dark themes
+            paintMenuPanel(c, w.rect);
+            const bool scale = patchHasScale(controller_), mapping = patchHasMapping(controller_);
+            for (const int after : {kMoreLoadTuning, kMoreManual}) {
+                const float y = moreMenuItem(after, scale, mapping).y - kMoreLineH * 0.5f - 1.0f;
+                c.line({w.rect.x + 10.0f, y + 0.5f}, {w.rect.right() - 10.0f, y + 0.5f}, kFaint.alpha(0.7f), 1.0f);
+            }
+            // Under each load, the file the patch has loaded, faint.
+            if (scale)
+                c.text(moreMenuName(false, scale, mapping), loadedName(controller_.layout().tuningName), kTextLabel,
+                       kFaint, Align::Left);
+            if (mapping)
+                c.text(moreMenuName(true, scale, mapping), loadedName(controller_.layout().mappingName), kTextLabel,
+                       kFaint, Align::Left);
         }
-        // A minus or a plus, drawn: a glyph this small sits off center.
-        const Point m = w.rect.center();
-        c.line({m.x - 3.0f, m.y}, {m.x + 3.0f, m.y}, kText, 1.2f);
-        if (w.a > 0)
-            c.line({m.x, m.y - 3.0f}, {m.x, m.y + 3.0f}, kText, 1.2f);
+        break;
+    case Kind::MoreMenuItem: { // the icon its button has (had, for Load, Save As and Settings; the user manual's the
+                               // settings dialog's book), then its name; the tuning's loads' resets an action of their
+                               // own at the row's right end (the file loaded named under it, with the menu's panel)
+        if (isMoreReset(w.a)) {
+            resetIcon(c, w.rect.center(), paintActionFace(c, w.rect, hovered));
+            break;
+        }
+        paintMenuRow(c, w.rect, hovered, false);
+        const Color ink = hovered ? kText : kDim;
+        const Point icon{w.rect.x + 17.0f, w.rect.center().y};
+        static constexpr Str kNames[] = {Str::MenuInitPreset,   Str::MenuLoadPreset,  Str::MenuSavePreset,
+                                         Str::MenuSavePresetAs, Str::MenuImportDx7,   Str::MenuLoadTuning,
+                                         Str::MenuResetTuning,  Str::MenuLoadMapping, Str::MenuResetMapping,
+                                         Str::MenuUserManual,
+                                         Str::MenuSettings};
+        static_assert(std::size(kNames) == kMoreItems);
+        const std::string name = tr(kNames[w.a]);
+        switch (w.a) {
+        case static_cast<int>(PresetAction::Init):
+            resetIcon(c, icon, ink);
+            break;
+        case static_cast<int>(PresetAction::Load):
+        case kMoreLoadTuning:
+        case kMoreLoadMapping:
+            folderIcon(c, icon, ink);
+            break;
+        case static_cast<int>(PresetAction::Save):
+        case static_cast<int>(PresetAction::SaveAs):
+            saveIcon(c, icon, ink, w.a == static_cast<int>(PresetAction::SaveAs));
+            break;
+        case kMoreImport:
+            importIcon(c, icon, ink);
+            break;
+        case kMoreManual:
+            bookIcon(c, icon, ink);
+            break;
+        default:
+            cogIcon(c, icon, ink);
+            break;
+        }
+        const bool resettable = w.a == kMoreLoadTuning || w.a == kMoreLoadMapping; // room for the reset's button
+        c.text({w.rect.x + 36.0f, w.rect.y, w.rect.w - (resettable ? 46.0f + w.rect.h : 46.0f), w.rect.h}, name,
+               kTextBody, ink, Align::Left);
         break;
     }
-    case Kind::SettingsButton: {
-        const bool open = settingsOpen_;
-        c.fillRect(w.rect, hovered || open ? kTrack : kRaised, kRadiusControl);
-        if (outlined())
-            c.strokeRect(w.rect, kBorder, 1.0f, kRadiusControl);
-        // A cog: eight teeth around a ring.
-        const Point center = w.rect.center();
-        const Color color = hovered || open ? kText : kDim;
-        constexpr float kTau = 6.2831853f;
-        for (int tooth = 0; tooth < 8; ++tooth) {
-            const float angle = tooth * kTau / 8.0f;
-            const float half = 0.2f;
-            const Point outline[] = {Canvas::onCircle(center, 5.5f, angle - half * 1.3f),
-                                     Canvas::onCircle(center, 8.0f, angle - half),
-                                     Canvas::onCircle(center, 8.0f, angle + half),
-                                     Canvas::onCircle(center, 5.5f, angle + half * 1.3f)};
-            c.fillPolygon(outline, std::size(outline), color);
-        }
-        c.fillCircle(center, 6.0f, color);
-        c.fillCircle(center, 2.6f, hovered || open ? kTrack : kRaised);
+    case Kind::Octave: // a step's button, as the roll's zoom; its minus or plus drawn, as a glyph this small sits off center
+        paintPlusMinus(c, w.rect.center(), w.a > 0, paintStepFace(c, w.rect, hovered), 3.0f);
         break;
-    }
     case Kind::SettingsBackdrop:
         break;
     case Kind::SettingsOption:
     case Kind::SettingsMpe:
     case Kind::SettingsMpeRange:
-    case Kind::SettingsHandles: {
-        // A row of buttons, the one picked lit. The bend ranges fade while MPE is off, though they still take clicks.
+    case Kind::SettingsMts:
+    case Kind::SettingsMtsRetune:
+    case Kind::SettingsHandles:
+    case Kind::SettingsCards: {
+        // A row of buttons, the one picked lit. The bend ranges fade while MPE is off, and RETUNE's while MTS-ESP is,
+        // though they still take clicks (CARDS' buttons, disabled in a theme that outlines its cards, are dimmed by
+        // paintSettings()).
         const bool on = w.kind == Kind::SettingsOption    ? controller_.oversampling() == w.b
+                        : w.kind == Kind::SettingsCards   ? controller_.editorSettings().tintedCards == (w.b != 0)
                         : w.kind == Kind::SettingsMpe     ? controller_.mpe() == (w.b != 0)
+                        : w.kind == Kind::SettingsMts     ? controller_.mtsOn() == (w.b != 0)
+                        : w.kind == Kind::SettingsMtsRetune ? controller_.mtsContinuous() == (w.b != 0)
                         : w.kind == Kind::SettingsHandles ? std::clamp(controller_.editorSettings().handleSize, 0,
                                                                        kModHandleSizeCount - 1) == w.b
                                                           : controller_.mpeBendRange() == w.b;
-        const bool faint = w.kind == Kind::SettingsMpeRange && !controller_.mpe();
+        const bool faint = (w.kind == Kind::SettingsMpeRange && !controller_.mpe()) ||
+                           (w.kind == Kind::SettingsMtsRetune && !controller_.mtsOn());
         const Color accent = faint ? kDim : kAccent;
-        if (w.group.w > 0.0f) // in its row's pill
-            paintButtonFace(c, w, on, hovered, accent, 0.22f, kRadiusControl);
-        else {
-            c.fillRect(w.rect, on ? accent.alpha(0.22f) : (hovered ? kTrack : kRaised), kRadiusControl);
-            c.strokeRect(w.rect, on ? accent : kBorder, 1.0f, kRadiusControl);
-        }
+        paintButtonFace(c, w, on, hovered, accent, 0.22f, kRadiusControl); // in its row's pill, or on its own
         char factor[16];
         std::snprintf(factor, sizeof(factor), "%dx", w.b);
         static constexpr Str kHandleSizes[] = {Str::SettingsHandlesSmall, Str::SettingsHandlesMedium,
                                                Str::SettingsHandlesLarge};
         static_assert(std::size(kHandleSizes) == kModHandleSizeCount);
         const std::string label = w.kind == Kind::SettingsOption    ? std::string(factor)
-                                  : w.kind == Kind::SettingsMpe     ? std::string(tr(w.b ? Str::ValueOn : Str::ValueOff))
+                                  : w.kind == Kind::SettingsMpe || w.kind == Kind::SettingsMts
+                                      ? std::string(tr(w.b ? Str::ValueOn : Str::ValueOff))
+                                  : w.kind == Kind::SettingsMtsRetune
+                                      ? std::string(tr(w.b ? Str::SettingsMtsContinuous : Str::SettingsMtsNoteOn))
                                   : w.kind == Kind::SettingsHandles ? std::string(tr(kHandleSizes[w.b]))
+                                  : w.kind == Kind::SettingsCards
+                                      ? std::string(tr(w.b ? Str::SettingsCardsTinted : Str::SettingsCardsPlain))
                                                                     : trf(Str::SettingsMpeRange, {std::to_string(w.b)});
         c.text(w.rect, label, kTextBody, on ? (faint ? litInk(kDim) : litInk(kText)) : kDim, Align::Center, on);
         break;
@@ -4879,46 +5170,48 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         break;
     case Kind::SearchField: // the panels' own: the browser's and the MODS view's drawn by them
         break;
-    case Kind::TempoBox: {
-        // A metronome, then the tempo and its unit, centered in the room right of it.
-        const bool lit = hovered || active;
+    case Kind::TuningMark: { // a tuning fork on a tint of its color: the accent for a master, the text's for the patch's
+                             // own tuning; a mark, not a button, so unlit by the mouse
+        const Color color = tuning_.source == TuningSource::Master ? kAccent : kText;
+        c.fillRect(w.rect, color.alpha(0.14f), kRadiusControl);
+        c.strokeRect(w.rect.inset(0.5f), color.alpha(0.5f), 1.0f, kRadiusControl);
+        tuningForkIcon(c, w.rect.center(), color);
+        break;
+    }
+    case Kind::TempoSync: { // a switch, lit while the synth follows the host's tempo
+        const bool on = controller_.tempoSync();
+        paintButtonFace(c, w, on, hovered, kAccent, 0.22f, kRadiusControl);
+        c.text(w.rect, tr(Str::TempoSyncLetter), kTextValue, on ? litInk(kText) : hovered ? kText : kDim, Align::Center,
+               true);
+        break;
+    }
+    case Kind::TempoBox:
+    case Kind::TempoHost: {
+        // The tempo and its unit, centered: the synth's own, or dimmed and lit by nothing, the host's it follows, as
+        // the synth last played it.
+        const bool host = w.kind == Kind::TempoHost;
+        const bool lit = !host && (hovered || active);
         c.fillRect(w.rect, lit ? kTrack : kRaised, kRadiusControl);
         if (outlined())
             c.strokeRect(w.rect, kBorder, 1.0f, kRadiusControl);
-        const Color ink = lit ? kText : kDim;
-        const Point m{w.rect.x + 14.0f, w.rect.center().y};
-        const Point body[] = {{m.x - 5.0f, m.y + 6.0f}, {m.x - 2.0f, m.y - 6.0f}, {m.x + 2.0f, m.y - 6.0f},
-                              {m.x + 5.0f, m.y + 6.0f}, {m.x - 5.0f, m.y + 6.0f}};
-        c.polyline(body, std::size(body), ink, 1.2f);
-        c.line({m.x, m.y + 3.0f}, {m.x + 5.0f, m.y - 6.0f}, ink, 1.4f);
         if (typing_ && typing_->widget.kind == Kind::TempoBox)
             break; // the field being typed in covers the number
-        const std::string number = tempoText(controller_.tempo());
+        const double bpm = host ? static_cast<double>(telemetry_.tempo) : controller_.ownTempo();
+        const std::string number = tempoText(bpm);
         const char *unit = "BPM";
         const float numberW = c.textWidth(number, kTextValue, true), unitW = c.textWidth(unit, kTextLabel);
-        const float room = w.rect.right() - (m.x + 7.0f);
-        const float x = m.x + 7.0f + (room - numberW - 4.0f - unitW) * 0.5f;
-        c.text({x, w.rect.y, numberW + 1.0f, w.rect.h}, number, kTextValue, kText, Align::Left, true);
+        const float x = w.rect.x + (w.rect.w - numberW - 4.0f - unitW) * 0.5f;
+        c.text({x, w.rect.y, numberW + 1.0f, w.rect.h}, number, kTextValue, host ? kDim : kText, Align::Left, true);
         c.text({x + numberW + 4.0f, w.rect.y + 1.0f, unitW + 1.0f, w.rect.h}, unit, kTextLabel, kFaint, Align::Left);
         break;
     }
-    case Kind::PresetStep: {
-        c.fillRect(w.rect, hovered ? kTrack : kRaised, kRadiusControl);
-        if (outlined())
-            c.strokeRect(w.rect, kBorder, 1.0f, kRadiusControl);
-        const Point m = w.rect.center();
-        const float d = w.a < 0 ? 1.5f : -1.5f; // the chevron points the way it steps
-        const Point chevron[] = {{m.x + d, m.y - 4.0f}, {m.x - d, m.y}, {m.x + d, m.y + 4.0f}};
-        c.polyline(chevron, 3, hovered ? kText : kDim, 1.5f);
+    case Kind::PresetStep: // the chevron points the way it steps
+        paintChevron(c, w.rect.center(), paintActionFace(c, w.rect, hovered),
+                     w.a < 0 ? ChevronWay::Left : ChevronWay::Right);
         break;
-    }
-    case Kind::SearchClear: { // the target menu's drawn with its menu (see ModsPanel)
-        const Point m = w.rect.center();
-        const Color color = hovered ? kText : kDim;
-        c.line({m.x - 3.5f, m.y - 3.5f}, {m.x + 3.5f, m.y + 3.5f}, color, 1.3f);
-        c.line({m.x - 3.5f, m.y + 3.5f}, {m.x + 3.5f, m.y - 3.5f}, color, 1.3f);
+    case Kind::SearchClear: // the target menu's drawn with its menu (see ModsPanel)
+        paintCross(c, w.rect.center(), hovered ? kText : kDim);
         break;
-    }
     case Kind::ConfirmButton: {
         // A button's face: lit in `color` (the way ahead, or a band's), else plain; in a flat theme, as its switches, filled
         // solid with the color or set in a well, without an outline. Gives the ink for its label.
@@ -4950,22 +5243,26 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         const bool lit = ok && (!words || words->lit); // none lit where no way is more likely than the others
         const Color ink = face(lit, kAccent);
         const Str ahead = confirm_ == static_cast<int>(PresetAction::Init) ? Str::ButtonInit
-                          : confirm_ == static_cast<int>(PresetAction::Save) ? Str::ButtonOverwrite
-                                                                             : Str::ButtonLoad;
+                          : confirm_ == static_cast<int>(PresetAction::Save) ||
+                                  confirm_ == static_cast<int>(PresetAction::ImportOverwrite)
+                              ? Str::ButtonOverwrite
+                              : Str::ButtonLoad;
         const std::string label = !ok          ? std::string(tr(Str::ButtonCancel))
                                   : words        ? words->ok // a panel's question's
                                                  : std::string(tr(ahead));
         c.text(w.rect, label, kTextBody, ink, Align::Center, lit);
         break;
     }
-    case Kind::SettingsClose: {
-        c.fillRect(w.rect, hovered ? kTrack : kPanel, kRadiusControl);
-        const Point m = w.rect.center();
-        const Color color = hovered ? kText : kDim;
-        c.line({m.x - 5.0f, m.y - 5.0f}, {m.x + 5.0f, m.y + 5.0f}, color, 1.5f);
-        c.line({m.x - 5.0f, m.y + 5.0f}, {m.x + 5.0f, m.y - 5.0f}, color, 1.5f);
+    case Kind::SettingsClose: // an action, as the book beside it
+        paintCross(c, w.rect.center(), paintActionFace(c, w.rect, hovered), kCrossArmLarge);
         break;
-    }
+    case Kind::SettingsManual:
+        bookIcon(c, w.rect.center(), paintActionFace(c, w.rect, hovered));
+        break;
+    case Kind::SettingsTab: // as the operator page's tabs: names on the line, the shown one's accent over it
+        paintTab(c, w.rect, tr(w.b == kSettingsEngineTab ? Str::SettingsTabEngine : Str::SettingsTabVisual),
+                 settingsTab_ == w.b, hovered, kAccent);
+        break;
     case Kind::ModDot: {
         // Compact: on a wire label, matrix cell or depth bar.
         // A bypassed modulation's dot is hollow.
@@ -4973,7 +5270,7 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         const ModHandleSize &sizes = modHandleSize(controller_.editorSettings().handleSize);
         const float radius = hovered || active ? (w.compact ? sizes.dotCompactHover : sizes.dotHover)
                                                : (w.compact ? sizes.dotCompact : sizes.dot);
-        const Color color = kSourceColors[w.a].alpha(mods_.sourceOn(w.a) ? 1.0f : 0.35f);
+        const Color color = kSourceColors[w.a].alpha(mods_.sourceOn(w.a) ? 1.0f : kDimOpacity);
         if (mods_.slotBypassed(w.a, w.b))
             c.strokeCircle(center, radius - 0.6f, color, 1.2f);
         else
@@ -4996,22 +5293,17 @@ void View::paintWidget(Canvas &c, const Widget &w) {
     case Kind::ModsAuxDepth: {
         // The aux depth's number, lit under the mouse and while dragged (the chip and its bar are its aux's).
         char text[16];
-        std::snprintf(text, sizeof(text), "%.0f%%", value(w.param) * 100.0);
+        std::snprintf(text, sizeof(text), "%.0f %%", value(w.param) * 100.0);
         c.text(w.rect, text, kTextLabel, hovered || active ? kText : kDim, Align::Right);
         break;
     }
-    case Kind::ModsAuxClear: {
-        const Point m = w.rect.center();
-        const Color color = hovered ? kText : kDim;
-        c.line({m.x - 3.0f, m.y - 3.0f}, {m.x + 3.0f, m.y + 3.0f}, color, 1.3f);
-        c.line({m.x - 3.0f, m.y + 3.0f}, {m.x + 3.0f, m.y - 3.0f}, color, 1.3f);
+    case Kind::ModsAuxClear:
+        paintCross(c, w.rect.center(), hovered ? kText : kDim);
         break;
-    }
-    case Kind::ModListScroll: { // the track is 3 px in from the widget's left, 4 px wide
+    case Kind::ModListScroll: { // the track is 2 px in from the widget's left, 6 px wide
         const bool lit = hovered || active;
-        const Rect track{w.rect.x + 3.0f, w.rect.y, 4.0f, w.rect.h};
-        c.fillRect(track, kTrack.alpha(0.5f), kRadiusMark);
-        c.fillRect(modListThumb(track), lit ? kDim : kFaint, kRadiusMark);
+        const Rect track{w.rect.x + 2.0f, w.rect.y, 6.0f, w.rect.h};
+        paintScrollbar(c, track, modListThumb(track), lit);
         break;
     }
     case Kind::SlotBypass: {
@@ -5087,7 +5379,7 @@ Color View::knobColor(int param) const {
     if (const int slot = fxSlotOf(param); slot >= 0)
         return fxTypeColor(fx_.slotType(slot));
     // A filter's, and the depths of the routes into or out of one (an operator's send, another filter's link, its
-    // modulation of an operator), which its INPUTS tab shows, as the routes take its color.
+    // modulation of an operator), which its I/O tab shows, as the routes take its color.
     if (param >= kFilterModBase && param < kShaperBase)
         return kFilterColor;
     if (shaperOf(param) >= 0)
@@ -5123,8 +5415,7 @@ void View::paintKnob(Canvas &c, const Widget &w) {
     const Color own = macro >= 0 ? kSourceColors[kMaxSources + macro] : plain;
     // A bipolar macro moves nothing at the knob's middle, so its arc starts there.
     const bool fromMiddle = isBipolar(def.kind) || (macro >= 0 && mods_.sourceBipolar(kMaxSources + macro));
-    // The track under it: in a theme that colors knobs by what they belong to, a faint tint of that color, which stands
-    // out on a card tinted with it as the plain track doesn't.
+    // The track under it: in a theme that colors knobs by what they belong to, a faint tint of that color.
     // Modulated, it keeps them: a modulation ring in a color like its own is told apart from it instead (ringColor()).
     const Color arc = own;
     const Color track = look.flat ? own.alpha(focused ? 0.45f : 0.28f) : (focused ? kFaint : kTrack);
@@ -5153,10 +5444,10 @@ void View::paintKnob(Canvas &c, const Widget &w) {
             return;
         }
         ring(m, radius + 2.5f, 2.5f,
-             (m.bipolar ? 0.6f : 0.9f) * (mods_.sourceOn(m.source) && !m.bypassed ? 1.0f : 0.3f));
+             (m.bipolar ? 0.6f : 0.9f) * (mods_.sourceOn(m.source) && !m.bypassed ? 1.0f : kDimOpacity));
     });
     for (const Assignment &f : focus)
-        ring(f, radius + 3.0f, 4.0f, mods_.sourceOn(f.source) && !f.bypassed ? 1.0f : 0.4f);
+        ring(f, radius + 3.0f, 4.0f, mods_.sourceOn(f.source) && !f.bypassed ? 1.0f : kDimOpacity);
 
     // The cap, over a shadow where the theme has one; its pointer a line from the middle, or in a flat theme a dot by
     // its rim.
@@ -5181,19 +5472,21 @@ void View::paintKnob(Canvas &c, const Widget &w) {
     if (offset != 0.0f)
         c.fillCircle(Canvas::onCircle(center, radius - 2.0f, knobAngle(n + offset / (def.max - def.min))), 2.5f, kText);
 
-    char text[64];
-    formatParam(w.param, value(w.param), text, sizeof(text));
-    std::string shown = text;
+    std::string shown = shownValue(w.param, value(w.param));
     if (def.kind == ParamKind::Ratio)
         shown = "\xC3\x97" + shown;
-    if (w.compact) {
+    if (w.bare) {
+        // No label or value under it: its panel shows its value elsewhere.
+    } else if (w.compact) {
         const float textX = compactTextX(w);
         const float textWidth = w.rect.w - textX;
         const float labelY = w.shrunk ? 2.0f : 3.0f, valueY = w.shrunk ? 15.0f : 18.0f;
         c.text({w.rect.x + textX, w.rect.y + labelY, textWidth, 16.0f}, w.label, kTextLabel, kDim, Align::Left);
         c.text({w.rect.x + textX, w.rect.y + valueY, textWidth, 18.0f}, shown, kTextValue, kText, Align::Left, true);
     } else {
-        const Rect label{w.rect.x - 14.0f, w.rect.y + w.rect.w + 2.0f, w.rect.w + 28.0f, 16.0f};
+        // As wide as a 32 px knob's at the least, so a smaller knob's value still fits under it.
+        const float labelW = std::max(w.rect.w + 28.0f, 60.0f);
+        const Rect label{center.x - labelW * 0.5f, w.rect.y + w.rect.w + 2.0f, labelW, 16.0f};
         c.text(label, focused || !w.label ? shown : std::string(w.label), kTextLabel,
                focused ? kText : kDim);
     }
@@ -5275,7 +5568,7 @@ void View::paintRatio(Canvas &c, const Widget &w) {
     auto reach = [&](const Assignment &m, bool wide) {
         const auto [down, up] = modReach(m);
         const float a = along(n + down), b = along(n + up);
-        const float alpha = (mods_.sourceOn(m.source) && !m.bypassed ? 1.0f : 0.35f) * (wide ? 1.0f : 0.8f);
+        const float alpha = (mods_.sourceOn(m.source) && !m.bypassed ? 1.0f : kDimOpacity) * (wide ? 1.0f : 0.8f);
         const float thick = wide ? 4.0f : 2.0f;
         const Color color = kSourceColors[m.source].alpha(alpha);
         c.fillRect({std::min(a, b), kRatioTrack.center().y - thick * 0.5f, std::max(std::abs(b - a), 1.0f), thick},
@@ -5307,8 +5600,8 @@ void View::paintRatio(Canvas &c, const Widget &w) {
 
 // A stepper: its number in a field, a unit after it smaller and dimmer, and - and + at the field's ends, faint at rest
 // where the number leaves them room and lit under the mouse (the unit making way where they need its room). Along the
-// field's foot its steps: a tick each where they fit, else a track, with each modulation's reach in its source's color
-// over them, as the Ratio readout's track has it, and the value's place.
+// field's foot its steps: a tick each where they fit, else a track filled to the value, with each modulation's reach in
+// its source's color over them, as the Ratio readout's track has it.
 void View::paintStepper(Canvas &c, const Widget &w) {
     const ParamDef &def = table_[w.param];
     const bool dragged = drag_.kind == DragKind::Value && drag_.widget.same(w);
@@ -5323,10 +5616,13 @@ void View::paintStepper(Canvas &c, const Widget &w) {
     const double v = value(w.param);
     char text[64];
     formatParam(w.param, v, text, sizeof(text));
+    // A unit after the number, a word (" st", " bars"), drawn smaller and dimmer.
     std::string number = text, unit;
-    if (constexpr std::string_view st = " st"; number.size() > st.size() && number.ends_with(st)) {
-        unit = number.substr(number.size() - st.size() + 1);
-        number.resize(number.size() - st.size());
+    if (const size_t space = number.rfind(' ');
+        space != std::string::npos && space > 0 && space + 1 < number.size() &&
+        std::isalpha(static_cast<unsigned char>(number[space + 1]))) {
+        unit = number.substr(space + 1);
+        number.resize(space);
     }
     float size = w.compact ? kTextValue : kTextBody;
     constexpr float kZone = 14.0f; // each end's button (see stepperButton())
@@ -5380,9 +5676,7 @@ void View::paintStepper(Canvas &c, const Widget &w) {
                               : under == side ? kText
                               : focused       ? kDim
                                               : kDim.alpha(0.45f);
-            c.line({bx - 3.0f, y}, {bx + 3.0f, y}, ink, 1.5f);
-            if (side > 0)
-                c.line({bx, y - 3.0f}, {bx, y + 3.0f}, ink, 1.5f);
+            paintPlusMinus(c, {bx, y}, side > 0, ink, 3.0f);
         }
     }
 
@@ -5403,7 +5697,7 @@ void View::paintStepper(Canvas &c, const Widget &w) {
     forEachMod(w.param, [&](const Assignment &m) {
         const auto [down, up] = modReach(m);
         const bool wide = modFocused(m);
-        const float alpha = (mods_.sourceOn(m.source) && !m.bypassed ? 1.0f : 0.35f) * (wide ? 1.0f : 0.8f);
+        const float alpha = (mods_.sourceOn(m.source) && !m.bypassed ? 1.0f : kDimOpacity) * (wide ? 1.0f : 0.8f);
         (wide ? focus : reaches)
             .push_back({{n + std::min(down, up), n + std::max(down, up)}, kSourceColors[m.source].alpha(alpha)});
     });
@@ -5428,7 +5722,6 @@ void View::paintStepper(Canvas &c, const Widget &w) {
             const float a = along(span.first), b = along(span.second);
             c.fillRect({a, track.y, std::max(b - a, 1.0f), track.h}, reach, kRadiusMark);
         }
-        c.fillRect({along(n) - 1.0f, track.y - 1.5f, 2.0f, track.h + 3.0f}, kText, kRadiusMark);
     }
     // Where modulation currently takes the newest voice, or with no note playing where the macros take it; one modulated
     // in steps on the step it plays.
@@ -5450,15 +5743,11 @@ void View::paintStepper(Canvas &c, const Widget &w) {
 void View::paintTooltip(Canvas &c) {
     if (hover_ && drag_.kind == DragKind::None) // the panels' own (the presets', the SEQ view's)
         if (const std::string own = panelTip(*hover_); !own.empty()) {
-            const float width = std::min(std::ceil(c.textWidth(own, kTextBody)) + 24.0f, View::kWidth - 16.0f);
-            const float x = std::clamp(hover_->rect.center().x - width * 0.5f, 8.0f, View::kWidth - 8.0f - width);
             const bool atMouse = std::any_of(panels_.begin(), panels_.end(),
                                              [&](const Panel *panel) { return panel->tipAtMouse(*hover_); });
             const float below = atMouse ? hoverPoint_.y + 18.0f // a tall widget: under the mouse
                                         : hover_->rect.bottom() + 6.0f;
-            const Rect tip{x, below, width, 22.0f};
-            paintMenuPanel(c, tip);
-            c.text(tip, own, kTextBody, kText);
+            detail::paintTooltip(c, hover_->rect.center().x, below, own);
             return;
         }
     if (!hover_ || drag_.kind != DragKind::None ||
@@ -5466,8 +5755,10 @@ void View::paintTooltip(Canvas &c) {
          hover_->kind != Kind::SourceRemove &&
          hover_->kind != Kind::PresetButton &&
          hover_->kind != Kind::PresetStep && hover_->kind != Kind::PresetNameBox &&
-         hover_->kind != Kind::TempoBox &&
-         hover_->kind != Kind::SettingsButton && hover_->kind != Kind::UndoButton &&
+         hover_->kind != Kind::TempoBox && hover_->kind != Kind::TempoHost && hover_->kind != Kind::TempoSync &&
+         hover_->kind != Kind::TuningMark &&
+         hover_->kind != Kind::MoreButton && hover_->kind != Kind::UndoButton &&
+         hover_->kind != Kind::SettingsManual &&
          hover_->kind != Kind::SettingsHue && hover_->kind != Kind::SettingsGlow &&
          hover_->kind != Kind::SettingsLinks && hover_->kind != Kind::SettingsGrid &&
          hover_->kind != Kind::SlotBypass && hover_->kind != Kind::MacroName &&
@@ -5479,7 +5770,9 @@ void View::paintTooltip(Canvas &c) {
          hover_->kind != Kind::DynBand &&
          hover_->kind != Kind::ListStep &&
          hover_->kind != Kind::DynGrip && hover_->kind != Kind::DynZone && !(hover_->kind == Kind::Knob && dynKnobTip(hover_->param) != Str::Count) &&
-         !(hover_->kind == Kind::ListButton && (isSlopeList(hover_->param) || isMidiInput(hover_->param)))))
+         !(hover_->kind == Kind::MoreMenuItem && isMoreReset(hover_->a)) &&
+         !(hover_->kind == Kind::ListButton &&
+           (isSlopeList(hover_->param) || isMidiInput(hover_->param) || isModelList(*hover_)))))
         return;
     // A source's handle tells how to use it only until it modulates something.
     const bool handle = hover_->kind == Kind::MacroHandle || hover_->kind == Kind::SourceHandle;
@@ -5531,6 +5824,14 @@ void View::paintTooltip(Canvas &c) {
         text = tr(controller_.patchEdited() ? Str::TipPresetChanged : Str::TipPresetName);
     else if (hover_->kind == Kind::TempoBox)
         text = tr(Str::TipTempo);
+    else if (hover_->kind == Kind::TempoHost)
+        text = tr(Str::TipTempoHost);
+    else if (hover_->kind == Kind::TempoSync)
+        text = tr(Str::TipTempoSync);
+    else if (hover_->kind == Kind::TuningMark) {
+        const std::string scale = tuning_.scale.empty() ? std::string(tr(Str::SettingsMtsUnnamed)) : tuning_.scale;
+        text = trf(tuning_.source == TuningSource::Master ? Str::TipTuningMaster : Str::TipTuningPatch, {scale});
+    }
     else if (hover_->kind == Kind::PresetButton)
         switch (static_cast<PresetAction>(hover_->a)) {
         case PresetAction::Init:
@@ -5541,18 +5842,24 @@ void View::paintTooltip(Canvas &c) {
             break;
         case PresetAction::Save: {
             PresetStore &store = presetStore();
-            text = !controller_.presetHasFile()                         ? tr(Str::TipSaveNoFile)
-                   : !controller_.patchEdited()                         ? tr(Str::TipSaveUnchanged)
-                   : store.writesPresetFiles() && !store.presetWritable() ? tr(Str::TipSaveAs)
+            text = !controller_.patchEdited()                           ? tr(Str::TipSaveUnchanged)
+                   : !store.writesPresetFiles() || !store.presetWritable() ? tr(Str::TipSaveAs) // Init's too
                                                                         : trf(Str::TipSave, {store.presetName()});
             break;
         }
         case PresetAction::SaveAs:
             text = tr(presetActionOn(PresetAction::SaveAs) ? Str::TipSaveAs : Str::TipSaveUnchanged);
             break;
+        case PresetAction::ImportDx7: // only in the overflow menu, which shows its name
+        case PresetAction::ImportOverwrite: // the confirm dialog's alone
+            break;
         }
-    else if (hover_->kind == Kind::SettingsButton)
-        text = tr(Str::TipSettings);
+    else if (hover_->kind == Kind::MoreButton)
+        text = tr(Str::TipMore);
+    else if (hover_->kind == Kind::MoreMenuItem) // a reset's button in the overflow menu
+        text = tr(hover_->a == kMoreResetTuning ? Str::MenuResetTuning : Str::MenuResetMapping);
+    else if (hover_->kind == Kind::SettingsManual)
+        text = tr(Str::TipManual);
     else if (hover_->kind == Kind::SettingsHue)
         text = tr(Str::TipSettingsHue);
     else if (hover_->kind == Kind::SettingsGlow)
@@ -5587,28 +5894,40 @@ void View::paintTooltip(Canvas &c) {
         text = tr(value(param) >= 0.5 ? Str::TipFxOn : Str::TipFxOff);
     else if (isLfoSync(param))
         text = tr(Str::TipLfoSync);
+    else if (opOfField(param, OpParam::EnvMode) >= 0)
+        text = tr(hover_->b == 0 ? Str::TipEnvAdsr : hover_->b == 1 ? Str::TipEnvCurve : Str::TipEnvRates);
+    else if (hover_->kind == Kind::Choice && opOfField(param, OpParam::EnvSustain) >= 0)
+        text = tr(hover_->b == 1 ? Str::TipSustain : Str::TipEnvOneShot);
+    else if (opOfField(param, OpParam::EnvSync) >= 0)
+        text = tr(Str::TipEnvSync);
     else if (hover_->kind == Kind::ListStep) {
         const bool next = hover_->b > 0;
-        text = tr(isClipMode(param)                 ? (next ? Str::TipNextCurve : Str::TipPrevCurve)
+        text = tr(isModelList(*hover_)              ? (next ? Str::TipNextModel : Str::TipPrevModel)
+                  : isClipMode(param)               ? (next ? Str::TipNextCurve : Str::TipPrevCurve)
                   : isLfoShape(param)               ? (next ? Str::TipNextShape : Str::TipPrevShape)
+                  : isCurveClock(param) || isEnvClock(param) ? (next ? Str::TipNextClock : Str::TipPrevClock)
                   : field == FxParam::ReverbType    ? (next ? Str::TipNextAlgorithm : Str::TipPrevAlgorithm)
                   : field == FxParam::AmpModel      ? (next ? Str::TipNextModel : Str::TipPrevModel)
                   : field == FxParam::AmpCab        ? (next ? Str::TipNextCabinet : Str::TipPrevCabinet)
                                                     : (next ? Str::TipNextType : Str::TipPrevType));
     }
+    else if (hover_->kind == Kind::ListButton && isModelList(*hover_))
+        text = tr(Str::TipFilterModel);
     else if (hover_->kind == Kind::ListButton && isSplitSlope(param))
         text = tr(Str::TipSlope);
     else if (hover_->kind == Kind::ListButton && isFilterSlope(param))
         text = tr(slopeFits(static_cast<FilterType>(std::lround(value(slopeTypeParam(param)))), 0) ? Str::TipSlope
                                                                                                   : Str::TipSlopeBand);
     else if (isLfoClockChoice(*hover_)) {
-        const Str tips[] = {Str::TipRetrigger, Str::TipFree, Str::TipAnchor, Str::TipOneShot};
-        text = tr(tips[std::clamp(hover_->b, 0, kLfoModes - 1)]);
+        const Str tips[] = {Str::TipRetrigger, Str::TipFree,    Str::TipGlobal,
+                            Str::TipAnchor,    Str::TipOneShot, Str::TipSustain};
+        static_assert(std::size(tips) == static_cast<size_t>(kCurveModes));
+        text = tr(tips[std::clamp(hover_->b, 0, kCurveModes - 1)]);
     }
     else if (sourceFieldOf(param) == SourceParam::Unipolar) // the LFO's switch, or a Curve card's Unipolar | Bipolar
         text = tr(hover_->kind == Kind::Choice && hover_->b == 0 ? Str::TipBipolar : Str::TipUnipolar);
-    else if (sourceFieldOf(param) == SourceParam::Bipolar) // a Random card's Unipolar | Bipolar
-        text = tr(hover_->b == 1 ? Str::TipBipolar : Str::TipUnipolar);
+    else if (sourceFieldOf(param) == SourceParam::Bipolar) // a Random card's Unipolar switch
+        text = tr(Str::TipUnipolar);
     else if (field == FxParam::DelaySync)
         text = tr(Str::TipDelaySync);
     else if (field == FxParam::PhaserSync || field == FxParam::FlangerSync)
@@ -5625,6 +5944,10 @@ void View::paintTooltip(Canvas &c) {
         text = tr(Str::TipRms);
     else if (field == FxParam::PhaserStereo || field == FxParam::FlangerStereo)
         text = tr(Str::TipStereo);
+    else if (field == FxParam::AmpStereo) // its icon's name, as the param's
+        text = tr(Str::ParamAmpStereo);
+    else if (field == FxParam::FlangerThroughZero)
+        text = tr(Str::TipThroughZero);
     else if (isMorphMode(param))
         text = tr(Str::TipMorphNotch);
     else if (field == FxParam::PhaserNegative || field == FxParam::FlangerNegative)
@@ -5645,12 +5968,8 @@ void View::paintTooltip(Canvas &c) {
         text = tr(Str::TipGlideAlways);
     else
         return; // a switch with nothing to say
-    // As wide as its text, centered under the widget and kept inside the editor.
-    const float width = std::min(std::ceil(c.textWidth(text, kTextBody)) + 24.0f, View::kWidth - 16.0f);
-    const float x = std::clamp(hover_->rect.center().x - width * 0.5f, 8.0f, View::kWidth - 8.0f - width);
-    const Rect tip{x, hover_->rect.bottom() + 6.0f, width, 22.0f}; // a knob's rect takes in its label
-    paintMenuPanel(c, tip);
-    c.text(tip, text, kTextBody, kText);
+    // Centered under the widget (a knob's rect takes in its label).
+    detail::paintTooltip(c, hover_->rect.center().x, hover_->rect.bottom() + 6.0f, text);
 }
 
 // The pill: in the track's color, the count of what it holds in bold; lighter under the mouse, in the accent while
@@ -5701,6 +6020,33 @@ void View::openModList(const Widget &pill, bool sprung) {
         panel->closePopups();
 }
 
+bool View::popupOpen() const {
+    if (modList_ || sourceMenuOpen_ || moreMenuOpen_ || listMenu_ >= 0 || peqMenu_ >= 0)
+        return true;
+    std::vector<Widget> list; // the panels' (the list of effects, the wave menu, a MODS row's menu, the SEQ view's lists)
+    for (const Panel *panel : panels_)
+        panel->popups(list);
+    return !list.empty();
+}
+
+// Not while a value is typed, which takes Escape itself, nor during a drag (a handle held over a pill opens its list),
+// which Escape leaves alone: the window then lets the key go on to the host.
+bool View::popupTakesEscape() const {
+    return !typing_ && drag_.kind == DragKind::None && popupOpen();
+}
+
+void View::closeMenus() {
+    modList_.reset();
+    for (Panel *panel : panels_)
+        panel->closePopups();
+    sourceMenuOpen_ = false;
+    moreMenuOpen_ = false;
+    listMenu_ = -1;
+    peqMenu_ = -1;
+    inspector_.closeWaveMenu();
+    hover_.reset();
+}
+
 bool View::modListPillShown() const {
     const std::vector<Widget> list = widgets();
     return std::any_of(list.begin(), list.end(), [&](const Widget &w) { return w.kind == Kind::ModPill && modListOn(w); });
@@ -5728,7 +6074,7 @@ float View::modListFirst() const {
 
 Rect View::modListScrollTrack(Rect panel) const {
     const float top = panel.y + kModListTitleH;
-    return {panel.right() - kModListPad - 4.0f, top, 4.0f, panel.bottom() - kModListPad + 4.0f - top - 4.0f};
+    return {panel.right() - kModListPad - 5.0f, top, 6.0f, panel.bottom() - kModListPad + 4.0f - top - 4.0f};
 }
 
 Rect View::modListThumb(Rect track) const {
@@ -5989,8 +6335,8 @@ Rect View::typingField() const {
         return {w.rect.center().x - 36.0f, w.rect.bottom() + 3.0f, 72.0f, 18.0f};
     if (w.kind == Kind::WireLabel || w.kind == Kind::OutLabel || w.kind == Kind::GridCell) // over the label or cell
         return {w.rect.center().x - 36.0f, w.rect.center().y - 9.0f, 72.0f, 18.0f};
-    if (w.kind == Kind::TempoBox) // right of the metronome
-        return {w.rect.x + 24.0f, w.rect.y + 2.0f, w.rect.w - 27.0f, w.rect.h - 4.0f};
+    if (w.kind == Kind::TempoBox) // inside its border
+        return {w.rect.x + 3.0f, w.rect.y + 2.0f, w.rect.w - 6.0f, w.rect.h - 4.0f};
     return {w.rect.x - 4.0f, w.rect.y, w.rect.w + 8.0f, w.rect.h};
 }
 
@@ -6249,9 +6595,8 @@ void View::applyDrag(Point p) {
         break;
     }
     case DragKind::ModSource: {
-        // Held a moment over a view's tab, or a node's tab, or a node or its name in the graph or the matrix, a dragged
-        // handle shows that
-        // view or node (see dwellStep()); over an operator's tab, it opens it at once, so what it shows can take the
+        // Held a moment over a view's tab, a node's tab, an operator page's tab, or a node or its name in the graph or
+        // the matrix, a dragged handle shows that view, node or tab (see dwellStep()), so what it shows can take the
         // drop; over a pill, its list, so one of its rows can take the handle as that modulation's aux.
         const auto at = hitTest(p);
         if (const std::optional<Widget> over = dwellTarget(at); !over)
@@ -6259,8 +6604,6 @@ void View::applyDrag(Point p) {
         else if (!dwell_.over || !dwell_.over->same(*over))
             dwell_ = {over, clock_(), false};
         dwellStep();
-        if (at && at->kind == Kind::OpTab)
-            controller_.layout().opTab = static_cast<InspectorTab>(at->a);
         if (at && at->kind == Kind::ModPill && !modListOn(*at))
             openModList(*at, true);
         break;
@@ -6273,7 +6616,7 @@ void View::applyDrag(Point p) {
             drag_.panel->drag(drag_);
         break;
     case DragKind::ModListScroll: { // a pill's list's rows follow its thumb
-        const Rect track{w.rect.x + 3.0f, w.rect.y, 4.0f, w.rect.h};
+        const Rect track{w.rect.x + 2.0f, w.rect.y, 6.0f, w.rect.h};
         const float room = track.h - modListThumb(track).h;
         if (room > 0.0f)
             modListScroll_ = std::clamp(
@@ -6284,8 +6627,8 @@ void View::applyDrag(Point p) {
         const double step = drag_.fine ? 0.1 : 1.0;
         const double moved = std::trunc((drag_.start.y - p.y) / 2.0f) * step;
         const double bpm = clampTempo(std::round((drag_.startValue + moved) / step) * step);
-        if (bpm != controller_.tempo())
-            controller_.setTempo(bpm);
+        if (bpm != controller_.ownTempo())
+            controller_.setOwnTempo(bpm);
         break;
     }
     case DragKind::None:
@@ -6305,6 +6648,7 @@ bool View::setCtrl(bool held) {
 bool View::mouseMove(Point p, Modifiers mods) {
     const Point before = hoverPoint_;
     hoverPoint_ = p;
+    mouseOver_ = true;
     const bool ctrlChanged = setCtrl(mods.ctrl);
     if (drag_.kind == DragKind::None) {
         envZoomLeft(p);
@@ -6319,8 +6663,8 @@ bool View::mouseMove(Point p, Modifiers mods) {
         // with it held (see Panel::hoverMoves()).
         const bool gridEdge = std::any_of(panels_.begin(), panels_.end(),
                                           [&](const Panel *panel) { return panel->hoverMoves(before, p); });
-        // The card under the mouse, which a theme without card outlines outlines.
-        const int card = look.flat ? cardAt(p) : -1;
+        // The card under the mouse, which shows its fold and x, and which a theme without card outlines outlines.
+        const int card = cardAt(p);
         const bool cardChanged = card != hoverCard_;
         hoverCard_ = card;
         bool changed = cardChanged || ctrlChanged || gridEdge || hit.has_value() != hover_.has_value() ||
@@ -6441,7 +6785,7 @@ void View::mouseDown(Point p, Modifiers mods) {
         mods_.setAux(w.a, w.b, -1);
         break;
     case Kind::ModListScroll: { // as the MODS view's
-        const Rect track{w.rect.x + 3.0f, w.rect.y, 4.0f, w.rect.h};
+        const Rect track{w.rect.x + 2.0f, w.rect.y, 6.0f, w.rect.h};
         const Rect thumb = modListThumb(track);
         if (p.y < thumb.y || p.y >= thumb.bottom())
             modListScroll_ = std::clamp((p.y - thumb.h * 0.5f - track.y) / std::max(track.h - thumb.h, 1.0f) * modListEnd(),
@@ -6514,7 +6858,7 @@ void View::mouseDown(Point p, Modifiers mods) {
             flash(trf(Str::MsgSourcesFull, {std::to_string(kMaxSources)}));
         } else {
             sourceMenuOpen_ = !sourceMenuOpen_ || sourceMenuAt_.x >= 0.0f; // from the dashed card's, to the button's
-            sourceMenuAt_ = {-1.0f, -1.0f}; // collapsed, the panel opens with the source picked (addSource())
+            sourceMenuAt_ = {-1.0f, -1.0f};
         }
         break;
     case Kind::SourceShadow: // the list at the mouse, kept inside the editor
@@ -6553,16 +6897,14 @@ void View::mouseDown(Point p, Modifiers mods) {
         fxPanel_.showBand(w.a, w.b);
         edit(w.param, value(w.param) >= 0.5 ? 0.0 : 1.0);
         break;
-    case Kind::SourcesToggle:
-        layout.sourcesCollapsed = !layout.sourcesCollapsed;
-        controller_.layoutChanged(); // asks the host for the new window size
-        break;
     case Kind::KeysToggle:
         layout.keysCollapsed = !layout.keysCollapsed;
-        controller_.layoutChanged();
+        controller_.layoutChanged(); // asks the host for the new window size
+        controller_.keysCollapsedSet(layout.keysCollapsed);
         break;
     case Kind::ViewTab:
         tables_.close();
+        seqTabPressedShown_ = seq_.wide(); // a double-click on its tab, while it shows, changes its size
         showView(static_cast<RoutingView>(w.a));
         break;
     case Kind::SourceGrip:
@@ -6581,6 +6923,8 @@ void View::mouseDown(Point p, Modifiers mods) {
     case Kind::Choice:
         if (isLfoClockChoice(w))
             setLfoClock(w.a, static_cast<LfoClock>(w.b));
+        else if (const int op = opOfField(w.param, OpParam::EnvMode); op >= 0)
+            pickEnvMode(op, static_cast<OpEnvMode>(w.b));
         else
             edit(w.param, w.b);
         break;
@@ -6595,10 +6939,16 @@ void View::mouseDown(Point p, Modifiers mods) {
     case Kind::ListButton:
         if (isFilterSlope(w.param) && !hasSlope(static_cast<FilterType>(std::lround(value(slopeTypeParam(w.param))))))
             break; // a comb has no slope: its list stays shut
-        listMenu_ = listMenu_ == w.param ? -1 : w.param;
+        if (listOpenFor(w)) {
+            listMenu_ = -1;
+        } else { // a filter's Model list and its type's are each their own, on the one param, as are a Curve's
+            listMenu_ = w.param; // clock lists on its card and in its full-size editor
+            listModel_ = isModelList(w);
+            listEditor_ = w.a == kEditorList;
+        }
         break;
     case Kind::ListStep:
-        stepList(w.param, w.b);
+        stepList(w.param, w.b, isModelList(w));
         break;
     case Kind::ListMenu:
         if (w.a == 0) // a click anywhere else closes the list
@@ -6608,7 +6958,7 @@ void View::mouseDown(Point p, Modifiers mods) {
         if (!listItemFits(w.param, w.b))
             break; // the list stays open for another pick
         listMenu_ = -1;
-        edit(w.param, w.b); // a drawn curve is edited in the card, or the big editor
+        pickListValue(w.param, w.b); // a drawn curve is edited in the card, or the big editor
         // An LFO holding the retired Custom shape (a state can) goes back to its size as it takes another.
         if (isLfoShape(w.param))
             shapes_.narrow(sourceOf(w.param));
@@ -6632,31 +6982,42 @@ void View::mouseDown(Point p, Modifiers mods) {
     case Kind::Octave:
         octave_ = std::clamp(octave_ + w.a, -2, 2);
         break;
-    case Kind::PresetButton: {
-        // Init and Load ask first when they would throw away changes, and Save before it overwrites a preset's file.
-        // Save and Save As do nothing while greyed out.
-        const auto action = static_cast<PresetAction>(w.a);
-        if (!presetActionOn(action))
-            break;
-        const bool overwrites = presetStore().writesPresetFiles() && presetStore().presetWritable();
-        const bool ask = action == PresetAction::Save     ? overwrites
-                         : action == PresetAction::SaveAs ? false
-                                                          : controller_.patchEdited();
-        if (ask) {
-            confirm_ = w.a;
-            confirmFrom_ = nullptr;
-            hover_.reset();
-        } else {
-            runPreset(action);
-        }
+    case Kind::PresetButton:
+        pressPreset(static_cast<PresetAction>(w.a));
         break;
-    }
+    case Kind::MoreButton:
+        moreMenuOpen_ = !moreMenuOpen_;
+        hover_.reset();
+        break;
+    case Kind::MoreMenu:
+        if (w.a == 0) // a click anywhere else closes the menu
+            moreMenuOpen_ = false;
+        break;
+    case Kind::MoreMenuItem:
+        moreMenuOpen_ = false;
+        hover_.reset();
+        if (w.a == kMoreImport)
+            pressPreset(PresetAction::ImportDx7);
+        else if (w.a == kMoreManual)
+            controller_.openManual();
+        else if (w.a == kMoreSettings)
+            settingsOpen_ = true;
+        else if (w.a == kMoreLoadTuning || w.a == kMoreLoadMapping)
+            controller_.chooseTuning(w.a == kMoreLoadMapping);
+        else if (w.a == kMoreResetTuning || w.a == kMoreResetMapping)
+            resetTuning(controller_, w.a == kMoreResetMapping);
+        else
+            pressPreset(static_cast<PresetAction>(w.a));
+        break;
     case Kind::PresetStep:
         stepPreset(w.a);
         break;
     case Kind::TempoBox:
         drag_.kind = DragKind::Tempo;
-        drag_.startValue = controller_.tempo();
+        drag_.startValue = controller_.ownTempo();
+        break;
+    case Kind::TempoSync:
+        controller_.setTempoSync(!controller_.tempoSync());
         break;
     case Kind::SearchClear: // the field keeps the keyboard, for what is typed next (see the panels' press())
         clearField(static_cast<Field>(w.a));
@@ -6680,10 +7041,6 @@ void View::mouseDown(Point p, Modifiers mods) {
     case Kind::ConfirmButton:
         answerConfirm(w.a);
         break;
-    case Kind::SettingsButton:
-        settingsOpen_ = true;
-        hover_.reset();
-        break;
     case Kind::SettingsBackdrop:
         if (w.a == 0) // a click around the dialog closes it
             settingsOpen_ = false;
@@ -6697,6 +7054,12 @@ void View::mouseDown(Point p, Modifiers mods) {
     case Kind::SettingsMpeRange:
         controller_.setMpeBendRange(w.b);
         break;
+    case Kind::SettingsMts:
+        controller_.setMtsOn(w.b != 0);
+        break;
+    case Kind::SettingsMtsRetune:
+        controller_.setMtsContinuous(w.b != 0);
+        break;
     case Kind::SettingsTheme: {
         EditorSettings settings = controller_.editorSettings();
         settings.theme = kThemes[w.b].name;
@@ -6706,6 +7069,12 @@ void View::mouseDown(Point p, Modifiers mods) {
     case Kind::SettingsHandles: {
         EditorSettings settings = controller_.editorSettings();
         settings.handleSize = w.b;
+        controller_.setEditorSettings(settings);
+        break;
+    }
+    case Kind::SettingsCards: {
+        EditorSettings settings = controller_.editorSettings();
+        settings.tintedCards = w.b != 0;
         controller_.setEditorSettings(settings);
         break;
     }
@@ -6726,6 +7095,12 @@ void View::mouseDown(Point p, Modifiers mods) {
     case Kind::SettingsClose:
         settingsOpen_ = false;
         hover_.reset();
+        break;
+    case Kind::SettingsManual: // the dialog stays open behind the browser
+        controller_.openManual();
+        break;
+    case Kind::SettingsTab:
+        settingsTab_ = w.b;
         break;
     case Kind::ModWheel:
         drag_.kind = DragKind::ModWheel;
@@ -6772,7 +7147,8 @@ void View::mouseUp(Point p, Modifiers) {
         const auto target = hitTest(p);
         // On a depth handle or a row of a pill's list: it becomes that modulation's aux; on a panel's own that takes it
         // (a MODS row's aux cell, as the aux too), what that panel makes of it.
-        const bool row = target && target->popup && target->kind != Kind::ModList;
+        // (A row names its modulation: the list's own scrollbar, a popup too, names none.)
+        const bool row = target && target->popup && target->kind != Kind::ModList && target->a >= 0 && target->b >= 0;
         if (target && (target->kind == Kind::ModDot || row) && target->a != w.a)
             mods_.setAux(target->a, target->b, w.a);
         else if (target && droppable(*target, w.a)) // only where the overlay rings a target
@@ -6956,6 +7332,7 @@ void View::finishDrag() {
 }
 
 void View::mouseLeave() {
+    mouseOver_ = false;
     if (drag_.kind == DragKind::None) {
         hover_.reset();
         hoverCard_ = -1;
@@ -6967,15 +7344,39 @@ void View::mouseLeave() {
 void View::noteCard(int id, Rect card, Rect shown) {
     const float x = std::max(card.x, shown.x), y = std::max(card.y, shown.y);
     const float right = std::min(card.right(), shown.right()), bottom = std::min(card.bottom(), shown.bottom());
+    // Where an earlier paint noted it goes (a partial paint notes the cards it repaints again, and a full one starts
+    // over); where this one did stays, as on top of what it was painted under.
+    std::erase_if(cardRects_, [&](const NotedCard &n) { return n.id == id && n.paint != cardPaint_; });
     if (right > x && bottom > y)
-        cardRects_.push_back({id, {x, y, right - x, bottom - y}});
+        cardRects_.push_back({id, {x, y, right - x, bottom - y}, cardPaint_});
 }
 
 int View::cardAt(Point p) const {
     for (auto it = cardRects_.rbegin(); it != cardRects_.rend(); ++it) // the last painted is on top
-        if (it->second.contains(p))
-            return it->first;
+        if (it->rect.contains(p))
+            return it->id;
     return -1;
+}
+
+// Whether the mouse is over the card as it is painted now: the card's widgets are painted after every card's face has
+// noted where it is, so a card just moved, widened or scrolled under a resting mouse counts. A card painted within
+// another counts as over that one too (an effect in a split's band, for its container).
+bool View::cardFoldShown(int card) const {
+    if (touched_)
+        return true;
+    if (!mouseOver_)
+        return false;
+    for (auto it = cardRects_.rbegin(); it != cardRects_.rend(); ++it)
+        if (it->rect.contains(hoverPoint_)) {
+            if (it->id == card)
+                return true;
+            const Rect in = it->rect;
+            return std::any_of(it + 1, cardRects_.rend(), [&](const NotedCard &n) {
+                return n.id == card && in.x >= n.rect.x && in.y >= n.rect.y && in.right() <= n.rect.right() &&
+                       in.bottom() <= n.rect.bottom();
+            });
+        }
+    return false;
 }
 
 // A card's outline: always, but in a theme whose cards go without one, only while it is dragged or under the mouse.
@@ -6983,35 +7384,23 @@ bool View::cardOutlined(int id, bool dragged) const {
     return !look.flat || dragged || (hoverCard_ == id && drag_.kind == DragKind::None);
 }
 
-// An effect's or a source's card under what it holds: its shadow, its fill, tinted with its color in a flat theme
-// (faintly while it is off), and its outline (in its color at `edge` while it is on), and noted as card `id`, as much
-// of it as `shown` shows, for the mouse to find.
+// An effect's or a source's card under what it holds: its shadow, its fill in the cards' plain color in every theme
+// (its own color goes on what is on it: its icon or handle, its knobs' arcs, its curves and its lit switches), or with
+// tinted cards on in a flat theme tinted with its color, faintly while it is off (cardFace()), and its outline (in its color at `edge` while it is on), and noted as card `id`, as much of it as `shown` shows, for the
+// mouse to find.
 void View::paintCardFace(Canvas &c, Rect card, Color color, bool on, int id, bool dragged, float edge, Rect shown) {
     paintCardShadow(c, card);
-    c.fillRect(card, kCardColor, kRadiusCard);
-    if (look.flat)
-        c.fillRect(card, color.alpha(look.cardTint * (on ? 1.0f : 0.4f)), kRadiusCard);
+    c.fillRect(card, cardFace(color, on), kRadiusCard);
     noteCard(id, card, shown);
     if (cardOutlined(id, dragged))
         c.strokeRect(card, dragged ? color : (on ? color.alpha(edge) : kBorder), dragged ? 1.5f : 1.0f, kRadiusCard);
-}
-
-// The face of the card a widget is on: its effect's or its source's card's.
-Color View::cardFaceUnder(const Widget &w) const {
-    if (w.param < 0)
-        return kCardColor;
-    if (const int slot = fxSlotOf(w.param); slot >= 0)
-        return cardFace(fxTypeColor(fx_.slotType(slot)), value(paramIndex(slot, FxParam::Enabled)) >= 0.5);
-    if (const int source = sourceOf(w.param); source >= 0 && source < kMaxSources)
-        return cardFace(kSourceColors[source], mods_.sourceOn(source));
-    return kCardColor;
 }
 
 std::vector<View::DimArea> View::dimmedAreas() const {
     std::vector<DimArea> areas;
     auto body = [](Rect p) { return Rect{p.x + 1.0f, p.y + 36.0f, p.w - 2.0f, p.h - 37.0f}; };
     // A switched-off source's card below its title row (a folded one's name is already dim).
-    if (!controller_.layout().sourcesCollapsed)
+    if (!sourcesHidden())
         for (int s : sources()) {
             const float card = cardOf(s);
             if (card == kOffScreen || mods_.sourceOn(s) || sourceFolded(s))
@@ -7067,10 +7456,10 @@ std::optional<View::PanStart> View::panAt(Point p) const {
             std::any_of(panels_.begin(), panels_.end(), [&](const Panel *panel) { return panel->blocksPan(*hit); }))
             return std::nullopt;
     }
-    if (!controller_.layout().sourcesCollapsed && modPanel(false).contains(p))
+    if (!sourcesHidden() && kModPanel.contains(p))
         return PanStart{PanArea::Sources, sourceScroll()};
     for (Panel *panel : panels_) // what the panels shown in their places pan (the SEQ view's roll, the MODS rows, the
-                                 // FX view's row and graph, the INPUTS tab's rows)
+                                 // FX view's row and graph, the I/O tab's rows)
         if (const auto pan = panel->panAt(p))
             return PanStart{PanArea::Panel, pan->second, panel, pan->first};
     return std::nullopt;
@@ -7085,14 +7474,8 @@ void View::middleDown(Point p) {
     // Open lists and menus close as a click there closes them, since what they were opened on may scroll away; but
     // not a pill's list that is being scrolled, nor what a panel's popup pans (the preset browser's list).
     if (!(area == PanArea::Panel && pan->panel->modal()) && area != PanArea::ModList) {
-        modList_.reset();
-        for (Panel *panel : panels_)
-            panel->closePopups();
-        sourceMenuOpen_ = false;
+        closeMenus();
         routingPanel_.closeAlgorithms();
-        listMenu_ = -1;
-        peqMenu_ = -1;
-        inspector_.closeWaveMenu();
     }
     menuLive_ = false;
     endTyping(true);
@@ -7163,6 +7546,7 @@ bool View::dragsOnTouch(const Widget &w) const {
 
 void View::touchDown(Point p, bool secondTap, float slop) {
     touchPress_.reset();
+    touched_ = true;
     hoverPoint_ = p;
     if (panAt(p)) { // what it does waits until it moves or lifts
         touchPress_ = TouchPress{p, secondTap, slop};
@@ -7237,7 +7621,7 @@ void View::wheelAcross(Point p, float steps) {
     if (hit && (hit->popup || hit->kind == Kind::ModPill)) // a pill's list scrolls only up and down
         return;
     // As the wheel scrolls them, the other way round: a notch to the right moves on as a notch down does.
-    if (modPanel(controller_.layout().sourcesCollapsed).contains(p)) {
+    if (!sourcesHidden() && kModPanel.contains(p)) {
         setScroll(ScrollArea::Sources, sourceScroll() + steps * 0.4f);
         closeGoneLists();
     } else { // the panels' (the SEQ view's roll, the FX view's row and graph)
@@ -7292,6 +7676,12 @@ void View::doubleClick(Point p, Modifiers mods) {
     if (hit && std::any_of(panels_.begin(), panels_.end(),
                            [&](Panel *panel) { return panel->doubleClick(*hit, p, mods); }))
         return; // the panels' own (the presets', the SEQ view's, the routing graph's)
+    // The SEQ tab double-clicked while the SEQ view shows (already as its first click came): its full size or its half.
+    if (hit && hit->kind == Kind::ViewTab && hit->a == static_cast<int>(RoutingView::Seq) && seqTabPressedShown_ &&
+        seq_.wide()) {
+        seq_.toggleSize();
+        return;
+    }
     if (hit && (hit->kind == Kind::Key || hit->kind == Kind::Octave || hit->kind == Kind::UndoButton ||
                 hit->kind == Kind::PresetStep ||
                 hit->kind == Kind::SlotBypass || hit->kind == Kind::ListStep || stepperButton(*hit, p) != 0 ||
@@ -7438,11 +7828,11 @@ void View::wheel(Point p, float steps, Modifiers mods) {
     if (hit && hit->kind == Kind::TempoBox) { // a BPM a notch, onto whole ones; with Shift, a tenth of one
         const double step = mods.shift ? 0.1 : 1.0;
         if (whole != 0) {
-            const double from = controller_.tempo();
+            const double from = controller_.ownTempo();
             const double on = whole > 0 ? std::floor(from / step + 1e-6) : std::ceil(from / step - 1e-6);
             const double bpm = clampTempo((on + whole) * step);
             if (bpm != from)
-                controller_.setTempo(bpm);
+                controller_.setOwnTempo(bpm);
         }
         return;
     }
@@ -7471,13 +7861,13 @@ void View::wheel(Point p, float steps, Modifiers mods) {
             fxPanel_.setSplitBands(hit->a, steps < 0.0f ? 3 : 2);
         return;
     }
-    if ((!hit || hit->param < 0) && modPanel(controller_.layout().sourcesCollapsed).contains(p) && steps != 0.0f) {
+    if ((!hit || hit->param < 0) && !sourcesHidden() && kModPanel.contains(p) && steps != 0.0f) {
         setScroll(ScrollArea::Sources, sourceScroll() - steps * 0.4f);
         closeGoneLists(); // an LFO's list scrolled out with its card
         return;
     }
     // Over a panel's area, where what is under the mouse doesn't take it: the MODS view's rows (but not on a bar), the
-    // FX view's row and graph, an operator's INPUTS rows (but not on a depth or a mode's button).
+    // FX view's row and graph, an operator's I/O rows (but not on a depth or a mode's button).
     if ((!hit || hit->param < 0) &&
         std::any_of(panels_.begin(), panels_.end(), [&](Panel *panel) { return panel->wheelBehind(p, steps); }))
         return;
@@ -7495,15 +7885,32 @@ void View::wheel(Point p, float steps, Modifiers mods) {
         return;
     // A switch and the partial counts move as a click on them does: a switch on upward and off downward, with what
     // the symmetric switches bring along (the Fixed switch's, the inspector's), and a count to the next one offered.
+    if (const int op = opOfField(hit->param, OpParam::EnvMode); op >= 0) { // ADSR | Curve | Rate/Level, as clicks
+        const int now = static_cast<int>(opEnvMode(value(hit->param)));   // pick them, held at their ends
+        const int to = std::clamp(now + whole, 0, static_cast<int>(OpEnvMode::Count) - 1);
+        if (to != now)
+            pickEnvMode(op, static_cast<OpEnvMode>(to));
+        return;
+    }
     if (hit->kind == Kind::Toggle) {
-        if (whole != 0 && (whole > 0) != (value(hit->param) >= 0.5))
+        // On upward as it shows: a Random's Unipolar switch, on its Bipolar, is lit while that is off.
+        const bool inverted = sourceFieldOf(hit->param) == SourceParam::Bipolar;
+        if (whole != 0 && (whole > 0) != ((value(hit->param) >= 0.5) != inverted))
             flipSwitch(hit->param);
         return;
     }
-    if (isLfoClockChoice(*hit)) { // to the next mode along, as the wheel turns, from the one lit
-        const int to = std::clamp(static_cast<int>(lfoClockOf(hit->a)) + whole, 0, lfoClockCount(hit->a) - 1);
+    if (hit->kind == Kind::ListButton && isEnvClock(hit->param)) { // One-Shot, then Sustain, held at either
+        const int to = std::clamp(static_cast<int>(std::lround(value(hit->param))) + whole, 0, 1);
+        if (whole != 0 && to != std::lround(value(hit->param)))
+            edit(hit->param, to);
+        return;
+    }
+    if (isLfoClockChoice(*hit) || (hit->kind == Kind::ListButton && isCurveClock(hit->param))) {
+        // To the next mode along, as the wheel turns, from the one lit (a Curve's list's, from the one it shows).
+        const int lfo = sourceOf(hit->param);
+        const int to = std::clamp(static_cast<int>(lfoClockOf(lfo)) + whole, 0, lfoClockCount(lfo) - 1);
         if (whole != 0)
-            setLfoClock(hit->a, static_cast<LfoClock>(to));
+            setLfoClock(lfo, static_cast<LfoClock>(to));
         return;
     }
     if (const int split = splitOf(hit->param); split >= 0 && hit->param == paramIndex(split, SplitParam::Slope)) {
@@ -7514,6 +7921,21 @@ void View::wheel(Point p, float steps, Modifiers mods) {
             at = filterSlope(value(hit->param)) >= slopes[k] ? k : at;
         if (whole != 0)
             edit(hit->param, slopes[std::clamp(at + whole, first, 2)]);
+        return;
+    }
+    if (isFilterTypeList(hit->param)) { // to the next family along its list, or over its Model list the next model,
+        const bool model = isModelList(*hit); // held at the list's ends, a run of notches one undo step
+        const int shown = listShown(hit->param);
+        const int items = listItems(hit->param, shown, model);
+        int at = 0;
+        for (int item = 0; item < items; ++item)
+            if (listItemValue(hit->param, item, shown, model) == shown)
+                at = item;
+        const int to = listItemValue(hit->param, std::clamp(at + whole, 0, items - 1), shown, model);
+        if (whole != 0 && to != shown) {
+            const UndoScope notches(controller_, true);
+            edit(hit->param, to);
+        }
         return;
     }
     if (isClipMode(hit->param)) { // to the next curve along its list, as the wheel turns
@@ -7573,8 +7995,8 @@ constexpr int kAuxClearCommand = kBypassCommand + kAllSources * kSlots;
 // A source's polarity, in the menus of its card, its handle, and a macro's knob and name.
 constexpr int kUnipolarCommand = 12;
 constexpr int kBipolarCommand = 13;
-// The routing panel's: Disconnect 3, Switch Off 4, Reset Bend 14 and a route's modes from 16 on (see
-// RoutingPanel::kMenuDisconnect and on).
+// The routing panel's: Disconnect 3, Switch Off 4, Reset Bend 14, a route's modes from 16 on, and Switch On 24 and
+// Hide 25 (see RoutingPanel::kMenuDisconnect and on).
 constexpr int kResetBendCommand = RoutingPanel::kMenuResetBend;
 static_assert(RoutingPanel::kMenuDisconnect == 3 && RoutingPanel::kMenuSwitchOff == 4 && kResetBendCommand == 14);
 // The FX view's: 6 to 8, 15, an amp's oversampling from 30 on and moving an effect to another band from 40 on (see
@@ -7586,6 +8008,9 @@ static_assert(FxPanel::kMenuDuplicate == 6 && FxPanel::kMenuRemove == 7 && FxPan
 // And from here on, each sets the mode of the route the menu was opened on (see RouteMode).
 constexpr int kRouteModeCommand = RoutingPanel::kRouteModeCommand;
 static_assert(kRouteModeCommand == kResetBendCommand + 2);
+static_assert(RoutingPanel::kMenuSwitchOn >= kRouteModeCommand + static_cast<int>(RouteMode::Count) &&
+              RoutingPanel::kMenuHide == RoutingPanel::kMenuSwitchOn + 1 &&
+              RoutingPanel::kMenuHide < kAmpOversamplingCommand);
 // The Save dialog's folder tree's, 44 to 47 (see PresetBrowser::kNewFolderCommand).
 // Typing a modulation's aux depth, from its depth handle's or its aux chip's menu.
 constexpr int kEditAuxDepthCommand = 48;
@@ -7797,15 +8222,58 @@ void View::startTyping(const Widget &w) {
         return;
     }
     if (w.kind == Kind::TempoBox) { // the number, without its unit
-        const std::string bpm = tempoText(controller_.tempo());
+        const std::string bpm = tempoText(controller_.ownTempo());
         typing_ = Typing{w, bpm, bpm.size(), true};
         caretTicks_ = 0;
         return;
     }
-    char text[64];
-    formatParam(w.param, value(w.param), text, sizeof(text));
-    typing_ = Typing{w, text, std::string_view(text).size(), true};
+    const std::string text = shownValue(w.param, value(w.param));
+    typing_ = Typing{w, text, text.size(), true};
     caretTicks_ = 0;
+}
+
+namespace {
+// Whether a Curve's Rate param reads as its curve's length now.
+bool rateAsLength(const ModulationModel &mods, int index) {
+    return sourceFieldOf(index) == SourceParam::Rate && mods.curveRateAsLength(sourceOf(index));
+}
+} // namespace
+
+std::string View::shownValue(int index, double v) const {
+    if (rateAsLength(mods_, index) && v > 0.0) { // as times are shown, ms up to a second
+        const double seconds = 1.0 / sweepRateHz(v);
+        const double ms = std::round(seconds * 10000.0) / 10.0;
+        char text[32];
+        if (ms < 1000.0)
+            std::snprintf(text, sizeof(text), "%.1f ms", ms);
+        else
+            std::snprintf(text, sizeof(text), "%.2f s", seconds);
+        return text;
+    }
+    char text[64];
+    formatParam(index, v, text, sizeof(text));
+    return text;
+}
+
+bool View::parseShown(int index, const std::string &text, double *out) const {
+    std::string lower = text;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](char ch) { return static_cast<char>(std::tolower(static_cast<unsigned char>(ch))); });
+    if (!rateAsLength(mods_, index) || lower.find("hz") != std::string::npos)
+        return parseParam(index, text.c_str(), out);
+    // "s" means seconds, anything else (a bare number too) milliseconds, as for the times; at most the fastest rate's
+    // length, at least the slowest's.
+    char *end = nullptr;
+    const double number = std::strtod(text.c_str(), &end);
+    if (end == text.c_str() || !std::isfinite(number))
+        return false;
+    while (*end == ' ')
+        ++end;
+    const double seconds = *end == 's' || *end == 'S' ? number : number / 1000.0;
+    if (!(seconds > 0.0))
+        return false;
+    *out = std::max(normFromRate(std::clamp(1.0 / seconds, kMinRate, kMaxRate)), kLeastNorm);
+    return true;
 }
 
 void View::typeChar(char32_t c) {
@@ -7889,6 +8357,12 @@ void View::typeKey(Key key, bool shift) {
     case Key::Right:
         t.caret = t.selected || t.caret >= t.text.size() ? t.text.size() : after(t.caret);
         break;
+    case Key::WordLeft: // from the caret, the selection going
+        t.caret = TextField::wordBefore(t.text, t.caret);
+        break;
+    case Key::WordRight:
+        t.caret = TextField::wordAfter(t.text, t.caret);
+        break;
     case Key::Home:
         t.caret = 0;
         break;
@@ -7949,7 +8423,11 @@ void View::endTyping(bool commit) {
         const size_t start = t.text.find_first_not_of(' ');
         std::string name = start == std::string::npos ? std::string()
                                                       : t.text.substr(start, t.text.find_last_not_of(' ') - start + 1);
-        name = name.substr(0, 24);
+        // As many bytes as the state saves, cut between whole characters (never in the middle of one's UTF-8).
+        size_t cut = std::min(name.size(), kMaxMacroName);
+        while (cut > 0 && cut < name.size() && (static_cast<unsigned char>(name[cut]) & 0xC0) == 0x80)
+            --cut;
+        name.resize(cut);
         if (name == trf(Str::MacroDefaultName, {std::to_string(t.widget.a + 1)}))
             name.clear();
         UiLayout &layout = controller_.layout();
@@ -7968,26 +8446,26 @@ void View::endTyping(bool commit) {
         std::erase(rest, ' ');
         for (char &ch : rest)
             ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        if (!commit || t.text.find_first_not_of(' ') == std::string::npos || t.text == tempoText(controller_.tempo()))
+        if (!commit || t.text.find_first_not_of(' ') == std::string::npos ||
+            t.text == tempoText(controller_.ownTempo()))
             return;
         if (end == text || !std::isfinite(bpm) || !(rest.empty() || rest == "bpm")) {
             flash(trf(Str::MsgBadValue, {t.text, tr(Str::TempoName)}));
             return;
         }
-        if (clampTempo(bpm) != controller_.tempo())
-            controller_.setTempo(clampTempo(bpm));
+        if (clampTempo(bpm) != controller_.ownTempo())
+            controller_.setOwnTempo(clampTempo(bpm));
         return;
     }
     // Spaces around it don't count. Left as it was shown, or emptied, the value stays as it is,
     // rather than being rounded to what the text says.
     const size_t first = t.text.find_first_not_of(' ');
-    char shown[64];
-    formatParam(t.widget.param, value(t.widget.param), shown, sizeof(shown));
+    const std::string shown = shownValue(t.widget.param, value(t.widget.param));
     if (!commit || first == std::string::npos || t.text == shown)
         return;
     const std::string text = t.text.substr(first, t.text.find_last_not_of(' ') - first + 1);
     double v = 0.0;
-    if (parseParam(t.widget.param, text.c_str(), &v))
+    if (parseShown(t.widget.param, text, &v))
         edit(t.widget.param, v);
     else
         flash(trf(Str::MsgBadValue, {text, mods_.paramName(t.widget.param)}));
@@ -8035,9 +8513,12 @@ CursorKind View::cursor() const {
     case Kind::InfoCard:
     case Kind::SaveBackdrop:
     case Kind::NameMenu:
+    case Kind::TempoHost: // the host's tempo, which takes no edits
+    case Kind::TuningMark: // a mark, its tooltip alone
     // An open list's own panel and what is around it, where a click picks nothing (though around it, it closes it),
     // and a pill's list's rows, which only take a source's handle dropped on them.
     case Kind::SourceMenu:
+    case Kind::MoreMenu:
     case Kind::ListMenu:
     case Kind::PeqTypeMenu:
     case Kind::ModList:

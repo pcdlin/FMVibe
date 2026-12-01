@@ -76,6 +76,7 @@ void RoutingModel::rerouteFrom(int from, int to, int source) {
 
 void RoutingModel::moveRoute(int param, int next, int goesOut) {
     const UndoScope step(controller_); // with the routes it keeps
+    const std::vector<int> shown = shownNodes();
     const ParamDef &def = table_[next];
     std::vector<std::pair<int, double>> changes{{next, def.min + norm(param) * (def.max - def.min)}, {param, 0.0}};
     // Its mode goes along while it still goes into an operator; elsewhere a route has none, and the one it leaves is
@@ -98,7 +99,17 @@ void RoutingModel::moveRoute(int param, int next, int goesOut) {
     kept.push_back(next); // shown even at 0 %, as the route was
     if (goesOut >= 0 && std::find(kept.begin(), kept.end(), outParam(goesOut)) == kept.end())
         kept.push_back(outParam(goesOut));
+    hideUnwired(shown);
     controller_.layoutChanged();
+}
+
+// A node shown dim that an edit left without a connection is hidden, as its menu's Hide hides it: a route coming
+// back without switching it on (a host's automation) leaves it docked.
+void RoutingModel::hideUnwired(const std::vector<int> &before) {
+    const std::vector<int> now = shownNodes();
+    for (int node : before)
+        if (!nodeOn(node) && std::find(now.begin(), now.end(), node) == now.end())
+            controller_.layout().hiddenNodes |= 1u << node;
 }
 
 // Filters and shapers can feed each other round in a loop, so each is looked at once.
@@ -148,6 +159,7 @@ void RoutingModel::keepRoutes() {
 // Its modulation goes with it, or the route would still open and close unseen.
 void RoutingModel::disconnect(int param) {
     const UndoScope step(controller_);
+    const std::vector<int> shown = shownNodes();
     for (const Assignment &m : modulation().assignments())
         if (m.target == param)
             modulation().removeSlot(m.source, m.slot);
@@ -156,6 +168,7 @@ void RoutingModel::disconnect(int param) {
         edit(mode, 0.0);
     std::erase(controller_.layout().keptRoutes, param);
     std::erase_if(controller_.layout().wireBends, [&](const auto &bend) { return bend.first == param; });
+    hideUnwired(shown);
 }
 
 bool RoutingModel::nodeOn(int node) const {
@@ -175,6 +188,42 @@ std::vector<int> RoutingModel::enabledNodes() const {
         if (nodeOn(node))
             nodes.push_back(node);
     return nodes;
+}
+
+std::vector<int> RoutingModel::shownNodes() const {
+    const std::array<bool, kNodes> shown = graphNodes([&](int node) { return nodeOn(node); },
+                                                      [&](int param) { return wired(param); },
+                                                      controller_.layout().hiddenNodes);
+    std::vector<int> nodes;
+    for (int node = 0; node < kNodes; ++node)
+        if (shown[node])
+            nodes.push_back(node);
+    return nodes;
+}
+
+bool RoutingModel::nodeShown(int node) const {
+    if (nodeOn(node))
+        return true;
+    const std::vector<int> nodes = shownNodes();
+    return std::find(nodes.begin(), nodes.end(), node) != nodes.end();
+}
+
+void RoutingModel::hideNode(int node) {
+    if (!nodeDim(node))
+        return;
+    const UndoScope step(controller_);
+    const std::vector<int> shown = shownNodes();
+    controller_.layout().hiddenNodes |= 1u << node;
+    hideUnwired(shown); // a node that shows only through this one docks with it, as disconnecting its route does
+    controller_.layoutChanged();
+}
+
+// A node that is on has its hidden mark gone, however it was switched on: an edit clears it (PatchEdits::edit()), a
+// host's automation does not, so the editor looks at every poll that sees a change.
+void RoutingModel::unhideOnNodes() {
+    for (int node = 0; node < kNodes; ++node)
+        if (nodeOn(node))
+            controller_.layout().hiddenNodes &= ~(1u << node);
 }
 
 // Filters and shapers can feed each other round in a loop, so each is looked at once.
@@ -225,7 +274,7 @@ Point RoutingModel::nodePlace(int node, Point want, bool *found) const {
     auto inGraph = [](Point at) {
         return Point{std::clamp(at.x, kGraph.x, kGraph.right()), std::clamp(at.y, kGraph.y, kGraph.bottom())};
     };
-    const std::vector<int> on = enabledNodes();
+    const std::vector<int> on = shownNodes(); // clear of the nodes shown dim too
     Point at = inGraph(want);
     for (int pass = 0; pass < 8; ++pass) {
         bool clear = true;
@@ -369,29 +418,66 @@ void RoutingModel::applyAlgorithm(int index) {
     }
     for (int op = 0; op < a.ops; ++op) // clear of a filter or shaper shown where it lands
         placeSwitchedOn(op);
-    if (a.feedbackFrom != a.feedbackTo) {
-        // A loop back up a stack would run straight through the operators between: it bows round them, as far and
-        // which way the layout's clashes and cost are least.
-        const auto values = std::make_unique<ParamValues>();
-        for (int i = 0; i < kParamCount; ++i)
-            (*values)[i] = value(i);
-        const int param = routeParam(a.feedbackFrom, a.feedbackTo);
-        auto bendTo = [&](float bend) {
-            std::erase_if(layout.wireBends, [&](const auto &b) { return b.first == param; });
-            if (bend != kDefaultWireBend)
-                layout.wireBends.push_back({param, bend});
-        };
-        float best = kDefaultWireBend;
-        ArrangeScore least{std::numeric_limits<int>::max(), 0.0f};
-        for (float bend : {kDefaultWireBend, -kDefaultWireBend, 0.3f, -0.3f, 0.45f, -0.45f, 0.6f, -0.6f}) {
-            bendTo(bend);
-            const ArrangeScore s = arrangeScore(*values, layout);
-            if (s.clashes < least.clashes || (s.clashes == least.clashes && s.cost < least.cost)) {
+    const auto values = std::make_unique<ParamValues>();
+    for (int i = 0; i < kParamCount; ++i)
+        (*values)[i] = value(i);
+    auto bendTo = [&](int param, float bend, float rest) {
+        std::erase_if(layout.wireBends, [&](const auto &b) { return b.first == param; });
+        if (bend != rest)
+            layout.wireBends.push_back({param, bend});
+    };
+    auto better = [](const ArrangeScore &s, const ArrangeScore &than) {
+        return s.clashes < than.clashes || (s.clashes == than.clashes && s.cost < than.cost - 0.01f);
+    };
+    // A wire given the bow, the one it has or among `bends` (the first its own), at which the layout's clashes and
+    // cost are least.
+    auto bowBest = [&](int param, std::initializer_list<float> bends) {
+        const float rest = *bends.begin();
+        float best = rest;
+        for (const auto &[p, bend] : layout.wireBends)
+            if (p == param)
+                best = bend;
+        ArrangeScore least = arrangeScore(*values, layout);
+        for (float bend : bends) {
+            bendTo(param, bend, rest);
+            if (const ArrangeScore s = arrangeScore(*values, layout); better(s, least)) {
                 least = s;
                 best = bend;
             }
         }
-        bendTo(best);
+        bendTo(param, best, rest);
+    };
+    // A loop back up a stack would run straight through the operators between: it bows round them, as far and which
+    // way the layout's clashes and cost are least.
+    if (a.feedbackFrom != a.feedbackTo)
+        bowBest(routeParam(a.feedbackFrom, a.feedbackTo),
+                {kDefaultWireBend, -kDefaultWireBend, 0.3f, -0.3f, 0.45f, -0.45f, 0.6f, -0.6f});
+    // Many carriers' lines would come into OUT together, their arrowheads on each other: they fan out, bowing the
+    // further the further from the middle of them, as far as the clashes and cost are least, and then each as far and
+    // which way they are least.
+    std::vector<int> outs;
+    for (int op = 0; op < a.ops; ++op)
+        if ((a.carriers >> op & 1) && wired(outParam(op)))
+            outs.push_back(op);
+    if (outs.size() > 2) {
+        std::sort(outs.begin(), outs.end(), [&](int x, int y) { return layout.nodeY[x] < layout.nodeY[y]; });
+        auto fan = [&](float reach) {
+            for (size_t i = 0; i < outs.size(); ++i)
+                bendTo(outParam(outs[i]), reach * (2.0f * i / (outs.size() - 1) - 1.0f), 0.0f);
+        };
+        float best = 0.0f;
+        ArrangeScore least = arrangeScore(*values, layout);
+        for (float reach : {0.1f, -0.1f, 0.2f, -0.2f, 0.3f, -0.3f, 0.4f, -0.4f, 0.5f, -0.5f}) {
+            fan(reach);
+            if (const ArrangeScore s = arrangeScore(*values, layout); better(s, least)) {
+                least = s;
+                best = reach;
+            }
+        }
+        fan(best);
+        for (int pass = 0; pass < 2; ++pass)
+            for (int op : outs)
+                bowBest(outParam(op), {0.0f, 0.12f, -0.12f, 0.24f, -0.24f, 0.36f, -0.36f, 0.48f, -0.48f});
     }
     controller_.layoutChanged();
 }

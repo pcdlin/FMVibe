@@ -10,8 +10,12 @@
 #include "gui/arrange.h"
 #include "gui/canvas.h"
 #include "gui/layout.h"
+#include "gui/lists.h"
+#include "gui/rateshape.h"
 #include "gui/routing.h"
+#include "gui/shapeclip.h"
 #include "gui/theme.h"
+#include "gui/tuningedits.h"
 #include "gui/view.h"
 #include "uistrings.h"
 
@@ -30,6 +34,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <numbers>
 #include <numeric>
@@ -50,6 +55,18 @@ void check(bool ok, const char *what) {
         ++failures;
 }
 
+// A check that reads where a text's ink falls. Windows draws in Segoe UI, which the checks were written for; a Linux
+// machine has whichever fonts it has (Inter, DejaVu, Liberation, Noto...), whose widths and heights differ by a pixel
+// or two, so the same drawing puts the ink elsewhere. Only meaningful where the font is known, then.
+void checkFont(bool ok, const char *what) {
+#ifdef _WIN32
+    check(ok, what);
+#else
+    (void)ok;
+    std::printf("skip  %s (where text's ink falls is the installed font's)\n", what);
+#endif
+}
+
 class FakeController : public Controller, public PresetStore {
 public:
     FakeController() {
@@ -61,6 +78,9 @@ public:
     void telemetry(Telemetry &out) const override { out = live; }
     UiLayout &layout() override { return ui; }
     void layoutChanged() override {}
+    // As the user's settings keep it: -1 until the editor sets it.
+    void keysCollapsedSet(bool collapsed) override { savedKeysCollapsed = collapsed ? 1 : 0; }
+    int savedKeysCollapsed = -1;
     void playNote(int note, bool on, int velocity) override {
         if (on) {
             lastNote = note;
@@ -74,6 +94,16 @@ public:
             lastAudition = note;
         auditioning += on ? 1 : -1;
     }
+    void auditionBend(double semitones) override { lastAuditionBend = semitones; }
+    // The SEQ card's Play button, which the audio thread takes at once here: the telemetry says it plays.
+    void playSeqPreview(bool on, double from) override {
+        previews.push_back(on);
+        previewFrom = from;
+        live.seqPreview = on;
+    }
+    std::vector<bool> previews; // what the Play button asked, in order
+    double previewFrom = -2.0;  // and where it asked to start last
+    double lastAuditionBend = 0.0; // how far the notes heard alone were bent last
     int lastAudition = -1; // the last note the SEQ view played to be heard alone
     int auditioning = 0;   // and how many of them it holds down
     void setScope(int op, int cycles) override {
@@ -85,6 +115,18 @@ public:
     PresetStore &presetStore() override { return *this; }
     void resetPreset() override { ++resets; }
     bool loadPreset(const std::wstring &) override { return false; }
+    // Import sysex: every file's folder exists already, from an earlier import, but for one named new.syx.
+    int importDx7(const std::vector<std::wstring> &paths) override {
+        sysexImports += static_cast<int>(paths.size());
+        return static_cast<int>(paths.size());
+    }
+    std::string existingDx7Folder(const std::wstring &path) const override {
+        std::string bank; // the tests' names are ASCII
+        for (wchar_t c : path.substr(0, path.find(L'.')))
+            bank += static_cast<char>(c);
+        return path == L"new.syx" ? std::string() : std::string(kImportFolder) + "/" + bank;
+    }
+    int sysexImports = 0; // files imported (imports counts the dialogs asked for)
     // As the plugin does: a preset saved is the patch's preset, unchanged. Unless writing is to fail.
     bool savePreset(const std::wstring &path) override {
         ++writes;
@@ -96,8 +138,10 @@ public:
     }
     // As the plugin does: a factory preset's "file" can't be written over.
     bool presetWritable() const override { return presetHasFile() && !presetFile().starts_with(L"factory:"); }
-    void choosePreset(bool save) override { ++(save ? saves : loads); }
-    int resets = 0, loads = 0, saves = 0, writes = 0;
+    void choosePreset(PresetDialog dialog) override {
+        ++(dialog == PresetDialog::Save ? saves : dialog == PresetDialog::Load ? loads : imports);
+    }
+    int resets = 0, loads = 0, saves = 0, writes = 0, imports = 0;
     std::wstring written; // the file savePreset() was given last
     bool writeFails = false;
     // A small library: one preset at the top, two in a subfolder.
@@ -134,9 +178,14 @@ public:
     // The library's folders, favorites, recent presets and the user's categories and name, as the plugin keeps them.
     std::vector<std::string> folders;
     std::vector<std::string> presetFolders() const override { return folders; }
+    // As the plugin sorts them: the preset folder's, then Import's.
+    void sortFolders() {
+        std::sort(folders.begin(), folders.end(),
+                  [](const std::string &a, const std::string &b) { return folderSortKey(a) < folderSortKey(b); });
+    }
     bool makePresetFolder(const std::string &folder) override {
         folders.push_back(folder);
-        std::sort(folders.begin(), folders.end());
+        sortFolders();
         return true;
     }
     static bool inFolder(const std::string &f, const std::string &folder) {
@@ -149,7 +198,7 @@ public:
         for (PresetEntry &e : library)
             if (!e.factory && inFolder(e.folder, from))
                 e.folder = to + e.folder.substr(from.size());
-        std::sort(folders.begin(), folders.end());
+        sortFolders();
         return true;
     }
     bool deletePresetFolder(const std::string &folder) override {
@@ -169,15 +218,15 @@ public:
     }
     std::vector<int> recent;
     std::vector<int> recentPresets() const override { return recent; }
+    // Moved, as another instance's edits and scans move the plugin's, for what the browser keeps of the library.
+    uint64_t revision = 0;
+    uint64_t presetsRevision() const override { return revision; }
     std::vector<PresetCategory> categories;
     std::vector<PresetCategory> userCategories() const override { return categories; }
     void addUserCategory(const PresetCategory &category) override { categories.push_back(category); }
     void removeUserCategory(const std::string &name) override {
         std::erase_if(categories, [&](const PresetCategory &category) { return category.name == name; });
     }
-    std::string browserPlace;
-    std::string presetBrowserPlace() const override { return browserPlace; }
-    void setPresetBrowserPlace(const std::string &place) override { browserPlace = place; }
     // As the plugin does: the patch saved as a preset in a folder, with its info, is that preset now.
     bool savePresetIn(const std::string &folder, const std::string &name, const PresetInfo &info) override {
         savedIn = folder;
@@ -210,6 +259,26 @@ public:
         return true;
     }
     int infoWrites = 0;
+    // As the plugin does: the preset's file moved to the folder, one of its name there replaced, the patch following
+    // it. Unless moving is to fail.
+    bool movePreset(int index, const std::string &folder) override {
+        if (moveFails || index < 0 || index >= static_cast<int>(library.size()) || library[index].factory)
+            return false;
+        const bool loaded = index == presetIndex();
+        const PresetEntry moved{library[index].name, folder, false, library[index].info};
+        library.erase(library.begin() + index);
+        std::erase_if(library, [&](const PresetEntry &e) { return !e.factory && e.folder == folder && e.name == moved.name; });
+        library.push_back(moved);
+        if (loaded)
+            setPreset(fileOf(static_cast<int>(library.size()) - 1), patchEdited());
+        ++moves;
+        return true;
+    }
+    int moves = 0;
+    bool moveFails = false;
+    std::string author; // the one typed last, as the user's settings keep it
+    std::string presetAuthor() const override { return author; }
+    void setPresetAuthor(const std::string &typed) override { author = typed; }
     void openPresetFolder(const std::string &folder) override {
         ++folderOpens;
         openedFolder = folder;
@@ -226,11 +295,26 @@ public:
     void setMpe(bool on) override { mpeOn = on; }
     int mpeBendRange() const override { return mpeRange; }
     void setMpeBendRange(int semitones) override { mpeRange = semitones; }
+    bool mtsOn() const override { return mtsOnSet; }
+    void setMtsOn(bool on) override { mtsOnSet = on; }
+    bool mtsContinuous() const override { return mtsContinuousSet; }
+    void setMtsContinuous(bool on) override { mtsContinuousSet = on; }
+    bool offersTuning() const override { return tuningOffered; }
+    // As the plugin tells it: MTS-ESP's (`tuning`, a master's or MTS SysEx's) while it is on, with the patch's own.
+    TuningStatus tuningStatus() const override { return withPatchTuning(*this, ui, mtsOnSet ? tuning : TuningStatus{}); }
+    void chooseTuning(bool mapping) override { ++(mapping ? mappingChoices : tuningChoices); }
+    bool tuningOffered = true; // false: a host without MTS-ESP, as the browser demo
+    bool mtsOnSet = false;
+    bool mtsContinuousSet = true;
+    TuningStatus tuning; // MTS-ESP's tuning, as the plugin would tell
+    int tuningChoices = 0, mappingChoices = 0; // the overflow menu's load entries picked
     EditorSettings editorSettings() const override {
         return {.theme = themeName, .accentHue = hue, .glow = glowLevel, .handleSize = handles, .linkIntensity = links,
-                .gridIntensity = grid};
+                .gridIntensity = grid, .seqFull = seqFull, .tintedCards = tinted};
     }
+    bool tinted = false;
     double grid = EditorSettings::kDefaultGridIntensity;
+    bool seqFull = true;
     bool hasTempo() const override { return offersTempo; }
     double tempo() const override { return bpm; }
     void setTempo(double v) override {
@@ -259,6 +343,15 @@ public:
     DataKind folderDialogKind = DataKind::Table;
     int fileDialogs = 0, fileDialogOp = -1, folderDialogs = 0, folderChanges = 0;
     DataKind fileDialogKind = DataKind::Table;
+    bool tempoSync() const override { return syncTempo; }
+    void setTempoSync(bool on) override { syncTempo = on; }
+    double ownTempo() const override { return ownBpm; }
+    void setOwnTempo(double v) override {
+        ownBpm = v;
+        ++ownTempoSets;
+    }
+    void openManual() override { ++manualOpens; }
+    int manualOpens = 0;
 
 protected:
     void performBeginEdit(int index) override {
@@ -277,6 +370,8 @@ protected:
         handles = settings.handleSize;
         links = settings.linkIntensity;
         grid = settings.gridIntensity;
+        seqFull = settings.seqFull;
+        tinted = settings.tintedCards;
     }
 
 public:
@@ -293,6 +388,9 @@ public:
     bool offersTempo = false; // a host that lets the editor set its tempo (the browser demo, fmvibe-uihost)
     double bpm = kDefaultTempo;
     int tempoSets = 0;
+    bool syncTempo = true; // the title bar's H
+    double ownBpm = kDefaultTempo;
+    int ownTempoSets = 0;
     // Midnight, the theme the pixel checks were written in (an editor given no theme, or one it doesn't know, shows
     // the default, Spectrum).
     std::string themeName = "Midnight";
@@ -592,14 +690,16 @@ constexpr Point kRoutingTab{64.0f, 116.0f};
 constexpr Point kMatrixTab{160.0f, 116.0f};
 constexpr Point kFxTab{240.0f, 116.0f};
 const Point kF1Tab = detail::nodeTabRect(kOps).center();
-// Init, Load, Save and the settings cog at the right end of the title bar.
-constexpr Point kInitButton{1034.0f, 18.0f};
-constexpr Point kLoadButton{1068.0f, 18.0f};
-constexpr Point kSaveButton{1102.0f, 18.0f};
-constexpr Point kSaveAsButton{1136.0f, 18.0f};
-constexpr Point kSettingsButton{1170.0f, 18.0f};
+// Init and Save at the right end of the title bar, then the overflow menu's button. The menu holds Init, Load, Save,
+// Save As, Import sysex, the user manual and Settings (see clickMenu()).
+const Point kInitButton = detail::toolbarButton(detail::kToolbarInit).center();
+const Point kSaveButton = detail::toolbarButton(detail::kToolbarSave).center();
+const Point kMoreButton = detail::toolbarButton(detail::kToolbarMore).center();
+constexpr int kMenuInit = 0, kMenuLoad = 1, kMenuSave = 2, kMenuSaveAs = 3, kMenuImport = detail::kMoreImport,
+              kMenuManual = detail::kMoreManual, kMenuSettings = detail::kMoreSettings;
 const Point kOpFTab = detail::nodeTabRect(kOps - 1).center();
-constexpr Point kSourcesToggle{60.0f, 541.0f};
+constexpr Point kModTitle{60.0f, 541.0f}; // the modulation panel's title, which takes no click
+const Point kKeysToggle = detail::keysToggle(detail::keyboardTop()).center();
 
 // The modulation panel: chips and add buttons in its title row, then four cards, 277 wide (and after them the
 // dashed cards that add sources, 93 wide), at screen places 0..3, fractions while scrolled.
@@ -615,12 +715,12 @@ Point sourceGrip(float card) {
 }
 
 Point sourceHandle(float card) {
-    return {cardX(card) + 24.0f, 582.0f};
+    return detail::sourceHandleRect(detail::sourceCard(card)).center();
 }
 
-// An LFO's sync switch, a square left of its Rate knob.
+// An LFO's sync switch, a square beside its clock list.
 Point sourceSync(float card) {
-    return {cardX(card) + 155.0f, 620.0f};
+    return detail::lfoSyncButton(card).center();
 }
 
 Point sourcePower(float card) {
@@ -643,34 +743,37 @@ Point shapeItem(float card, LfoShape shape) {
     return {shapeButton(card).x, 647.0f + static_cast<float>(row) * 22.0f};
 }
 
-// An LFO card's clock modes under its shape list, and its Unipolar switch under the sync switch.
-Point retriggerToggle(float card) {
-    return {cardX(card) + 31.25f, 644.0f};
+// A Curve card's list of clock modes, where an LFO's shape list is: a mode in the list it opens, its arrows (-1 the left
+// one), and a pick from it.
+Point clockItem(float card, LfoClock clock) {
+    return detail::listMenuItem(detail::lfoShapeButton(card), detail::kCurveModes, static_cast<int>(clock)).center();
 }
-
-Point freeToggle(float card) {
-    return {cardX(card) + 61.75f, 644.0f};
+Point clockArrow(float card, int dir) {
+    return detail::listStepButton(detail::lfoShapeButton(card), dir).center();
 }
+void pickClock(View &view, float card, LfoClock clock);
 
-Point anchorToggle(float card) {
-    return {cardX(card) + 92.25f, 644.0f};
+// An LFO card's clock modes, a list under its shape list (a Random card's under its polarity), and a pick from it: an
+// LFO's five modes, a Random's three.
+Point lfoClockPoint(float card) {
+    return detail::lfoClockButton(card).center();
 }
+void pickLfoClock(View &view, float card, LfoClock clock, int modes = detail::kLfoModes);
 
-Point oneShotToggle(float card) {
-    return {cardX(card) + 122.75f, 644.0f};
-}
-
-// A Random card's two clock modes, Retrigger and Free, each as wide as two of an LFO's.
-Point randomRetriggerToggle(float card) {
-    return {cardX(card) + 46.5f, 644.0f};
-}
-
-Point randomFreeToggle(float card) {
-    return {cardX(card) + 107.5f, 644.0f};
-}
-
+// The Unipolar switch beside an LFO's shape list.
 Point unipolarToggle(float card) {
-    return {cardX(card) + 155.0f, 644.0f};
+    return detail::lfoUnipolarSwitch(card).center();
+}
+
+// A Curve card's sync and Unipolar switches, under its clock list, and its Rate (or Length), Phase and Slew knobs.
+Point curveSyncToggle(float card) {
+    return detail::curveSyncButton(card).center();
+}
+Point curveUnipolarToggle(float card) {
+    return detail::curveUnipolarSwitch(card).center();
+}
+Point curveKnob(float card, int knob) {
+    return detail::curveKnob(card, knob);
 }
 
 // Its Rate and Phase knobs, over a random LFO's Smooth and Chaos.
@@ -779,8 +882,13 @@ Point fxPower(const FakeController &model, int position) {
     return {fxCardX(model, position) + 19.0f, 197.0f};
 }
 
+// An effect card along the row, as the layout's title row functions take it (cardFold(), cardClose(), cardPower()).
+Rect fxCardRect(const FakeController &model, int position) {
+    return {fxCardX(model, position), 180.0f, fxCardW(model, position), 300.0f};
+}
+
 Point fxRemove(const FakeController &model, int position) {
-    return {fxCardX(model, position) + fxCardW(model, position) - 15.0f, 198.0f};
+    return detail::cardClose(fxCardRect(model, position)).center();
 }
 
 // Knob `index` of `count` across a card, in the row at `y` within it.
@@ -837,16 +945,25 @@ Point sourceListItem(const View &view, Point click, SourceType type) {
 }
 
 
-// The freeform shape editor: x 0..1 across, y -1..1 up. An LFO's spans the routing panel and the inspector, its
-// plot 1088 wide; the note source's curve, like the partial editor, fills the routing panel only, 772 wide.
-Point shapeAt(double x, double y, float width = 1088.0f) {
-    return {56.0f + static_cast<float>(x) * width, 330.0f - static_cast<float>(y) * 126.0f};
+// The freeform shape editor: x 0..1 across, y -1..1 up. A Curve's, an envelope's, the note source's and velocity's
+// curves' are as wide as the routing panel, in the middle of the panels' row (detail::kShapeEditorPanel), their plot
+// 772 wide, a Curve's under the strip of its loop (12 px lower and shorter than the others'); a voice shaper's curve,
+// like the partial editor, fills the routing panel, as wide.
+constexpr float kEditorX = detail::kShapeEditorPanel.x;
+Point shapeAt(double x, double y, float width = 772.0f) {
+    return {kEditorX + 40.0f + static_cast<float>(x) * width, 336.0f - static_cast<float>(y) * 120.0f};
 }
-Point noteCurveAt(double x, double y) { // over the routing panel, right of the lens
+Point stripCurveAt(double x, double y) { // the note source's and velocity's curves
+    return {kEditorX + 40.0f + static_cast<float>(x) * 772.0f, 330.0f - static_cast<float>(y) * 126.0f};
+}
+Point noteCurveAt(double x, double y) { // over the routing panel, right of the lens: a voice shaper's curve
     return {detail::kRouting.x + 40.0f + static_cast<float>(x) * 772.0f, 330.0f - static_cast<float>(y) * 126.0f};
 }
-constexpr Point kShapeDone{1154.0f, 152.0f};
-constexpr Point kRoutingEditorDone{detail::kRouting.x + detail::kRouting.w - 30.0f, 152.0f}; // the note curve's and the partial editor's
+constexpr Point kShapeDone{detail::kShapeEditorPanel.x + detail::kShapeEditorPanel.w - 30.0f, 152.0f};
+constexpr Point kRoutingEditorDone{detail::kRouting.x + detail::kRouting.w - 30.0f, 152.0f}; // a voice shaper's and the partial editor's
+// The title row's mode list (a Curve's clock list, an envelope's One-Shot | Sustain), after the name.
+constexpr Rect kTitleList{kEditorX + 16.0f + 136.0f + 12.0f, 141.0f, 122.0f, 22.0f};
+constexpr float kTitleDx = kTitleList.x - 148.0f; // from where the list stood, left of the panels' row
 // A shaper's big curve editor is a 520 px panel in the middle of the effects' panel, its plot 440 wide.
 Point clipAt(double x, double y) {
     return {380.0f + static_cast<float>(x) * 440.0f, 330.0f - static_cast<float>(y) * 126.0f};
@@ -862,8 +979,8 @@ Point waveMenuItem(int item) {
     return detail::waveMenuItem(item).center();
 }
 const Point kNoiseButton = waveButton(4);
-// An operator page's tabs, ENVELOPE, UNISON, INPUTS and SCOPE (by InspectorTab), and the scope's buttons for 1, 2
-// and 4 cycles in its display's top right corner.
+// An operator page's tabs (by InspectorTab), and the scope's buttons for 1, 2 and 4 cycles in its display's top right
+// corner.
 Point opTabPoint(InspectorTab tab) {
     return detail::opTab(static_cast<int>(tab)).center();
 }
@@ -877,17 +994,30 @@ Point listStep(Rect button, int dir) {
     return detail::listStepButton(button, dir).center();
 }
 
-// The type's list button on a filter's page (where a shaper's curve's is), and its entries, which open under it.
-const Point kTypeButton = detail::kFilterTypeButton.center();
-Point typeItem(FilterType type) {
-    return detail::listMenuItem(detail::kFilterTypeButton, static_cast<int>(FilterType::Count), static_cast<int>(type))
-        .center();
+// The type's list button on a filter's page (where a shaper's curve's is), and its
+// entries, the families of types, which open under the whole row.
+const Point kTypeButton = detail::filterTypeButton().center();
+Point typeItem(detail::FilterFamily family) {
+    return detail::listMenuItem(detail::kFilterTypeButton, detail::kFilterFamilies, static_cast<int>(family)).center();
 }
 
-// The slope's list button under the filter's response, and its entries, 6 to 24 dB, which open under it.
-const Point kSlopeButton = detail::kFilterSlopeButton.center();
+// The Model list's button beside the slope's, in the type's row of a filter whose family has models, and its entries,
+// the family's models, which open under it, wider.
+const Rect kModelRect = detail::filterRowModelButton();
+const Point kModelButton = kModelRect.center();
+Point modelItem(FilterType type) {
+    const detail::FilterFamilyTypes &family = detail::filterFamilyTypes(type);
+    int at = 0;
+    for (int m = 0; m < family.count; ++m)
+        at = family.types[m] == type ? m : at;
+    return detail::listMenuItem(detail::filterModelMenuButton(kModelRect), family.count, at).center();
+}
+
+// The slope's list button at the right end of the type's row, and its entries, 6 to 24 dB, which open under it.
+const Rect kSlopeRect = detail::filterRowSlopeButton();
+const Point kSlopeButton = kSlopeRect.center();
 Point slopeItem(int slope) {
-    return detail::listMenuItem(detail::kFilterSlopeButton, kFilterSlopes, slope).center();
+    return detail::listMenuItem(kSlopeRect, kFilterSlopes, slope).center();
 }
 
 // Every node has its row and column, A..F, F1 and F2, then S1 and S2; the output is the last column.
@@ -936,7 +1066,7 @@ constexpr Point kShaperList = ins(1009.0f, 205.0f);
 constexpr Point kShaperSym = ins(1096.0f, 205.0f);
 constexpr Point kShaperLink = ins(1146.0f, 205.0f);
 Point shaperKnob(int knob) {
-    return ins(884.0f + 150.0f + 268.0f / 4.0f * (knob - 1.0f), 242.0f); // Drive, Output, Mix
+    return ins(884.0f + 150.0f + 268.0f / 4.0f * (knob - 1.0f), 334.0f); // Drive, Output, Mix, under the curve
 }
 // A curve's row in a shaper's list, which offers them in its own order (detail::kClipModesOffered): Stack before
 // Custom.
@@ -947,15 +1077,24 @@ int clipRow(ClipMode mode) {
 Point shaperListItem(ClipMode mode) {
     return ins(1009.0f, 220.0f + 4.0f + clipRow(mode) * 22.0f + 11.0f);
 }
-Point shaperCurveAt(double x, double y) {
-    return ins(908.0f + static_cast<float>(x) * 252.0f, 338.0f - static_cast<float>(y) * 42.24f);
+Point shaperCurveAt(double x, double y) { // its curve 8 px inside the display, its levels 0.88 of the way up and down
+    const Rect r = detail::kShaperDisplay.inset(8.0f);
+    return {r.x + static_cast<float>(x) * r.w, r.center().y - static_cast<float>(y) * 0.44f * r.h};
 }
 const Point kShaperEdit = detail::kShaperEditButton.center();
 
-// A switched-off node's ghost, docked under OUT in the graph's bottom right, the ghosts in the nodes' order (mirrors
-// the widgets in view.cpp).
+// A switched-off node's ghost, docked under OUT in the graph's bottom right, the ghosts in the nodes' order: those not
+// shown dim in their places (mirrors the widgets in routingpanel.cpp).
 Point ghostOf(const FakeController &model, int node) {
-    auto off = [&](int n) { return model.value(detail::enabledParam(n)) < 0.5; };
+    const UiLayout &layout = model.ui;
+    const std::array<bool, kNodes> shown = detail::graphNodes(
+        [&](int n) { return model.value(detail::enabledParam(n)) >= 0.5; },
+        [&](int param) {
+            return model.value(param) > 0.0 ||
+                   std::find(layout.keptRoutes.begin(), layout.keptRoutes.end(), param) != layout.keptRoutes.end();
+        },
+        layout.hiddenNodes);
+    auto off = [&](int n) { return !shown[n]; };
     auto width = [](int n) { return n >= kOps ? 34.0f : 24.0f; };
     float x = detail::kRouting.right() - 16.0f + 6.0f;
     for (int n = 0; n < kNodes; ++n)
@@ -1021,12 +1160,23 @@ bool grey(uint32_t color) {
 
 // The color of the dot in the top right corner of a node's tab in the inspector, in what was saved last.
 uint32_t tabDot(const Renderer &renderer, int node) {
-    return renderer.pixel({nodeTab(node).x + 7.0f, nodeTab(node).y - 6.0f});
+    return renderer.pixel(detail::nodeTabDot(node));
 }
 
 void click(View &view, Point p, Modifiers mods = {}) {
     view.mouseDown(p, mods);
     view.mouseUp(p, mods);
+}
+
+void pickClock(View &view, float card, LfoClock clock) {
+    click(view, shapeButton(card));
+    click(view, clockItem(card, clock));
+}
+
+void pickLfoClock(View &view, float card, LfoClock clock, int modes) {
+    const Rect button = detail::lfoClockButton(card);
+    click(view, button.center());
+    click(view, detail::listMenuItem(button, modes, static_cast<int>(clock)).center());
 }
 
 // + SOURCE, after the modulation panel's toggle, then a type in the list it opens under it.
@@ -1045,10 +1195,15 @@ void addFx(View &view, FxType type) {
     click(view, fxMenuItem(type));
 }
 
-// A filter's type picked from its list on its page.
+// A filter's type picked on its page: its family from the type's list, then, for a family of models, its model from
+// the Model list.
 void pickType(View &view, FilterType type) {
     click(view, kTypeButton);
-    click(view, typeItem(type));
+    click(view, typeItem(detail::filterFamilyOf(type)));
+    if (detail::hasFilterModels(type)) {
+        click(view, kModelButton);
+        click(view, modelItem(type));
+    }
 }
 
 void drag(View &view, Point from, Point to) {
@@ -1059,15 +1214,16 @@ void drag(View &view, Point from, Point to) {
 }
 
 // Undo and redo at the left of the toolbar.
-constexpr Point kUndoButton{952.0f, 18.0f};
-constexpr Point kRedoButton{986.0f, 18.0f};
+const Point kUndoButton = detail::undoButton(0).center();
+const Point kRedoButton = detail::undoButton(1).center();
 // The LFO shape editor's reset button (the note curve's further left), and its grid's buttons: per axis (0 across)
 // a step down (part 0), the count, a step up.
-constexpr Point kShapeReset{1120.0f, 152.0f};
-constexpr Point kNoteCurveReset{804.0f + kRoutingDx, 152.0f};
+constexpr Point kShapeReset{kShapeDone.x - 34.0f, 152.0f};
+constexpr Point kNoteCurveReset = kShapeReset; // the note source's and velocity's, where a Curve's is
 Point shapeGrid(int axis, int part) {
     constexpr float kParts[] = {18.0f, 28.0f, 18.0f};
-    const float x = 1144.0f - (axis == 0 ? 148.0f : 64.0f) + (part > 0 ? 18.0f : 0.0f) + (part > 1 ? 28.0f : 0.0f);
+    const float right = shapeAt(1.0, 0.0).x;
+    const float x = right - (axis == 0 ? 148.0f : 64.0f) + (part > 0 ? 18.0f : 0.0f) + (part > 1 ? 28.0f : 0.0f);
     return {x + kParts[part] * 0.5f, 486.0f};
 }
 // A Custom LFO's display, a click on which widens its card to two card places. The widened card's title row buttons:
@@ -1080,21 +1236,37 @@ Point lfoDisplay(float card) {
     return {cardX(card) + 138.0f, 688.0f};
 }
 Point wideButton(float card, int button) {
-    constexpr float kFromRight[] = {1.0f, 2.0f, 0.0f};
-    return {cardX(card) + 2.0f * kCardW + 12.0f - 106.0f - kFromRight[button] * 34.0f, 582.0f};
+    return detail::lfoCardButton(card, button).center();
 }
 Point lfoTool(float card, int tool) {
-    return {cardX(card) + 16.0f + tool * 41.5f + 18.75f, 673.0f};
+    return detail::lfoToolButton(card, tool).center();
 }
 Point lfoMode(float card, int mode) {
-    return {cardX(card) + 16.0f + (mode < 2 ? mode * 75.0f + 37.5f : 156.0f + 44.5f), 701.0f};
+    return detail::lfoModeButton(card, mode).center();
 }
 Point cardShapeAt(float card, double x, double y) {
     return {cardX(card) + 281.0f + static_cast<float>(x) * 264.0f, 659.0f - static_cast<float>(y) * 44.88f};
 }
-// A random LFO's Smooth (0) and Chaos (1) knobs, right of its narrowed display.
+// A Random card's Smooth (0) and Chaos (1) knobs, beside its Rate, where a Curve card's Phase and Slew are.
 Point randomKnob(float card, int knob) {
-    return {cardX(card) + 186.0f + knob * 50.0f, 677.0f};
+    return detail::curveKnob(card, knob + 1);
+}
+
+// An entry of the overflow menu, opened by its button: nothing when a dialog takes the button's click instead (its
+// backdrop cancelling it), and the menu closed again after a greyed-out entry, which passes the click by.
+void clickMenu(View &view, int item) {
+    click(view, kMoreButton);
+    if (!view.moreMenuShown())
+        return;
+    click(view, detail::moreMenuItem(item).center());
+    if (view.moreMenuShown())
+        click(view, kModTitle); // around the menu
+}
+
+// The settings dialog opened from the overflow menu, on its ENGINE tab (it opens on VISUAL).
+void openEngineSettings(View &view) {
+    clickMenu(view, kMenuSettings);
+    click(view, detail::settingsTab(detail::settingsPanel(view.height()), detail::kSettingsEngineTab).center());
 }
 
 void doubleClick(View &view, Point p) {
@@ -1128,6 +1300,30 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
         view.wheel(kOpPhaseKnob, 1.0f, {});
     view.undo();
     check(std::abs(model.value(opPhase) - 0.2) < 1e-6, "a run of wheel notches is one undo step");
+    {
+        // Bend Range edited takes along the Pitch Bend's depth on a fixed operator's Pitch that bends it as far (as an
+        // imported DX7 voice's does), in the same gesture and undo step, and leaves one set otherwise alone.
+        const int bendRange = paramIndex(GlobalParam::BendRange);
+        const int follows = slotAmountIndex(kBendSource, 0), apart = slotAmountIndex(kBendSource, 1);
+        model.beginStep();
+        model.setValue(paramIndex(1, OpParam::Fixed), 1.0);
+        model.setValue(paramIndex(2, OpParam::Fixed), 1.0);
+        model.setValue(slotTargetIndex(kBendSource, 0), slotTargetValue(paramIndex(1, OpParam::Transpose)));
+        model.setValue(follows, -2.0 * 2.0 / 96.0); // bending it down by the 2 semitones Bend Range starts at
+        model.setValue(slotTargetIndex(kBendSource, 1), slotTargetValue(paramIndex(2, OpParam::Transpose)));
+        model.setValue(apart, 0.3);
+        model.endStep();
+        model.beginEdit(bendRange);
+        model.setValue(bendRange, 7.0);
+        model.setValue(bendRange, 12.0);
+        model.endEdit(bendRange);
+        const bool followed = std::abs(model.value(follows) + 2.0 * 12.0 / 96.0) < 1e-12 &&
+                              model.value(apart) == 0.3 && model.openEdits == 0;
+        view.undo();
+        check(followed && model.value(bendRange) == 2.0 && std::abs(model.value(follows) + 4.0 / 96.0) < 1e-12,
+              "Bend Range takes a fixed operator's Pitch Bend depth that bends it as far along, in one undo step");
+        view.undo();
+    }
     // Moving a node is a step too.
     const Point a = nodeCenter(model.layout(), 0);
     const float wasX = model.layout().nodeX[0];
@@ -1199,6 +1395,31 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     click(view, kRoutingTab);
     check(outTyped && std::abs(model.value(aOutParam) - 0.25) < 1e-9,
           "Ctrl+Click types a route's amount, on its label or its matrix cell");
+    {
+        // The overflow menu open over a route's label (A's on its line to OUT, A moved up under the menu, the labels
+        // listed after every widget so that they sit over the nodes): between two of the menu's rows, over the label,
+        // the label takes neither the mouse, the wheel nor a drag, the menu's face does (a press there leaving it open).
+        const float aX = model.layout().nodeX[0], aY = model.layout().nodeY[0];
+        const Rect g = detail::kGraph;
+        model.layout().nodeX[0] = (1060.0f - g.x) / g.w;
+        model.layout().nodeY[0] = (170.0f - g.y) / g.h;
+        const Point at{outLabelOf(model.layout(), 0).x, 0.5f * (detail::moreMenuItem(detail::kMoreLoadMapping).bottom() +
+                                                                detail::moreMenuItem(detail::kMoreManual).y)};
+        view.mouseMove(at, {});
+        const bool labelTakes = view.cursor() == CursorKind::Vertical;
+        click(view, kMoreButton);
+        view.mouseMove(at, {});
+        const bool menuCursor = view.moreMenuShown() && view.cursor() == CursorKind::Arrow;
+        view.wheel(at, 1.0f, {});
+        drag(view, at, {at.x, at.y - 40.0f});
+        const bool stillOpen = view.moreMenuShown();
+        click(view, kModTitle); // around the menu
+        check(detail::moreMenu().contains(at) && labelTakes && menuCursor && stillOpen && !view.moreMenuShown() &&
+                  std::abs(model.value(aOutParam) - 0.25) < 1e-9,
+              "a route's label under the open overflow menu takes neither the mouse, the wheel nor a drag");
+        model.layout().nodeX[0] = aX;
+        model.layout().nodeY[0] = aY;
+    }
 
     // A Random source, a random LFO, shows Smooth and Chaos beside a preview of what they do.
     check(rateFromNorm(1.0) == 100.0 && sweepRateHz(0.0) == 0.0, "LFOs run from 0 Hz up to 100 Hz");
@@ -1255,27 +1476,36 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     check(randomSynced && std::abs(model.value(paramIndex(1, SourceParam::RandomSmooth)) - 0.6) < 1e-6 &&
               std::abs(model.value(paramIndex(1, SourceParam::RandomChaos)) - 0.3) < 1e-6,
           "a Random source starts synced and bipolar, and its Smooth and Chaos knobs set them");
-    // Its clock modes are Retrigger and Free alone: the wheel stops at Free, and a click where an LFO's One-Shot
-    // would be picks Free, Anchor and One-Shot left off.
+    // Its clock modes are Retrigger, Free and Global alone, in a list where an LFO's shape list is, as a Curve card's:
+    // the wheel over its list stops at Global, and the list holds the three (a click where a fourth would be picks
+    // nothing), each picked with Anchor and One-Shot left off.
     {
         auto clocks = [&] {
             return std::array{model.value(paramIndex(1, SourceParam::Free)),
+                              model.value(paramIndex(1, SourceParam::Global)),
                               model.value(paramIndex(1, SourceParam::Anchor)),
                               model.value(paramIndex(1, SourceParam::OneShot))};
         };
-        using Clocks = std::array<double, 3>;
-        view.wheel(randomRetriggerToggle(1), 3.0f, {});
-        const bool wheeled = clocks() == Clocks{1.0, 0.0, 0.0};
-        click(view, randomRetriggerToggle(1));
+        using Clocks = std::array<double, 4>;
+        const Rect clockList = detail::lfoShapeButton(1.0f);
+        auto pickRandomClock = [&](LfoClock clock) {
+            click(view, clockList.center());
+            click(view, detail::listMenuItem(clockList, kRandomClocks, static_cast<int>(clock)).center());
+        };
+        view.wheel(clockList.center(), 4.0f, {});
+        const bool wheeled = clocks() == Clocks{0.0, 1.0, 0.0, 0.0};
+        pickRandomClock(LfoClock::Retrigger);
         const bool retriggered = clocks() == Clocks{};
-        click(view, oneShotToggle(1));
-        const bool freed = clocks() == Clocks{1.0, 0.0, 0.0};
-        click(view, randomRetriggerToggle(1));
-        click(view, randomFreeToggle(1));
-        const bool freeAgain = clocks() == Clocks{1.0, 0.0, 0.0};
-        click(view, randomRetriggerToggle(1));
-        check(wheeled && retriggered && freed && freeAgain && clocks() == Clocks{},
-              "a Random source's clock modes are Retrigger and Free alone");
+        pickRandomClock(LfoClock::Free);
+        const bool freed = clocks() == Clocks{1.0, 0.0, 0.0, 0.0};
+        pickRandomClock(LfoClock::Global);
+        const bool global = clocks() == Clocks{0.0, 1.0, 0.0, 0.0};
+        click(view, clockList.center());
+        click(view, detail::listMenuItem(clockList, kRandomClocks, kRandomClocks).center());
+        const bool globalAgain = clocks() == Clocks{0.0, 1.0, 0.0, 0.0};
+        pickRandomClock(LfoClock::Retrigger);
+        check(wheeled && retriggered && freed && global && globalAgain && clocks() == Clocks{},
+              "a Random source's clock modes are Retrigger, Free and Global alone");
     }
     view.mouseMove({400.0f, 328.0f}, {});
     check(renderer.save(view, dir / "17-random-lfo.png"), "render a smoothed Random source");
@@ -1300,12 +1530,13 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
         }
         return false;
     };
-    check(lineIn(cardX(1) + 27.0f) && lineIn(cardX(1) + 26.0f + 0.05f * 125.0f),
+    const float plotW = detail::sourceDisplay(1.0f).w - 20.0f; // inside its display, 10 px in from either side
+    check(lineIn(cardX(1) + 27.0f) && lineIn(cardX(1) + 26.0f + 0.05f * plotW),
           "a running random LFO's line reaches the left edge of its display");
     // Between snapshots the line scrolls on at the LFO's rate; run past the end of the cycle before a snapshot brings
     // the next one, it waits there with the dot on the glide's end rather than jump back to the start of the same
     // cycle, and so it does when a snapshot's phase has wrapped round ahead of its glide.
-    const Point held{cardX(1) + 26.0f + 125.0f, 688.0f - 0.7f * 18.0f}; // the right end, at the glide's end
+    const Point held{cardX(1) + 26.0f + plotW, 688.0f - 0.7f * 18.0f}; // the right end, at the glide's end
     auto dotAt = [&](Point p) {
         const uint32_t color = renderer.pixel(p);
         return (color >> 16 & 255) > 190 && (color >> 8 & 255) > 190 && (color & 255) > 190;
@@ -1330,8 +1561,8 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     view.poll();
     const bool heldShot = renderer.save(view, dir / "17a3-random-held.png");
     const float heldY = 688.0f + 0.5f * 18.0f;
-    check(heldShot && dotAt({cardX(1) + 26.0f + 125.0f, heldY}) && lineIn(cardX(1) + 30.0f) &&
-              lineIn(cardX(1) + 90.0f),
+    check(heldShot && dotAt({cardX(1) + 26.0f + plotW, heldY}) && lineIn(cardX(1) + 30.0f) &&
+              lineIn(cardX(1) + 90.0f) && lineIn(cardX(1) + 200.0f),
           "a Random source at 0 Hz shows the value the newest voice holds, as a line across its display");
     model.live = Telemetry{};
     view.poll();
@@ -1539,7 +1770,8 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     view.undo();
 
     // The full-size shape editor (from a Curve source's widened card) spans the inspector, which it hides: no
-    // operator tab or knob where they were. Its grid: a step up across is 24 lines, and Ctrl snaps a point to them.
+    // operator tab or knob where they were. Its grid, 8 x 8 to begin with: a step up across is 12 lines, and Ctrl snaps a
+    // point to them.
     model.set(paramIndex(0, SourceParam::Type), static_cast<double>(SourceType::Curve));
     view.poll();
     click(view, lfoDisplay(0));
@@ -1548,14 +1780,16 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     drag(view, kOpPhaseKnob, {kOpPhaseKnob.x, kOpPhaseKnob.y - 30.0f});
     check(model.value(paramIndex(0, OpParam::Phase)) == fineBefore && model.value(shapeCountIndex(0)) == 2.0,
           "the LFO shape editor hides the inspector");
+    const bool eight = model.layout().shapeGridX == 8 && model.layout().shapeGridY == 8;
     click(view, shapeGrid(0, 2));
     click(view, shapeGrid(1, 0));
-    check(model.layout().shapeGridX == 24 && model.layout().shapeGridY == 6, "the grid's buttons step its lines");
+    check(eight && model.layout().shapeGridX == 12 && model.layout().shapeGridY == 6,
+          "the grid starts 8 x 8, and its buttons step its lines");
     view.mouseDown(shapeAt(0.5, 1.0), {});
     view.mouseMove(shapeAt(0.3, 0.6), {false, true});
     view.mouseUp(shapeAt(0.3, 0.6), {false, true});
     const int point = shapePointIndex(0, 1, PointField::X);
-    check(std::abs(model.value(point) - 7.0 / 24.0) < 1e-9 &&
+    check(std::abs(model.value(point) - 4.0 / 12.0) < 1e-9 &&
               std::abs(model.value(shapePointIndex(0, 1, PointField::Y)) - 2.0 / 3.0) < 1e-9,
           "Ctrl snaps a point to the grid");
     view.mouseMove(shapeAt(0.3, 0.6), {});
@@ -1563,14 +1797,14 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     click(view, kShapeReset);
     const bool reset = model.value(point) == 0.5 && model.value(shapeCountIndex(0)) == 2.0;
     view.undo();
-    check(reset && std::abs(model.value(point) - 7.0 / 24.0) < 1e-9, "the reset button brings the first shape back, and undoes");
+    check(reset && std::abs(model.value(point) - 4.0 / 12.0) < 1e-9, "the reset button brings the first shape back, and undoes");
     click(view, kShapeDone); // back into the widened card, and that back to its size
     click(view, wideButton(0, 0));
 
     // Taking an effect out is one step, its modulation included.
     click(view, kFxTab);
     addFx(view, FxType::Delay);
-    drag(view, sourceHandle(0), fxKnob(model, 0, 2, 3, 266.0f));
+    drag(view, sourceHandle(0), fxKnob(model, 0, 3, 4, 266.0f)); // Mix, after Tone, Duck and Width
     const int mix = paramIndex(0, FxParam::DelayMix);
     click(view, fxRemove(model, 0));
     const bool removed = model.value(paramIndex(0, FxParam::Type)) == 0.0;
@@ -1598,7 +1832,7 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     // The frequency shifter's Shift, the second knob, after its Range: a share of it.
     model.set(paramIndex(4, FxParam::ShiftRange), normFromShiftRange(1000.0));
     const double shift = model.value(paramIndex(4, FxParam::ShiftAmount));
-    const Point shiftKnob = fxKnob(model, 4, 1, 3, 206.0f);
+    const Point shiftKnob = fxKnob(model, 4, 1, 3, 211.0f);
     drag(view, shiftKnob, {shiftKnob.x, shiftKnob.y - 20.0f});
     check(added && model.value(paramIndex(4, FxParam::ShiftAmount)) > shift + 0.1,
           "the newer effects join the chain, and their knobs work");
@@ -1677,9 +1911,26 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     const Above shut = aboveB(0.0f), opened = aboveB(0.3f);
     model.glowLevel = 0.0;
     const Above glowOff = aboveB(0.3f);
+    std::printf("      glow: shut %06X/%06X, opened %06X/%06X, off %06X/%06X\n", shut.ring, shut.beyond, opened.ring,
+                opened.beyond, glowOff.ring, glowOff.beyond);
+    // Lit or not is a difference of ink, not an exact color: what a lit ring's edge antialiases to is the backend's.
+#ifdef _WIN32
+    // Direct2D's colors are exact, so the check stays as it was written.
     check(opened.ring != shut.ring && opened.beyond != shut.beyond && glowOff.ring != shut.ring &&
               glowOff.beyond == shut.beyond,
           "an operator lights up while modulation opens its route from 0 %, a plain ring with the glow setting off");
+#else
+    auto differs = [](uint32_t a, uint32_t b) {
+        return std::abs(static_cast<int>(a >> 16 & 255) - static_cast<int>(b >> 16 & 255)) > 3 ||
+               std::abs(static_cast<int>(a >> 8 & 255) - static_cast<int>(b >> 8 & 255)) > 3 ||
+               std::abs(static_cast<int>(a & 255) - static_cast<int>(b & 255)) > 3;
+    };
+    // Cairo scales the dithered halo through a surface, and past the ring it comes out as the background: what is
+    // checked here is the ring itself, lit with the route open and plain with the glow off.
+    check(differs(opened.ring, shut.ring) && differs(glowOff.ring, shut.ring) &&
+              !differs(glowOff.beyond, shut.beyond),
+          "an operator lights up while modulation opens its route from 0 %, a plain ring with the glow setting off");
+#endif
     model.set(matrixIndex(1, 0), routed);
     model.live = Telemetry{};
     view.poll();
@@ -1694,7 +1945,8 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
         model.live.notePitch = pitch;
         view.poll();
         renderer.save(view, dir / "18e-filter-key-track.png");
-        return static_cast<int>(renderer.pixel(ins(910.0f + 0.75f * 248.0f, 329.0f)) >> 16 & 255);
+        const Rect r = detail::kFilterDisplay; // three quarters across, half way down
+        return static_cast<int>(renderer.pixel({r.x + 10.0f + 0.75f * (r.w - 20.0f), r.y + 0.52f * r.h}) >> 16 & 255);
     };
     const int fillC4 = fillAt(60.0f), fillC7 = fillAt(96.0f);
     check(fillC7 > fillC4 + 10, "a filter's response moves with the note its key tracking follows");
@@ -1703,7 +1955,7 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     view.poll();
 
     // A modulated filter: its response shows how far the modulation reaches, and follows it while notes play.
-    drag(view, sourceHandle(0), ins(918.0f, 242.0f)); // onto its Cutoff knob
+    drag(view, sourceHandle(0), ins(918.0f, 334.0f)); // onto its Cutoff knob
     bool cutoffModulated = false;
     for (int slot = 0; slot < kSlots; ++slot)
         cutoffModulated = cutoffModulated || slotTarget(model.value(slotTargetIndex(0, slot))) == paramIndex(0, FilterParam::Cutoff);
@@ -1727,6 +1979,30 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     check(model.presetIndex() == -1 && renderer.save(view, dir / "22-preset-confirm.png"),
           "the next-preset arrow asks first while the patch has changed");
     click(view, {confirmPanel.right() - 64.0f, confirmPanel.bottom() - 38.0f});
+    // A sysex file into the folder an earlier import made: asked first in the confirm dialog, Overwrite imports it.
+    {
+        const bool asked = view.askImportOverwrite({L"rom1a.syx"}) && view.confirmShown() && model.sysexImports == 0;
+        check(asked && renderer.save(view, dir / "22-import-overwrite.png"),
+              "importing into an existing folder asks first");
+        click(view, {confirmPanel.right() - 64.0f, confirmPanel.bottom() - 38.0f});
+        check(!view.confirmShown() && model.sysexImports == 1, "Overwrite imports the file");
+        // Several files: asked once, naming the folder where one of them exists and counting them where more do;
+        // Overwrite imports every file picked, those whose folders are new too. None existing, nothing is asked.
+        const bool none = !view.askImportOverwrite({L"new.syx"}) && !view.confirmShown();
+        const bool one = view.askImportOverwrite({L"new.syx", L"rom1b.syx"}) && view.confirmShown();
+        renderer.save(view, dir / "22-import-overwrite-one.png");
+        click(view, {confirmPanel.right() - 64.0f, confirmPanel.bottom() - 38.0f});
+        const bool many = view.askImportOverwrite({L"rom1a.syx", L"new.syx", L"rom1b.syx"}) && view.confirmShown() &&
+                          model.sysexImports == 3;
+        check(none && one && many && renderer.save(view, dir / "22-import-overwrite-folders.png"),
+              "importing several files asks once where any of their folders exists");
+        click(view, {confirmPanel.right() - 64.0f, confirmPanel.bottom() - 38.0f});
+        check(!view.confirmShown() && model.sysexImports == 6, "Overwrite imports every file picked");
+        check(View::importDx7Said(2, 2).empty() && View::importDx7Said(0, 1) == tr(Str::DialogNotDx7) &&
+                  View::importDx7Said(0, 3) == tr(Str::DialogNotDx7Files) &&
+                  View::importDx7Said(2, 3) == trf(Str::DialogDx7Skipped, {"1", "3"}),
+              "an import of several files says which of them held no voices");
+    }
     click(view, nextPreset);
     const bool stepped = model.presetIndex() == 1;
     click(view, previousPreset);
@@ -1862,9 +2138,20 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
         const std::string extended = view.copyText(false);
         doubleClick(view, {end, fieldY});
         const std::string word = view.copyText(false);
+        // Ctrl+Right and Ctrl+Left: a word at a time, with Shift selecting on the way.
+        view.typeKey(View::Key::Home);
+        view.typeKey(View::Key::WordRight);       // before pad
+        view.typeKey(View::Key::WordRight, true); // pad
+        const std::string wordRight = view.copyText(false);
+        view.typeKey(View::Key::WordLeft, true); // back before pad: nothing
+        const bool shrunk = view.copyText(false).empty();
+        view.typeKey(View::Key::WordLeft, true); // "Fac "
+        const std::string wordLeft = view.copyText(false);
         view.typeKey(View::Key::Enter);
         check(dragged == "Fac pad" && selectedShot && placed && extended == "Fac pad" && word == "pad" && model.presetIndex() == 2,
               "the mouse puts the caret in the browser's search and selects in it");
+        check(wordRight == "pad" && shrunk && wordLeft == "Fac ",
+              "Ctrl+Left and Ctrl+Right step the browser's search a word at a time, selecting with Shift");
     }
 
     // Dragging a source's handle to the panel's right end scrolls the cards along.
@@ -1955,10 +2242,10 @@ void testDialogKeys(const std::filesystem::path &dir, Renderer &renderer) {
           "Escape cancels the bin's dialog and Enter goes ahead");
 
     // The settings dialog: Escape closes it, and Enter too, nothing in it waiting to be confirmed.
-    click(view, kSettingsButton);
+    clickMenu(view, kMenuSettings);
     const bool settingsOpen = view.dialogOpen() && renderer.save(view, dir / "14h-settings-keys.png");
     const bool settingsEscaped = view.dialogKey(View::Key::Escape) && !view.dialogOpen();
-    click(view, kSettingsButton);
+    clickMenu(view, kMenuSettings);
     const bool settingsEntered = view.dialogKey(View::Key::Enter) && !view.dialogOpen();
     check(settingsOpen && settingsEscaped && settingsEntered, "Escape and Enter close the settings dialog");
 
@@ -1986,6 +2273,42 @@ void testDialogKeys(const std::filesystem::path &dir, Renderer &renderer) {
     check(presetAsked && stayed && loaded && overBrowser && model.presetName() == "Bell" && !view.typing() &&
               !view.dialogOpen(),
           "Escape cancels the preset dialog and Enter loads the preset, over the browser too");
+}
+
+// Escape closes an open list or menu, picking nothing, as a click around it does: a shaper's list of curves on its
+// page, the list of source types, the list of effects and the SEQ view's snap list; with none open, it takes nothing.
+void testPopupEscape(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    model.set(paramIndex(SeqParam::Enabled), 1.0); // on: the SEQ view takes input only then
+    View view(model);
+    view.poll();
+    auto escaped = [&](const char *shot) {
+        const bool open = view.popupOpen() && view.popupTakesEscape() && renderer.save(view, dir / shot);
+        return open && view.dialogKey(View::Key::Escape) && !view.popupOpen() && !view.dialogOpen();
+    };
+    const bool none = !view.popupOpen() && !view.dialogKey(View::Key::Escape);
+    // A shaper's list of curves.
+    const int node = kOps + kFilters;
+    click(view, nodeTab(node));
+    const double curve = model.value(paramIndex(0, ShaperParam::Mode));
+    click(view, kShaperList);
+    const bool shaperList = escaped("14k-escape-shaper-list.png") && model.value(paramIndex(0, ShaperParam::Mode)) == curve;
+    // The list of source types, from the dashed card after the sources.
+    click(view, {cardX(0) + 46.0f, 628.0f});
+    const bool sourceList = escaped("14k-escape-source-list.png") && shown(model).empty();
+    // The list of effects, from ADD EFFECT.
+    click(view, kFxTab);
+    click(view, kFxMenuButton);
+    const bool fxList = escaped("14k-escape-fx-list.png") && fxChain(model).empty();
+    // The SEQ view's snap list.
+    click(view, {308.0f, 116.0f});
+    const int snap = model.ui.seqSnap;
+    const Rect snapButton = detail::seqSnapButton();
+    click(view, rectCenter(snapButton));
+    const bool snapList = escaped("14k-escape-seq-snap.png") && model.ui.seqSnap == snap;
+    renderer.save(view, dir / "14k-escape-closed.png");
+    check(none && shaperList && sourceList && fxList && snapList,
+          "Escape closes a shaper's curve list, the list of source types, the list of effects and the SEQ snap list");
 }
 
 // Ctrl held as a card or node starts to move carries a copy of it, the original staying: an effect card in the row,
@@ -2157,7 +2480,7 @@ void testTouchPan(const std::filesystem::path &dir, Renderer &renderer) {
         on.touchUp(p);
     };
     fxScrolled = 2.0f; // the phaser's Rate, first on the first card shown
-    const Point rate = fxKnob(model, 2, 0, 3, 205.0f);
+    const Point rate = fxKnob(model, 2, 0, 3, 211.0f);
     fxScrolled = 0.0f;
     view.touchDown(rate, false, kSlop);
     view.touchMove({rate.x + 1.0f, rate.y - 15.0f});
@@ -2219,7 +2542,7 @@ void testTouchPan(const std::filesystem::path &dir, Renderer &renderer) {
     check(onePanned && firstShown() == sources[0], "one finger pans the source cards");
 
     // Over a dialog, nothing pans.
-    click(view, kSettingsButton);
+    clickMenu(view, kMenuSettings);
     const bool refused = !view.touchPanBegin(grab);
     view.dialogKey(View::Key::Escape);
     check(refused && !view.dialogOpen(), "two fingers pan nothing over a dialog");
@@ -2472,6 +2795,177 @@ void testCardOutline(const std::filesystem::path &dir, Renderer &renderer) {
           "a Spectrum card is outlined only while the mouse is over it");
 }
 
+// A card title row's small actions, its fold and its x, show an action's face only while the mouse is over them, as tall
+// as the power switch beside them, in Midnight and in Spectrum (read off the rendered pixels, inside each button's face
+// and clear of its glyph).
+void testTitleActionFace(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    addSource(view, SourceType::Lfo);
+    const Rect card = detail::sourceCard(0.0f);
+    const Rect fold = detail::cardFold(card), cross = detail::cardClose(card), power = detail::cardPower(card);
+    const Point away{600.0f, 328.0f};
+    bool shown = true;
+    for (const char *theme : {"Midnight", "Spectrum"}) {
+        model.themeName = theme;
+        for (const Rect r : {fold, cross}) {
+            // Inside the face, 2 px in from its top left corner's curve, where neither the chevron nor the cross reach.
+            const Point probe{r.x + 3.0f, power.y + 3.0f};
+            const std::string name = std::string("17m-title-action-") + theme + (r.x == fold.x ? "-fold" : "-x");
+            view.mouseMove(away, {});
+            const uint32_t rest = renderer.save(view, dir / (name + "-rest.png")) ? renderer.pixel(probe) : 0u;
+            view.mouseMove(r.center(), {});
+            const uint32_t hot = renderer.save(view, dir / (name + "-hover.png")) ? renderer.pixel(probe) : 0u;
+            shown = shown && rest != 0u && hot != 0u && rest != hot;
+        }
+    }
+    view.mouseMove(away, {});
+    model.themeName = "Midnight";
+    check(shown, "a card title's fold and x show an action's face only under the mouse");
+}
+
+// The preset browser's names stand out from the rows' authors: a name at rest (not picked, the mouse away) further
+// from the row's background than its author is, in every theme (read off the rendered pixels: the inkiest pixel of
+// each, by its channels' distance from the background beside them).
+void testBrowserNamesStandOut(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    for (PresetEntry &e : model.library)
+        e.info.author = "Someone";
+    View view(model);
+    click(view, detail::kPresetName.center()); // the browser, on the factory presets: Bell and Pad
+    const Point away{600.0f, 960.0f};
+    view.mouseMove(away, {});
+    const bool open = view.browserShown() && view.browserListed().size() == 2 && view.browserPicked() < 0;
+    // The first row: its name from the list's left, its author in the last 84 px (as the browser lays them out).
+    const float rowTop = 132.0f, listLeft = 418.0f, listRight = 984.0f;
+    auto inkiest = [&](float from, float to) {
+        const uint32_t back = renderer.pixel({from - 6.0f, rowTop + 3.0f});
+        int most = 0;
+        for (float y = rowTop + 2.0f; y < rowTop + 24.0f; y += 1.0f)
+            for (float x = from; x < to; x += 1.0f) {
+                const uint32_t p = renderer.pixel({x, y});
+                int d = 0;
+                for (int shift : {0, 8, 16})
+                    d += std::abs(static_cast<int>(p >> shift & 255) - static_cast<int>(back >> shift & 255));
+                most = std::max(most, d);
+            }
+        return most;
+    };
+    bool apart = open;
+    for (const char *theme : {"Spectrum", "Midnight", "Porcelain", "Light"}) {
+        model.themeName = theme;
+        view.mouseMove(away, {});
+        const bool shot = renderer.save(view, dir / (std::string("22z-browser-names-") + theme + ".png"));
+        const int name = shot ? inkiest(listLeft + 10.0f, listLeft + 60.0f) : 0;
+        const int author = shot ? inkiest(listRight - 84.0f, listRight - 6.0f) : 0;
+        std::printf("      %s: the name's ink %d from the row's background, the author's %d\n", theme, name, author);
+        apart = apart && name > author + 60;
+    }
+    model.themeName = "Midnight";
+    check(apart, "the preset browser's names stand out from their authors in every theme (read off the rendered pixels)");
+}
+
+// With tinted cards on, a Spectrum or Porcelain card's face takes its own color (an LFO's card nearer the theme's color
+// for its place than the plain face), and Midnight's and Light's stay as they are (read off the rendered pixels, on the card's
+// face below its title row, clear of what is on it).
+void testTintedCards(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    addSource(view, SourceType::Lfo);
+    const Rect card = detail::sourceCard(0.0f);
+    const Point face{card.x + 4.0f, card.y + 44.0f};
+    const Point away{600.0f, 328.0f};
+    auto channels = [](uint32_t c) { return std::array<int, 3>{int(c >> 16 & 255), int(c >> 8 & 255), int(c & 255)}; };
+    bool tints = true, leaves = true;
+    for (const char *theme : {"Spectrum", "Porcelain", "Midnight", "Light"}) {
+        model.themeName = theme;
+        view.mouseMove(away, {});
+        model.tinted = false;
+        const uint32_t plain = renderer.save(view, dir / (std::string("17t-cards-plain-") + theme + ".png"))
+                                   ? renderer.pixel(face)
+                                   : 0u;
+        model.tinted = true;
+        const uint32_t tinted = renderer.save(view, dir / (std::string("17t-cards-tinted-") + theme + ".png"))
+                                    ? renderer.pixel(face)
+                                    : 0u;
+        // How far each is from the LFO's own color in the theme, the color the card would take.
+        const Color own = detail::kThemes[detail::themeIndex(theme)].sources[0];
+        auto apart = [&](uint32_t c) {
+            const auto a = channels(c);
+            return std::abs(a[0] - int(own.r * 255.0f)) + std::abs(a[1] - int(own.g * 255.0f)) +
+                   std::abs(a[2] - int(own.b * 255.0f));
+        };
+        std::printf("      %s: the card's face %06X plain, %06X tinted (%d and %d from its color)\n", theme,
+                    plain & 0xFFFFFFu, tinted & 0xFFFFFFu, apart(plain), apart(tinted));
+        const bool flat = std::string(theme) == "Spectrum" || std::string(theme) == "Porcelain";
+        if (flat)
+            tints = tints && plain != 0u && tinted != plain && apart(tinted) < apart(plain);
+        else
+            leaves = leaves && plain != 0u && tinted == plain;
+    }
+    model.tinted = false;
+    model.themeName = "Midnight";
+    check(tints && leaves, "tinted cards tint Spectrum's and Porcelain's cards with their color, and leave Midnight's "
+                           "and Light's (read off the rendered pixels)");
+}
+
+// A card title row's fold shows only while the mouse is over the card, and its x always: nothing drawn in the fold's
+// place with the mouse elsewhere, its chevron with it over the card's display, and gone again once it leaves, while the
+// x's cross shows throughout, in Midnight and in Spectrum; the fold still taking a click while hidden; and shown with
+// no mouse once a finger has touched the editor (read off the rendered pixels, against the card's face beside them).
+void testTitleActionsOnHover(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    addSource(view, SourceType::Lfo);
+    const Rect card = detail::sourceCard(0.0f);
+    const Rect fold = detail::cardFold(card), cross = detail::cardClose(card);
+    const Point away{600.0f, 328.0f}, over{card.center().x, card.bottom() - 60.0f}; // over the card's display
+    // How many pixels inside a button (2 px in from its edges) differ from the card's face left of the fold.
+    auto inked = [&](Rect r) {
+        const uint32_t face = renderer.pixel({fold.x - 4.0f, fold.y + 3.0f});
+        int count = 0;
+        for (float y = r.y + 2.0f; y < r.bottom() - 2.0f; y += 1.0f)
+            for (float x = r.x + 2.0f; x < r.right() - 2.0f; x += 1.0f)
+                count += renderer.pixel({x, y}) != face;
+        return count;
+    };
+    bool hidden = true, shown = true, hiddenAgain = true, crossShown = true;
+    for (const char *theme : {"Midnight", "Spectrum"}) {
+        model.themeName = theme;
+        const std::string name = std::string("17s-card-fold-") + theme;
+        view.mouseMove(away, {});
+        const bool restShot = renderer.save(view, dir / (name + "-rest.png"));
+        const int rest = restShot ? inked(fold) : -1, crossRest = restShot ? inked(cross) : -1;
+        view.mouseMove(over, {});
+        const bool hoverShot = renderer.save(view, dir / (name + "-card-hover.png"));
+        const int hover = hoverShot ? inked(fold) : -1, crossHover = hoverShot ? inked(cross) : -1;
+        view.mouseMove(away, {});
+        const int left = renderer.save(view, dir / (name + "-left.png")) ? inked(fold) : -1;
+        std::printf("      %s: the fold's ink with the mouse away %d, over the card %d, away again %d; the x's %d and %d\n",
+                    theme, rest, hover, left, crossRest, crossHover);
+        hidden = hidden && rest == 0;
+        shown = shown && hover > 10;
+        hiddenAgain = hiddenAgain && left == 0;
+        crossShown = crossShown && crossRest > 10 && crossHover > 10;
+    }
+    model.themeName = "Midnight";
+    check(hidden && shown && hiddenAgain && crossShown,
+          "a card's fold shows only while the mouse is over the card, and its x always");
+    // Hidden, the fold still takes a click: the card folds, and unfolds again.
+    view.mouseMove(away, {});
+    click(view, fold.center());
+    const bool folded = model.ui.sourcesFolded == 1u << 0;
+    click(view, {detail::sourceCard(0.0f, detail::kFoldedSource).center().x, card.bottom() - 30.0f}); // the strip
+    check(folded && model.ui.sourcesFolded == 0u, "a hidden fold still folds its card");
+    // A finger on the editor (a phone in the browser demo), with no mouse to hover: it shows from then on.
+    view.touchDown(away, false, 6.0f);
+    view.touchUp(away);
+    view.mouseMove(away, {});
+    const int touched = renderer.save(view, dir / "17s-card-fold-touched.png") ? inked(fold) : -1;
+    std::printf("      after a touch, with the mouse away: %d\n", touched);
+    check(touched > 10, "once a finger has touched the editor, a card's fold shows without a mouse over it");
+}
+
 // A modulation ring whose reach runs past its knob's end, cut off there, ends in a line across it: at the knob's end
 // angle something is drawn further out than the ring reaches inside its range, while a reach that stays inside draws
 // nothing there past the knob's track (read off the rendered pixels, along rays out from Op A's Phase knob).
@@ -2647,57 +3141,106 @@ void testFlatThemes(const std::filesystem::path &dir, Renderer &renderer) {
 // into the next and stopping at 64.00; the wheel stepping the digit under the mouse; a double-click rounding to the
 // digit; the hovered digit lit behind (read off the rendered pixels); a typed fraction; and a source's handle dropped
 // on it modulating it, its reach drawn along the track under the digits (read off the rendered pixels).
-// The title bar's tempo, for a host that lets the editor set it (the browser demo, fmvibe-uihost): none for a plugin
-// host; a field between the name and the preset bar, dragged a BPM every 2 px (with Shift a tenth), scrolled a BPM a
-// notch onto whole ones (with Shift a tenth), typed into after a double-click or Ctrl+Click, held to 20-999 BPM, and
-// none of it touching the patch or its undo history.
+// The title bar's tempo: the H at its left, lit to begin with, the synth following the host's tempo, which the field
+// shows dimmed (as the synth last played it) and which takes no edits; the H's tooltip; with the H off, the synth's
+// own tempo in the field; in a host that lets the editor set its tempo (the browser demo, fmvibe-uihost) no H, the
+// field the synth's own from the start; and the synth's own tempo dragged a BPM every 2 px (with Shift a
+// tenth), scrolled a BPM a notch onto whole ones (with Shift a tenth), typed into after a double-click or Ctrl+Click,
+// held to 20-999 BPM, and none of it touching the patch, its undo history or the host's tempo.
 void testTempo(const std::filesystem::path &dir, Renderer &renderer) {
     const Rect titleBar{0.0f, 0.0f, 820.0f, detail::kTitleBarH};
     const Point box = detail::kTempoBox.center();
-    // Inside the field, clear of the metronome and the number (whatever the font), and clear of its border.
-    const Point inside{detail::kTempoBox.right() - 5.0f, detail::kTempoBox.center().y};
+    const Point sync = detail::kTempoSync.center();
+    // Inside the H's face, clear of the letter (whatever the font), and clear of its border.
+    const Point face{detail::kTempoSync.x + 4.0f, detail::kTempoSync.y + 5.0f};
+    // Under the H, where its tooltip goes.
+    const Point underSync{sync.x, detail::kTempoSync.bottom() + 6.0f + 11.0f};
+    // The brightest pixel of the field's number, which is at least "20" wide left of the field's middle.
+    auto brightest = [&] {
+        int top = 0;
+        for (float x = box.x - 20.0f; x < box.x + 2.0f; x += 0.5f)
+            for (float y = box.y - 5.0f; y <= box.y + 5.0f; y += 0.5f) {
+                const uint32_t px = renderer.pixel({x, y});
+                top = std::max(top, static_cast<int>((px >> 16 & 0xff) + (px >> 8 & 0xff) + (px & 0xff)));
+            }
+        return top;
+    };
     const Point away{600.0f, 328.0f};
-    uint32_t bare = 0;
     {
-        FakeController model; // a plugin host, whose tempo is its own
+        FakeController model; // a plugin host, whose tempo is its own: shown as the synth last played it
+        model.live.tempo = 128.0f;
         View view(model);
         view.mouseMove(away, {});
-        const bool shot = renderer.save(view, dir / "43-tempo-none.png", &titleBar);
-        bare = renderer.pixel(inside);
+        const bool shot = renderer.save(view, dir / "43-tempo-host.png", &titleBar);
+        const int dim = brightest();
+        const uint32_t lit = renderer.pixel(face);
         drag(view, box, {box.x, box.y - 40.0f});
         view.wheel(box, 1.0f, {});
         doubleClick(view, box);
-        check(shot && model.tempoSets == 0 && !view.typing(), "a plugin host's editor shows no tempo");
+        click(view, box, {false, true});
+        const bool inert = model.ownTempoSets == 0 && model.tempoSets == 0 && !view.typing();
+        check(shot && inert && model.syncTempo,
+              "a plugin host's editor shows the host's tempo, which takes no edits while the H is on");
+
+        view.mouseMove(sync, {});
+        const bool tipShot = renderer.save(view, dir / "43-tempo-sync-tip.png");
+        const uint32_t tip = renderer.pixel(underSync);
+        view.mouseMove(away, {});
+        renderer.save(view, dir / "43-tempo-sync-no-tip.png");
+        check(tipShot && tip != renderer.pixel(underSync),
+              "the H shows its tooltip under it (read off the rendered pixels)");
+
+        click(view, sync);
+        view.mouseMove(away, {});
+        const bool offShot = renderer.save(view, dir / "43-tempo-own.png", &titleBar);
+        const bool off = !model.syncTempo && renderer.pixel(face) != lit;
+        const int bright = brightest();
+        std::printf("      the tempo's number at its brightest: %d synced, %d its own\n", dim, bright);
+        check(offShot && off && bright > dim,
+              "the H switches host sync off, unlit, the field showing the synth's own tempo undimmed (read off the "
+              "rendered pixels)");
+        drag(view, box, {box.x, box.y - 20.0f});
+        check(model.ownBpm == 150.0 && model.ownTempoSets > 0 && model.tempoSets == 0,
+              "with the H off, the field drags the synth's own tempo and leaves the host's alone");
+        click(view, sync);
+        check(model.syncTempo && model.nextUndo() == nullptr, "the H switches host sync back on, with nothing to undo");
     }
     FakeController model;
-    model.offersTempo = true;
+    model.offersTempo = true; // a host that lets the editor set its tempo (the browser demo, fmvibe-uihost)
+    model.bpm = 133.0;
     View view(model);
     const ParamValues patch = model.values;
     view.mouseMove(away, {});
-    const bool shown = renderer.save(view, dir / "43a-tempo.png", &titleBar) && renderer.pixel(inside) != bare;
+    // There the synth always plays its own tempo: no H (its place as bare as the title bar left of it, a click there
+    // switching nothing), and the field the synth's own from the start.
+    const bool shown = renderer.save(view, dir / "43a-tempo.png", &titleBar);
+    const bool noSync = renderer.pixel(face) == renderer.pixel({detail::kTempoSync.x - 8.0f, face.y});
+    click(view, sync);
     view.mouseMove(box, {});
-    check(shown && renderer.save(view, dir / "43b-tempo-hover.png", &titleBar),
-          "a host that lets the editor set its tempo gets a field for it in the title bar (read off the rendered pixels)");
+    check(shown && noSync && model.syncTempo && renderer.save(view, dir / "43b-tempo-hover.png", &titleBar),
+          "a host that lets the editor set its tempo shows no H, the field the synth's own tempo (read off the "
+          "rendered pixels)");
 
     drag(view, box, {box.x, box.y - 20.0f});
-    const bool dragged = model.bpm == 150.0;
+    const bool dragged = model.ownBpm == 150.0;
     view.mouseDown(box, {true, false}); // with Shift, a tenth of a BPM every 2 px
     view.mouseMove({box.x, box.y - 10.0f}, {true, false});
     view.mouseUp({box.x, box.y - 10.0f}, {true, false});
-    const bool fine = std::abs(model.bpm - 150.5) < 1e-9;
+    const bool fine = std::abs(model.ownBpm - 150.5) < 1e-9;
     click(view, box); // a click leaves it be
-    const bool clicked = std::abs(model.bpm - 150.5) < 1e-9;
+    const bool clicked = std::abs(model.ownBpm - 150.5) < 1e-9;
     check(dragged && fine && clicked, "the tempo is dragged a BPM every 2 px, a tenth of one with Shift");
     view.wheel(box, 1.0f, {});
-    const bool up = model.bpm == 151.0; // onto whole BPM
+    const bool up = model.ownBpm == 151.0; // onto whole BPM
     view.wheel(box, -2.0f, {});
-    const bool down = model.bpm == 149.0;
+    const bool down = model.ownBpm == 149.0;
     view.wheel(box, 1.0f, {true, false});
-    check(up && down && std::abs(model.bpm - 149.1) < 1e-9, "the wheel steps the tempo a BPM a notch, a tenth with Shift");
+    check(up && down && std::abs(model.ownBpm - 149.1) < 1e-9,
+          "the wheel steps the tempo a BPM a notch, a tenth with Shift");
     drag(view, box, {box.x, box.y - 4000.0f});
-    const bool top = model.bpm == 999.0;
+    const bool top = model.ownBpm == 999.0;
     drag(view, box, {box.x, box.y + 4000.0f});
-    check(top && model.bpm == 20.0, "the tempo stops at 999 and 20 BPM");
+    check(top && model.ownBpm == 20.0, "the tempo stops at 999 and 20 BPM");
 
     doubleClick(view, box);
     const bool typing = view.typing();
@@ -2705,32 +3248,33 @@ void testTempo(const std::filesystem::path &dir, Renderer &renderer) {
     view.mouseMove(away, {});
     const bool typingShot = renderer.save(view, dir / "43c-tempo-typing.png", &titleBar);
     view.typeKey(View::Key::Enter);
-    const bool typed = !view.typing() && model.bpm == 92.5;
+    const bool typed = !view.typing() && model.ownBpm == 92.5;
     view.mouseMove(away, {});
     const bool typedShot = renderer.save(view, dir / "43d-tempo-typed.png", &titleBar);
     check(typing && typingShot && typed && typedShot, "a double-click on the tempo types one");
     click(view, box, {false, true}); // Ctrl+Click types too, a unit after the number allowed
     type(view, "160 BPM");
     view.typeKey(View::Key::Enter);
-    const bool ctrlTyped = model.bpm == 160.0;
+    const bool ctrlTyped = model.ownBpm == 160.0;
     doubleClick(view, box);
     type(view, "fast");
     view.typeKey(View::Key::Enter);
     doubleClick(view, box);
     type(view, "60");
     view.typeKey(View::Key::Escape);
-    const bool kept = model.bpm == 160.0;
+    const bool kept = model.ownBpm == 160.0;
     doubleClick(view, box);
     type(view, "5000");
     view.typeKey(View::Key::Enter);
-    const bool held = model.bpm == 999.0;
+    const bool held = model.ownBpm == 999.0;
     doubleClick(view, box);
     type(view, "100");
     click(view, away); // a click elsewhere takes the value
-    check(ctrlTyped && kept && held && model.bpm == 100.0 && !view.typing(),
+    check(ctrlTyped && kept && held && model.ownBpm == 100.0 && !view.typing(),
           "a typed tempo takes a unit after it and is held to its range; Escape, or text that isn't one, leave it");
-    check(model.values == patch && model.nextUndo() == nullptr && model.openEdits == 0,
-          "the tempo leaves the patch and its undo history alone");
+    check(model.values == patch && model.nextUndo() == nullptr && model.openEdits == 0 && model.tempoSets == 0 &&
+              model.bpm == 133.0,
+          "the tempo leaves the patch, its undo history and the host's tempo alone");
 }
 
 void testRatioDisplay(const std::filesystem::path &dir, Renderer &renderer) {
@@ -3186,7 +3730,10 @@ void renderExample(const std::filesystem::path &dir, Renderer &renderer, const s
     if (seq) { // its SEQ view (the README's)
         click(view, {308.0f, 116.0f});
         view.mouseMove({600.0f, 600.0f}, {});
-        shots = shots && renderer.save(view, dir / (prefix + "-seq.png"), &panel); // the panel alone, as the FX one
+        // The view alone, as the FX one: at its full size as tall as the panels' row and the modulation panel.
+        const Rect seqPanel{detail::kSeqPanel.x - 8.0f, detail::kSeqPanel.y - 1.0f, detail::kSeqPanel.w + 16.0f,
+                            (model.editorSettings().seqFull ? detail::kSeqPanel.h : detail::kFxPanel.h) + 9.0f};
+        shots = shots && renderer.save(view, dir / (prefix + "-seq.png"), &seqPanel);
     }
     if (!theme.empty()) { // in a theme other than the checks' Midnight, its effects as a row and its MODS view too
         click(view, detail::fxModeButton(0).center());
@@ -3308,7 +3855,7 @@ void testChorus(const std::filesystem::path &dir, Renderer &renderer) {
     // Rate, the first knob of the first row, turned up; Spread, the second of the second row, wide to begin with,
     // turned down.
     const double rateBefore = model.value(at(FxParam::ChorusRate));
-    const Point rateKnob = fxKnob(model, 0, 0, 3, 206.0f);
+    const Point rateKnob = fxKnob(model, 0, 0, 3, 211.0f);
     drag(view, rateKnob, {rateKnob.x, rateKnob.y - 20.0f});
     const Point spreadKnob = fxKnob(model, 0, 1, 3, 266.0f);
     drag(view, spreadKnob, {spreadKnob.x, spreadKnob.y + 20.0f});
@@ -3326,6 +3873,207 @@ void testChorus(const std::filesystem::path &dir, Renderer &renderer) {
     view.mouseMove({601.0f, 628.0f}, {});
     check(midnight && renderer.save(view, dir / "27f-chorus-spectrum.png"),
           "render a chorus mid-sweep, three voices, in Midnight and Spectrum");
+}
+
+// The effects' newer controls: the shaper's oversampling in its title's menu only (2x checked to begin with, 4x and 8x
+// offered, 1x not), its Tone; the delay's Duck, the compressor's detector high-pass, the reverb's Diffusion in its
+// second row and Low Cut, High Cut and Mix in its third (Mix at the bottom right), the phaser's Spread and the flanger's TZF switch between its Feedback and Mix; then the
+// Lo-Fi, added from the list of effects (under DRIVE), its knobs, and its display following Bits (read off the rendered
+// pixels).
+void renderNewerControls(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    setChain(model, {0, 1, 2, 3, 4, 5});
+    const FxType types[] = {FxType::Shaper, FxType::Delay, FxType::Compressor, FxType::Reverb, FxType::Phaser,
+                            FxType::Flanger};
+    for (int slot = 0; slot < 6; ++slot)
+        model.values[paramIndex(slot, FxParam::Type)] = static_cast<double>(types[slot]);
+    view.poll();
+    click(view, kFxTab);
+    auto turned = [&](Point knob, float by, int param) {
+        const double before = model.value(param);
+        drag(view, knob, {knob.x, knob.y - by});
+        return model.value(param) != before;
+    };
+    // The shaper's title menu.
+    const int oversampling = paramIndex(0, FxParam::ShaperOversampling);
+    bool checked2 = false, offers1 = false;
+    int eight = -1;
+    for (const MenuItem &item : view.contextMenu({fxCardX(model, 0) + 80.0f, 197.0f})) {
+        if (item.label == trf(Str::MenuOversampling, {"2x"}))
+            checked2 = item.checked;
+        if (item.label == trf(Str::MenuOversampling, {"1x"}))
+            offers1 = true;
+        if (item.label == trf(Str::MenuOversampling, {"8x"}))
+            eight = item.command;
+    }
+    view.menuCommand(eight);
+    const bool to8 = model.value(oversampling) == 3.0;
+    view.undo();
+    check(checked2 && !offers1 && to8 && model.value(oversampling) == 1.0,
+          "the shaper's title menu picks its oversampling, 2x to 8x, the one in force checked, undoably");
+    const bool tone = turned(fxKnob(model, 0, 1, 4, detail::kShaperKnobsY), 20.0f, paramIndex(0, FxParam::ShaperTone));
+    const bool duck = turned(fxKnob(model, 1, 1, 4, 266.0f), 20.0f, paramIndex(1, FxParam::DelayDuck));
+    const bool detector = turned(fxKnob(model, 2, 3, 4, 211.0f), 20.0f, paramIndex(2, FxParam::CompDetectorHp));
+    const bool lowCut = turned(fxKnob(model, 3, 0, 3, detail::kReverbKnobsY[2]), 20.0f, paramIndex(3, FxParam::ReverbLowCut));
+    const bool highCut = turned(fxKnob(model, 3, 1, 3, detail::kReverbKnobsY[2]), -20.0f, paramIndex(3, FxParam::ReverbHighCut));
+    const bool diffusion =
+        turned(fxKnob(model, 3, 2, 3, detail::kReverbKnobsY[1]), -20.0f, paramIndex(3, FxParam::ReverbDiffusion));
+    // Its Mix at the bottom right, as on the other cards.
+    const bool reverbMix =
+        turned(fxKnob(model, 3, 2, 3, detail::kReverbKnobsY[2]), 20.0f, paramIndex(3, FxParam::ReverbMix));
+    const bool spread = turned(fxKnob(model, 4, 3, 4, 211.0f), 20.0f, paramIndex(4, FxParam::PhaserSpread));
+    const Point tzf{fxCardX(model, 5) + fxCardW(model, 5) * 0.5f, 180.0f + 266.0f};
+    click(view, tzf);
+    const bool throughZero = model.value(paramIndex(5, FxParam::FlangerThroughZero)) == 1.0;
+    view.mouseMove(tzf, {});
+    check(tone && duck && detector && lowCut && highCut && diffusion && reverbMix && spread && throughZero &&
+              renderer.save(view, dir / "28-newer-controls.png"),
+          "the shaper's Tone, the delay's Duck, the compressor's detector high-pass, the reverb's Low Cut, High Cut, "
+          "Diffusion and Mix (at its bottom right) and the phaser's Spread turn, and the flanger's TZF switches");
+
+    // The Lo-Fi from the list of effects, after the flanger.
+    addFx(view, FxType::LoFi);
+    const std::vector<int> chain = fxChain(model);
+    const int lofi = chain.back();
+    const bool added = chain.size() == 7 && fxType(model.value(paramIndex(lofi, FxParam::Type))) == FxType::LoFi;
+    fxScrolled = 1.0f; // the row scrolled to show it at its right end
+    view.poll();
+    renderer.save(view, dir / "28b-lofi-scratch.png");
+    const Rect shown = detail::fxDisplay((fxCardX(model, 6) - 46.0f) / kFxStep, FxType::LoFi);
+    auto pixels = [&] {
+        view.poll();
+        renderer.save(view, dir / "28b-lofi-scratch.png");
+        std::vector<uint32_t> out;
+        for (float y = shown.y + 22.0f; y < shown.bottom() - 4.0f; y += 1.0f)
+            for (float x = shown.x + 4.0f; x < shown.right() - 4.0f; x += 1.0f)
+                out.push_back(renderer.pixel({x, y}));
+        return out;
+    };
+    const std::vector<uint32_t> eightBits = pixels();
+    const bool bits = turned(fxKnob(model, 6, 0, 4), -30.0f, paramIndex(lofi, FxParam::LoFiBits));
+    const std::vector<uint32_t> fewer = pixels();
+    int moved = 0;
+    for (size_t i = 0; i < eightBits.size(); ++i)
+        moved += eightBits[i] != fewer[i];
+    const bool rate = turned(fxKnob(model, 6, 1, 4), -15.0f, paramIndex(lofi, FxParam::LoFiRate));
+    view.poll();
+    std::filesystem::remove(dir / "28b-lofi-scratch.png");
+    std::printf("      Lo-Fi: %d pixels of its display move as Bits turns\n", moved);
+    check(added && bits && rate && moved > 100 && renderer.save(view, dir / "28b-lofi.png"),
+          "the Lo-Fi comes from the list of effects, its knobs turn and its display follows Bits");
+    fxScrolled = 0.0f;
+}
+
+// The phase disperser's Stages, a stepper; and its Key Track and Stretch, the second row's first two knobs: each turned as one undo step, Stretch
+// in whole steps, and its display following them, its peak moving with the note Key Track follows and coming again
+// across the spectrum stretched (read off the rendered pixels: how many pixels of the display change).
+void renderDisperserControls(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    setChain(model, {0});
+    model.values[paramIndex(0, FxParam::Type)] = static_cast<double>(FxType::Disperser);
+    view.poll();
+    click(view, kFxTab);
+    auto displayPixels = [&] {
+        view.poll();
+        const Rect shown = detail::fxDisplay((fxCardX(model, 0) - 46.0f) / kFxStep, FxType::Disperser);
+        renderer.save(view, dir / "27g-disperser-scratch.png");
+        std::vector<uint32_t> pixels;
+        for (float y = shown.y + 20.0f; y < shown.bottom() - 4.0f; y += 1.0f)
+            for (float x = shown.x + 4.0f; x < shown.right() - 4.0f; x += 1.0f)
+                pixels.push_back(renderer.pixel({x, y}));
+        return pixels;
+    };
+    auto changed = [](const std::vector<uint32_t> &a, const std::vector<uint32_t> &b) {
+        int n = 0;
+        for (size_t i = 0; i < a.size(); ++i)
+            n += a[i] != b[i];
+        return n;
+    };
+    const int keyTrack = paramIndex(0, FxParam::DisperserKeyTrack), stretch = paramIndex(0, FxParam::DisperserStretch);
+    // Stages, the first row's middle, is a stepper: its field found by the cursor (up and down over its number, a
+    // hand over its - and +), its + and - stepping it, an undo step each, and its number dragged up running more
+    // stages, whole ones, undoably.
+    {
+        const int stages = paramIndex(0, FxParam::DisperserStages);
+        const Point knob = fxKnob(model, 0, 1, 3, 210.0f); // the first row's, over Key Track's at 266
+        float numberY = -1.0f;
+        for (float y = knob.y - 20.0f; y <= knob.y + 24.0f && numberY < 0.0f; y += 1.0f) {
+            view.mouseMove({knob.x, y}, {});
+            if (view.cursor() == CursorKind::Vertical)
+                numberY = y + 3.0f; // a little into the field
+        }
+        float plusX = -1.0f, minusX = -1.0f;
+        for (float x = knob.x; x < knob.x + 60.0f && plusX < 0.0f; x += 1.0f) {
+            view.mouseMove({x, numberY}, {});
+            if (view.cursor() == CursorKind::Hand)
+                plusX = x + 4.0f;
+        }
+        for (float x = knob.x; x > knob.x - 60.0f && minusX < 0.0f; x -= 1.0f) {
+            view.mouseMove({x, numberY}, {});
+            if (view.cursor() == CursorKind::Hand)
+                minusX = x - 4.0f;
+        }
+        const bool found = numberY >= 0.0f && plusX >= 0.0f && minusX >= 0.0f;
+        const double start = model.value(stages);
+        click(view, {plusX, numberY});
+        const bool up = model.value(stages) == start + 1.0;
+        view.mouseMove({plusX, numberY + 300.0f}, {}); // away, so the next click isn't a double-click
+        click(view, {minusX, numberY});
+        view.mouseMove({minusX, numberY + 300.0f}, {});
+        click(view, {minusX, numberY});
+        const bool down = model.value(stages) == start - 1.0;
+        view.undo();
+        view.undo();
+        const bool undoneDown = model.value(stages) == start + 1.0;
+        view.undo();
+        const bool undoneUp = model.value(stages) == start;
+        drag(view, {knob.x, numberY}, {knob.x, numberY - 60.0f});
+        const double dragged = model.value(stages);
+        view.mouseMove({plusX, numberY}, {});
+        const bool shot = renderer.save(view, dir / "27g-disperser-stages.png");
+        view.undo();
+        const bool undone = model.value(stages) == start;
+        std::printf("      stages: %.0f, + to %s, - twice to %s, dragged up to %.0f\n", start, up ? "one more" : "?",
+                    down ? "one less" : "?", dragged);
+        check(found && up && down && undoneDown && undoneUp,
+              "the phase disperser's Stages is a stepper, its - and + an undo step a click");
+        check(dragged > start && dragged == std::round(dragged) && shot && undone,
+              "the phase disperser's Stages stepper, dragged up, runs more stages, whole ones, undoably");
+    }
+    // Key Track turned all the way up, then a C6 taking the peak two octaves up from where a C4 puts it.
+    const Point trackKnob = fxKnob(model, 0, 0, 3, 266.0f);
+    drag(view, trackKnob, {trackKnob.x, trackKnob.y - 200.0f});
+    const bool tracked = model.value(keyTrack) == 1.0;
+    model.live.fxPitch = 60.0f;
+    const std::vector<uint32_t> atC4 = displayPixels();
+    model.live.fxPitch = 84.0f;
+    const int trackMoved = changed(atC4, displayPixels());
+    const bool trackShot = renderer.save(view, dir / "27g-disperser-key-track.png");
+    view.undo();
+    const bool trackUndone = model.value(keyTrack) == 0.0;
+    model.live.fxPitch = 60.0f;
+    // Stretch turned up, landing on a whole step, its copies across the display, and further.
+    const std::vector<uint32_t> plain = displayPixels();
+    const Point stretchKnob = fxKnob(model, 0, 1, 3, 266.0f);
+    drag(view, stretchKnob, {stretchKnob.x, stretchKnob.y - 290.0f});
+    const double stepped = model.value(stretch);
+    const int stretchMoved = changed(plain, displayPixels());
+    const bool stretchShot = renderer.save(view, dir / "27h-disperser-stretch.png");
+    drag(view, stretchKnob, {stretchKnob.x, stretchKnob.y - 200.0f});
+    const double full = model.value(stretch);
+    view.undo();
+    const bool oneStep = model.value(stretch) == stepped;
+    std::filesystem::remove(dir / "27g-disperser-scratch.png");
+    std::printf("      key track: %d pixels of the display move from a C4 to a C6; stretch %.0f then %.0f: %d move\n",
+                trackMoved, stepped, full, stretchMoved);
+    check(tracked && trackUndone && trackShot && trackMoved > 100,
+          "the phase disperser's Key Track turns, undoably, and moves its display's peak with the note");
+    check(stepped > 1.0 && stepped == std::round(stepped) && full > stepped && full == std::round(full) && oneStep &&
+              stretchShot &&
+              stretchMoved > 100,
+          "the phase disperser's Stretch turns in whole steps, each drag one undo step, its copies drawn on its display");
 }
 
 // A stereo phaser and a flanger mid-sweep (their LFOs where the audio left them), a phase disperser and a filter,
@@ -3358,7 +4106,7 @@ void renderNewEffects(const std::filesystem::path &dir, Renderer &renderer) {
     click(view, {fxCardX(model, 0) + 31.0f, 180.0f + 171.0f});
     const int division = paramIndex(0, FxParam::PhaserDivision), rate = paramIndex(0, FxParam::PhaserRate);
     const double divisionBefore = model.value(division), rateBefore = model.value(rate);
-    drag(view, fxKnob(model, 0, 0, 3, 206.0f), {fxKnob(model, 0, 0, 3, 206.0f).x, fxKnob(model, 0, 0, 3, 206.0f).y - 20.0f});
+    drag(view, fxKnob(model, 0, 0, 4, 211.0f), {fxKnob(model, 0, 0, 4, 211.0f).x, fxKnob(model, 0, 0, 4, 211.0f).y - 20.0f});
     check(model.value(paramIndex(0, FxParam::PhaserSync)) == 1.0 && model.value(division) != divisionBefore &&
               model.value(rate) == rateBefore,
           "the phaser's SYNC turns its Rate knob into a note value");
@@ -3387,11 +4135,17 @@ void renderNewEffects(const std::filesystem::path &dir, Renderer &renderer) {
           "the flanger's + and - pick its polarity");
     // The filter's Key Track, the third knob of its first row.
     const int keyTrack = paramIndex(3, FxParam::FilterKeyTrack);
-    drag(view, fxKnob(model, 3, 2, 3, 206.0f), {fxKnob(model, 3, 2, 3, 206.0f).x, fxKnob(model, 3, 2, 3, 206.0f).y - 20.0f});
+    drag(view, fxKnob(model, 3, 2, 3, 211.0f), {fxKnob(model, 3, 2, 3, 211.0f).x, fxKnob(model, 3, 2, 3, 211.0f).y - 20.0f});
     check(model.value(keyTrack) > 0.0, "the filter effect's Key Track knob turns");
     view.mouseMove({600.0f, 328.0f}, {});
     check(turned && renderer.save(view, dir / "27-new-effects.png") && fxChain(model).size() == 5,
           "render a synced stereo phaser and a flanger mid-sweep, a phase disperser, a filter's spectrum and an widener");
+    // The flanger's STEREO is two speakers facing apart, not a word: the left one's cone drawn in the lit ink over the
+    // lit face, and nothing in the middle between them (read off the rendered pixels).
+    const Point speakers{stereo.x, stereo.y + 5.0f}; // the button's middle, a little under where it was clicked
+    const uint32_t stereoFace = renderer.pixel({speakers.x - 18.0f, speakers.y + 4.0f});
+    check(renderer.pixel({speakers.x - 7.0f, speakers.y}) != stereoFace && renderer.pixel(speakers) == stereoFace,
+          "the flanger's STEREO shows two speakers");
     // Its response follows the note its key tracking does, like a voice filter's: at 100 %, a C7 takes a 2 kHz
     // low-pass three octaves up, so 7 kHz, 22 dB down at C4, is filled down from -12 dB.
     model.set(paramIndex(3, FxParam::FilterCutoff), normFromCutoff(2000.0));
@@ -3484,33 +4238,190 @@ void renderNewEffects(const std::filesystem::path &dir, Renderer &renderer) {
     }
 }
 
-// In Porcelain, whose displays are nearly the inspector's lens's own face, a filter's response and a shaper's curve on
-// the lens are drawn a shade apart from it, as in the other themes (read off the rendered pixels).
+// How far apart two pixels are: their channels' differences, summed.
+int pixelsApart(uint32_t a, uint32_t b) {
+    int sum = 0;
+    for (int shift = 0; shift < 24; shift += 8)
+        sum += std::abs(static_cast<int>((a >> shift) & 0xFF) - static_cast<int>((b >> shift) & 0xFF));
+    return sum;
+}
+
+// And a pixel from a color.
+int pixelApart(uint32_t a, Color color) {
+    return std::abs(static_cast<int>(a >> 16 & 0xFF) - static_cast<int>(std::lround(color.r * 255.0f))) +
+           std::abs(static_cast<int>(a >> 8 & 0xFF) - static_cast<int>(std::lround(color.g * 255.0f))) +
+           std::abs(static_cast<int>(a & 0xFF) - static_cast<int>(std::lround(color.b * 255.0f)));
+}
+
+// In Porcelain and Light, whose displays are nearly the inspector's lens's own face, an operator's tab's display (its
+// I/O tab's), a filter's response and a shaper's curve on the lens are drawn a shade apart from it, as in the other
+// themes (read off the rendered pixels).
 void checkLensDisplays(const std::filesystem::path &dir, Renderer &renderer) {
-    auto apart = [](uint32_t a, uint32_t b) {
-        int sum = 0;
-        for (int shift = 0; shift < 24; shift += 8)
-            sum += std::abs(static_cast<int>((a >> shift) & 0xFF) - static_cast<int>((b >> shift) & 0xFF));
-        return sum;
-    };
     for (const char *theme : {"Porcelain", "Spectrum", "Midnight", "Light"}) {
         FakeController model;
         model.themeName = theme;
         View view(model);
         int least = 1000;
-        for (const int node : {kOps, kOps + kFilters}) { // F1, then S1: switched on, its page shown
-            click(view, nodeTab(node));
+        for (const int node : {0, kOps, kOps + kFilters}) { // A, shown to begin with, then F1 and S1: switched on, shown
+            if (node == 0) {
+                model.ui.opTab = InspectorTab::Inputs;
+                view.poll();
+            } else {
+                click(view, nodeTab(node));
+            }
             view.mouseMove({600.0f, 900.0f}, {});
             if (!renderer.save(view, dir / (std::string("14x-lens-display-") + theme + ".png")))
                 least = 0;
+            // Just inside the display's corner, clear of its grid, curve and rows, and on the lens left of it.
+            if (node == 0) {
+                const Rect well = detail::kOpWellTall;
+                least = std::min(least, pixelsApart(renderer.pixel({well.x + 5.0f, well.bottom() - 5.0f}),
+                                                    renderer.pixel({well.x - 6.0f, well.bottom() - 30.0f})));
+                continue;
+            }
             const Rect display = node == kOps ? detail::kFilterDisplay : detail::kShaperDisplay;
-            // Just inside the display's top left corner, clear of its grid and curve, and on the lens left of it.
-            least = std::min(least, apart(renderer.pixel({display.x + 5.0f, display.y + 5.0f}),
-                                          renderer.pixel({display.x - 6.0f, display.y + 30.0f})));
+            least = std::min(least, pixelsApart(renderer.pixel({display.x + 5.0f, display.y + 5.0f}),
+                                                renderer.pixel({display.x - 6.0f, display.y + 30.0f})));
         }
         std::printf("      %s: the lens's displays %d apart from its face\n", theme, least);
         check(least >= 18, (std::string("in ") + theme +
-                            ", a filter's and a shaper's display stand apart from the inspector's lens").c_str());
+                            ", an operator's, a filter's and a shaper's display stand apart from the inspector's lens")
+                               .c_str());
+    }
+}
+
+// The views' hints show only while they help (read off the rendered pixels): the routing graph's and the matrix's
+// while no node feeds another, or while the mouse is over a node or a matrix cell; the effects' while there are some
+// and the mouse is over a card's title in the row, or a node of the graph.
+void checkHints(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    auto region = [&](Rect r) { // every pixel in `r`, to tell a hint drawn there from none
+        std::vector<uint32_t> pixels;
+        for (float y = r.y; y < r.bottom(); y += 1.0f)
+            for (float x = r.x; x < r.right(); x += 1.0f)
+                pixels.push_back(renderer.pixel({x, y}));
+        return pixels;
+    };
+    const Point away{600.0f, 900.0f};
+    auto shot = [&](const char *name, Point mouse, Rect r) {
+        view.mouseMove(mouse, {});
+        renderer.save(view, dir / name);
+        return region(r);
+    };
+    // The routing graph: a new patch has A going out alone, nothing wired between nodes.
+    const Rect routingHint{detail::kRouting.right() - 220.0f, detail::kRouting.y + 10.0f, 204.0f, 22.0f};
+    const std::vector<uint32_t> bare = shot("45a-hint-routing-new.png", away, routingHint);
+    model.set(matrixIndex(1, 0), 0.5); // B into A
+    view.poll();
+    const std::vector<uint32_t> wired = shot("45b-hint-routing-wired.png", away, routingHint);
+    const std::vector<uint32_t> overNode =
+        shot("45c-hint-routing-node.png", nodeCenter(model.layout(), 0), routingHint);
+    check(bare != wired && overNode == bare,
+          "the routing graph's hint shows while no node feeds another, or while the mouse is over a node");
+    // The matrix: its hints under the legend, likewise.
+    click(view, kMatrixTab);
+    const Rect matrixHints{detail::kRouting.right() - 300.0f, detail::kRouting.y + 160.0f, 290.0f, 200.0f};
+    const std::vector<uint32_t> matrixWired = shot("45d-hint-matrix-wired.png", away, matrixHints);
+    const std::vector<uint32_t> overCell =
+        shot("45e-hint-matrix-cell.png", rectCenter(detail::gridCell(2, 3)), matrixHints);
+    model.set(matrixIndex(1, 0), 0.0);
+    view.poll();
+    const std::vector<uint32_t> matrixBare = shot("45f-hint-matrix-new.png", away, matrixHints);
+    check(matrixWired != matrixBare && overCell == matrixBare,
+          "the matrix's hints show while no node feeds another, or while the mouse is over a cell");
+    // The effects: with a delay in the row, its hint only while the mouse is over its title.
+    click(view, kFxTab);
+    addFx(view, FxType::Delay);
+    const Rect fxHint{detail::kFxPanel.x + 200.0f, detail::kFxPanel.y + 10.0f,
+                      detail::fxClearButton().x - 12.0f - detail::kFxPanel.x - 200.0f, 22.0f};
+    const Rect card = detail::fxCard(0.0f);
+    const std::vector<uint32_t> rowRest = shot("45g-hint-fx-rest.png", away, fxHint);
+    const std::vector<uint32_t> rowTitle = shot("45h-hint-fx-title.png", {card.x + 70.0f, card.y + 17.0f}, fxHint);
+    click(view, detail::fxModeButton(1).center());
+    const std::vector<uint32_t> graphRest = shot("45i-hint-fx-graph-rest.png", away, fxHint);
+    const std::vector<uint32_t> graphNode =
+        shot("45j-hint-fx-graph-node.png", detail::fxGridCell(1, 0, 0.0f), fxHint);
+    check(rowRest != rowTitle && graphRest != graphNode,
+          "the effects' hint shows while the mouse is over a card's title, or a node of the graph");
+}
+
+// Where a theme's colors would melt into what is under them, they are kept apart (read off the rendered pixels): in
+// every theme, a switch set on the inspector's display (the WARP tab's scope cycles) and the header's output scope
+// stand apart from what they sit on, and the SEQ roll's keys take the theme's keys' colors, the strip's edge apart
+// from the panel around it; in Spectrum and Porcelain an operator's page is lit in its operator's color (B's wave
+// button), as its node is; and in a light theme the effects graph's IN glows in a color rather than greying the ground.
+void checkThemeContrast(const std::filesystem::path &dir, Renderer &renderer) {
+    auto spread = [](uint32_t c) {
+        const int r = static_cast<int>(c >> 16 & 0xFF), g = static_cast<int>(c >> 8 & 0xFF), b = static_cast<int>(c & 0xFF);
+        return std::max({r, g, b}) - std::min({r, g, b});
+    };
+    for (const char *theme : {"Spectrum", "Porcelain", "Midnight", "Light"}) {
+        const detail::Palette &palette = detail::kThemes[detail::themeIndex(theme)];
+        const std::string name = theme;
+        FakeController model;
+        model.themeName = theme;
+        model.glowLevel = 0.5;
+        View view(model);
+        const Point away{600.0f, 900.0f};
+        // The WARP tab's 1 (2 is lit) on the scope, and the output scope in the header.
+        model.ui.opTab = InspectorTab::Warp;
+        view.poll();
+        view.mouseMove(away, {});
+        renderer.save(view, dir / ("14y-display-switch-" + name + ".png"));
+        const Rect one = detail::scopeCycleButton(0);
+        const int onDisplay = pixelsApart(renderer.pixel({one.x + 3.0f, one.center().y}),
+                                          renderer.pixel({one.x + 3.0f, detail::kScopeRect.y + 2.0f}));
+        // Inside its corner, or by its outline where controls are outlined.
+        const uint32_t header = renderer.pixel({kOutScopeX - 4.0f, kOutScopeY + kOutScopeH * 0.5f});
+        int scope = pixelsApart(renderer.pixel({kOutScopeX + 3.0f, kOutScopeY + 3.0f}), header);
+        for (const float dx : {-1.0f, 0.0f, 1.0f})
+            scope = std::max(scope, pixelsApart(renderer.pixel({kOutScopeX + dx, kOutScopeY + kOutScopeH * 0.5f}), header));
+        // The roll's keys, on a D's row (white, unnamed), the sequencer on so they aren't dimmed.
+        model.set(paramIndex(SeqParam::Enabled), 1.0);
+        click(view, {308.0f, 116.0f});
+        view.mouseMove(away, {});
+        renderer.save(view, dir / ("14y-seq-keys-" + name + ".png"));
+        const float rh = detail::kSeqGrid.h / std::floor(detail::kSeqGrid.h / detail::kSeqRowH);
+        const float y = detail::kSeqGrid.y + detail::kSeqGrid.h - (50 - 48 + 0.5f) * rh;
+        const Rect keys = detail::kSeqKeys;
+        const int white = pixelApart(renderer.pixel({keys.right() - 6.0f, y}), palette.whiteKey);
+        const uint32_t around = renderer.pixel({keys.x - 3.0f, y});
+        const int edge = std::max(pixelsApart(renderer.pixel({keys.x, y}), around),
+                                  pixelsApart(renderer.pixel({keys.x + 1.0f, y}), around));
+        // Operator B shown (switched on by its tab), its Sine lit.
+        click(view, kRoutingTab);
+        click(view, nodeTab(1));
+        view.mouseMove(away, {});
+        renderer.save(view, dir / ("14y-op-color-" + name + ".png"));
+        const Rect sine = detail::waveButton(0);
+        const int opLit = pixelApart(renderer.pixel({sine.x + 3.0f, sine.center().y}), palette.ops[1]);
+        std::printf("      %s: a switch on a display %d apart from it, the output scope %d from the header; a roll's "
+                    "white key %d from the theme's, its edge %d from the panel; B's lit wave %d from its color\n",
+                    theme, onDisplay, scope, white, edge, opLit);
+        check(onDisplay >= 18 && scope >= 18, ("in " + name + ", a switch on the inspector's display and the output "
+                                               "scope in the header stand apart from what they sit on").c_str());
+        check(white <= 6 && edge >= 30,
+              ("in " + name + ", the SEQ roll's keys take the theme's keys' colors, their edge apart from the panel").c_str());
+        if (palette.flat)
+            check(opLit <= 24, ("in " + name + ", an operator's page is lit in its operator's color").c_str());
+        if (palette.background.r + palette.background.g + palette.background.b > 1.5f) { // a light theme
+            // The effects graph with nothing in it, its input loud: IN's glow, above it, tinted, not grey.
+            model.ui.view = RoutingView::Fx;
+            model.ui.fxGraphView = true;
+            model.live.fxPortLevels[kFxPortIn] = 0.5f;
+            for (int i = 0; i < 60; ++i)
+                view.poll();
+            view.mouseMove(away, {});
+            renderer.save(view, dir / ("14y-fx-in-glow-" + name + ".png"));
+            const Point in = detail::fxGridCell(0, 0, 0.0f);
+            const uint32_t halo = renderer.pixel({in.x, in.y - detail::kFxEndHalfH - 5.0f});
+            const uint32_t ground = renderer.pixel({in.x, in.y - detail::kFxEndHalfH - 40.0f});
+            std::printf("      %s: IN's glow %06X (spread %d) over the ground %06X (spread %d)\n", theme,
+                        halo & 0xFFFFFFu, spread(halo), ground & 0xFFFFFFu, spread(ground));
+            check(halo != ground && spread(halo) >= spread(ground) + 6,
+                  ("in " + name + ", the effects graph's IN glows in a color, not grey").c_str());
+        }
     }
 }
 
@@ -3540,18 +4451,34 @@ void testShapers(const std::filesystem::path &dir, Renderer &renderer) {
     check(mixTurned && at(ShaperParam::Mix) == 1.0 && at(ShaperParam::Out) == outBefore,
           "a shaper's page has Drive, Output and Mix, centered, and no To Out knob");
     {
-        // The Stack curve's Stack knob comes after Drive, the four knobs as far apart as ever, centered: dragged up, it runs
-        // more stages, whole ones, undoably.
+        // The Stack curve's Stack stepper sits left of LINK, its field as high as LINK and level with it, 56 px wide and
+        // 6 px clear of it and of the list, which narrows for it; the three knobs stay. Its + runs a stage more, an undo
+        // step, and dragged up its number runs more stages, whole ones, undoably.
         click(view, kShaperList);
         click(view, shaperListItem(ClipMode::Stack));
         const bool picked = at(ShaperParam::Mode) == static_cast<double>(ClipMode::Stack);
-        const Point stackKnob = ins(884.0f + 150.0f - 268.0f / 4.0f * 0.5f, 242.0f);
+        const Rect link = detail::kShaperLinkButton;
+        const Rect well{link.x - 6.0f - 56.0f, link.y, 56.0f, link.h};
+        const bool placed = std::abs(detail::kShaperStackCenter.x - well.center().x) < 0.5f &&
+                            std::abs(detail::shaperModeButton(false, true).right() + 6.0f - well.x) < 0.5f;
+        const Point plus{well.right() - 7.0f, well.y + 8.0f};
+        click(view, plus);
+        const bool more = at(ShaperParam::Stack) == 2.0;
+        view.undo();
+        const bool fewer = at(ShaperParam::Stack) == 1.0;
+        const double driveBefore = at(ShaperParam::Drive);
+        drag(view, shaperKnob(0), {shaperKnob(0).x, shaperKnob(0).y - 20.0f});
+        const bool driveTurns = at(ShaperParam::Drive) > driveBefore;
+        view.undo();
+        const Point stackKnob = well.center();
         drag(view, stackKnob, {stackKnob.x, stackKnob.y - 40.0f});
         const double stacked = at(ShaperParam::Stack);
-        view.mouseMove(stackKnob, {});
+        view.mouseMove(plus, {});
         const bool shot = renderer.save(view, dir / "30b-shaper-stack.png");
         view.undo();
         const bool undone = at(ShaperParam::Stack) == 1.0;
+        check(picked && placed && more && fewer && driveTurns,
+              "a shaper's Stack curve shows its Stack stepper left of LINK, its + an undo step, the knobs staying");
         // The wheel over the list's button steps along the list: from Fold to Stack, then to Custom, and back.
         model.set(paramIndex(shaper, ShaperParam::Mode), static_cast<double>(ClipMode::Fold));
         view.wheel(kShaperList, 1.0f, {});
@@ -3565,7 +4492,7 @@ void testShapers(const std::filesystem::path &dir, Renderer &renderer) {
         // to the first curve offered and back to Custom, each click an undo step.
         {
             const Rect button = detail::shaperModeButton(false);
-            click(view, listStep(button, 1));
+            click(view, listStep(detail::shaperModeButton(false, true), 1)); // narrower, beside the Stack stepper
             const bool onToCustom = at(ShaperParam::Mode) == static_cast<double>(ClipMode::Custom);
             const Rect custom = detail::shaperModeButton(true); // narrower now, beside SYM
             click(view, listStep(custom, 1));
@@ -3582,7 +4509,7 @@ void testShapers(const std::filesystem::path &dir, Renderer &renderer) {
         click(view, shaperListItem(ClipMode::Hard));
         check(picked && stacked > 1.0 && stacked == std::round(stacked) && shot && undone &&
                   at(ShaperParam::Mode) == static_cast<double>(ClipMode::Hard),
-              "a shaper's Stack curve shows its Stack knob after Drive, which turns in whole stages, undoably");
+              "a shaper's Stack stepper, dragged up, runs more stages, whole ones, undoably");
     }
     model.set(paramIndex(0, OpParam::Enabled), 1.0);
     model.set(paramIndex(1, OpParam::Enabled), 1.0);
@@ -3592,6 +4519,27 @@ void testShapers(const std::filesystem::path &dir, Renderer &renderer) {
     model.set(paramIndex(2, OpParam::Enabled), 1.0);
     view.mouseMove({600.0f, 328.0f}, {});
     const bool pageShot = renderer.save(view, dir / "30-shaper-page.png");
+    // Under its curve, its I/O list: A's and B's sends under INPUTS, A's label setting its send, undoably; two
+    // notches down (as far as it scrolls), its route into C under OUTPUTS, whose buttons pick that route's mode.
+    {
+        const float step = detail::kInputsStep, aRow = detail::kBoxIoTop + detail::kIoHeadH;
+        const Point aDepth = detail::inputsDepth(aRow).center();
+        drag(view, aDepth, {aDepth.x, aDepth.y + 20.0f});
+        const bool aLower = model.value(shaperSendIndex(0, shaper)) < 0.8;
+        view.undo();
+        const bool aBack = model.value(shaperSendIndex(0, shaper)) == 0.8;
+        view.wheel({detail::inputsName(aRow).center().x, aRow + 24.0f}, -2.0f, {});
+        view.poll();
+        const float cRow = aRow + 2.0f * step + detail::kIoGap + detail::kIoHeadH - step;
+        const int mode = detail::routeModeParam(kOps + kFilters + shaper, 2);
+        click(view, detail::inputsMode(cRow, static_cast<int>(RouteMode::Ring)).center());
+        const bool ring = model.value(mode) == static_cast<double>(RouteMode::Ring);
+        view.mouseMove({600.0f, 328.0f}, {});
+        const bool ioShot = renderer.save(view, dir / "30-shaper-io.png");
+        view.undo();
+        check(aLower && aBack && ring && ioShot && model.value(mode) == 0.0,
+              "a shaper's page lists its routes in and out under its curve, their labels and buttons setting them");
+    }
     click(view, kShaperList);
     click(view, shaperListItem(ClipMode::Custom));
     drag(view, shaperCurveAt(0.5, 0.0), shaperCurveAt(0.5, 0.5));
@@ -3651,6 +4599,7 @@ void testShapers(const std::filesystem::path &dir, Renderer &renderer) {
 // shaper's page, the middle point picked with another staying in the middle as they move.
 void testShapePick(const std::filesystem::path &dir, Renderer &renderer) {
     FakeController model;
+    model.set(paramIndex(SeqParam::Enabled), 1.0); // on: the SEQ view takes input only then
     View view(model);
     model.set(paramIndex(2, SourceParam::Type), static_cast<double>(SourceType::Curve)); // the only card, the first
     view.poll();
@@ -3750,7 +4699,7 @@ void testShapePick(const std::filesystem::path &dir, Renderer &renderer) {
         view.poll();
         auto cxAt = [&](int i) { return model.value(shapeFieldIndex(clip.curve, i, PointField::X)); };
         auto cyAt = [&](int i) { return model.value(shapeFieldIndex(clip.curve, i, PointField::Y)); };
-        boxDrag(shaperCurveAt(0.85, 0.9), shaperCurveAt(0.45, -0.3)); // from the right half, over the middle
+        boxDrag(shaperCurveAt(0.8, 0.98), shaperCurveAt(0.45, -0.3)); // from the right half, clear of its line
         drag(view, shaperCurveAt(0.75, 0.6), shaperCurveAt(0.3, 0.7));
         const bool middle = cxAt(1) == 0.5 && nearly(cyAt(1), 0.1) && cxAt(2) > 0.5 && cxAt(2) < 0.51 &&
                             nearly(cyAt(2), 0.7) && cxAt(3) == 1.0;
@@ -3779,13 +4728,746 @@ void testShapePick(const std::filesystem::path &dir, Renderer &renderer) {
     }
 }
 
+// The SEQ card's Play button, at the Pattern row's right end: with the sequencer off, it does nothing, and the whole
+// view but the card's power switch and size button is drawn dimmed (read off the rendered pixels: a picked pattern's
+// button, a note and the snap's button dimmer than with it on, the size button as it is) and takes no input (a
+// double-click on the roll, a drag, a pattern button, Ctrl+A and the roll's menu), the size button and the power switch
+// still working; on, a click plays the pattern,
+// the button lit while the telemetry says it plays (read off the rendered pixels), and a second click stops it, neither
+// editing a param nor leaving anything to undo; it starts at the first note picked within the loop, or with none, at the
+// loop's start. And a note's end dragged past the pattern's end stops at it, as does the note dragged right and moved
+// by the Right arrow.
+void testSeqPlay(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    using detail::kSeqGrid;
+    view.poll();
+    click(view, {308.0f, 116.0f}); // the SEQ tab
+    const float rh = kSeqGrid.h / std::floor(kSeqGrid.h / detail::kSeqRowH); // rows from C3 (48) up, a bar across
+    auto at = [&](double step, double pitch) {
+        return Point{kSeqGrid.x + static_cast<float>(step) * kSeqGrid.w / 16.0f,
+                     kSeqGrid.y + kSeqGrid.h - (static_cast<float>(pitch - 48.0) + 0.5f) * rh};
+    };
+    auto put = [&](int slot, double start, double length, int pitch) {
+        model.set(seqNoteIndex(0, slot, SeqNoteParam::Start), start);
+        model.set(seqNoteIndex(0, slot, SeqNoteParam::Length), length);
+        model.set(seqNoteIndex(0, slot, SeqNoteParam::Pitch), pitch);
+    };
+    auto lit = [](uint32_t c) { return static_cast<int>(((c >> 16 & 255) + (c >> 8 & 255) + (c & 255)) / 3); };
+    put(0, 4.0, 4.0, 60);
+    view.poll();
+    const Point button = rectCenter(detail::kSeqPreviewButton);
+    const Point face{detail::kSeqPreviewButton.right() - 6.0f, button.y}; // clear of its icon and word
+    const Point patternA{detail::seqPatternRow().x + 6.0f, detail::seqPatternRow().y + 4.0f};
+    const Point noteAt = at(6.0, 60.0);
+    const Point snapAt{detail::kSeqTools.x + 108.0f + 70.0f, detail::kSeqTools.y + detail::kSeqTools.h * 0.5f};
+    const Rect size = detail::kSeqSizeButton;
+    auto sizeInk = [&] { // the size button's icon, its brightest pixel
+        int most = 0;
+        for (float x = size.x + 4.0f; x < size.right() - 4.0f; x += 1.0f)
+            most = std::max(most, lit(renderer.pixel({x, size.center().y})));
+        return most;
+    };
+
+    // Off: dimmed, and the button does nothing.
+    view.mouseMove({600.0f, 690.0f}, {});
+    const bool offShot = renderer.save(view, dir / "36w-seq-off.png");
+    const int offPattern = lit(renderer.pixel(patternA)), offNote = lit(renderer.pixel(noteAt));
+    const int offSnap = lit(renderer.pixel(snapAt)), offSize = sizeInk();
+    click(view, button);
+    const bool offIgnored = model.previews.empty();
+    // Nor does anything else but the power switch and the size button: a double-click on the roll puts no note down, a
+    // drag moves the note nowhere, Pattern B's button picks nothing, Ctrl+A goes on to the host and the roll's
+    // right-click menu offers nothing; the size button switches the view's size, and the power switch turns it on.
+    auto notes = [&] {
+        int n = 0;
+        for (int slot = 0; slot < kSeqNotes; ++slot)
+            n += model.value(seqNoteIndex(0, slot, SeqNoteParam::Length)) > 0.0;
+        return n;
+    };
+    doubleClick(view, at(11.0, 64.0));
+    drag(view, at(5.0, 60.0), at(7.0, 60.0));
+    const Rect patterns = detail::seqPatternRow();
+    click(view, {patterns.x + 30.0f + 14.0f, patterns.center().y});
+    const bool offInert = notes() == 1 && model.value(seqNoteIndex(0, 0, SeqNoteParam::Start)) == 4.0 &&
+                          model.value(paramIndex(SeqParam::Pattern)) == 0.0 &&
+                          !view.seqKey(View::Key::SelectAll, false) && view.contextMenu(at(5.0, 60.0)).empty();
+    const bool sizeBefore = model.seqFull;
+    click(view, rectCenter(detail::kSeqSizeButton));
+    const bool sized = model.seqFull != sizeBefore;
+    click(view, rectCenter(detail::kSeqSizeButton));
+    click(view, rectCenter(Rect{detail::kSeqCard.x + detail::kSeqCard.w - 12.0f - 26.0f, detail::kSeqTitleY, 26.0f, 22.0f}));
+    const bool powered = model.value(paramIndex(SeqParam::Enabled)) == 1.0;
+    view.undo(); // off again, the history as it was for what follows
+    std::printf("      off: %s; the size button %s, the power switch %s\n", offInert ? "nothing taken" : "something taken",
+                sized ? "working" : "not working", powered ? "turning it on" : "not working");
+    check(offInert && sized && powered,
+          "with the sequencer off, the SEQ view takes no input but at its power switch and size button");
+    // On: as bright as ever.
+    model.set(paramIndex(SeqParam::Enabled), 1.0);
+    view.poll();
+    view.mouseMove({600.0f, 690.0f}, {});
+    const bool onShot = renderer.save(view, dir / "36w-seq-on.png");
+    const int onPattern = lit(renderer.pixel(patternA)), onNote = lit(renderer.pixel(noteAt));
+    const int onSnap = lit(renderer.pixel(snapAt)), onSize = sizeInk();
+    const uint32_t resting = renderer.pixel(face);
+    std::printf("      the SEQ view off and on: pattern A %d / %d, a note %d / %d, the snap %d / %d, the size button %d / %d\n",
+                offPattern, onPattern, offNote, onNote, offSnap, onSnap, offSize, onSize);
+    check(offShot && onShot && offIgnored && offPattern < onPattern && offNote < onNote && offSnap < onSnap &&
+              offSize == onSize,
+          "with the sequencer off, the SEQ view is dimmed but for its power switch and size button, and Play does "
+          "nothing");
+
+    // Played, then stopped: no param edited, nothing to undo.
+    const auto valuesBefore = model.values;
+    click(view, button);
+    view.poll();
+    view.mouseMove({600.0f, 690.0f}, {});
+    const bool playShot = renderer.save(view, dir / "36w-seq-playing.png");
+    const uint32_t playing = renderer.pixel(face);
+    click(view, button);
+    view.poll();
+    view.mouseMove({600.0f, 690.0f}, {});
+    renderer.save(view, dir / "36w-seq-stopped.png");
+    const uint32_t stopped = renderer.pixel(face);
+    view.undo();
+    const bool untouched = model.values == valuesBefore;
+    std::printf("      Play asked %zu times (%s), the button %06x at rest, %06x playing, %06x stopped\n",
+                model.previews.size(), model.previews.size() == 2 && model.previews[0] && !model.previews[1] ? "on, off" : "?",
+                resting & 0xFFFFFF, playing & 0xFFFFFF, stopped & 0xFFFFFF);
+    check(playShot && model.previews.size() == 2 && model.previews[0] && !model.previews[1] && playing != resting &&
+              stopped == resting && untouched,
+          "the SEQ card's Play button plays the pattern and stops it, lit while it plays, editing nothing");
+    // A second click before the telemetry has caught up (no poll between) stops what the first started; the button
+    // lit meanwhile (read off the rendered pixels).
+    model.previews.clear();
+    click(view, button);
+    view.mouseMove({600.0f, 690.0f}, {});
+    renderer.save(view, dir / "36w-seq-play-asked.png");
+    const uint32_t asked = renderer.pixel(face);
+    click(view, button);
+    view.poll();
+    const bool quick = model.previews.size() == 2 && model.previews[0] && !model.previews[1];
+    std::printf("      two quick clicks: Play asked %zu times (%s), the button %06x after the first\n", model.previews.size(),
+                quick ? "on, off" : "?", asked & 0xFFFFFF);
+    check(quick && asked == playing, "a second click on Play before the telemetry catches up stops the pattern");
+
+    // From the notes picked: none, from the loop's start (-1); the note at step 8 clicked, from it; both picked (Ctrl+A),
+    // from the earlier, at 4; and with the loop from step 6, the note at 4 outside it left out, from 8.
+    put(1, 8.0, 2.0, 64);
+    view.poll();
+    auto playFrom = [&] {
+        click(view, button);
+        view.poll();
+        const double from = model.previewFrom;
+        click(view, button); // and stopped
+        view.poll();
+        return from;
+    };
+    const double fromNone = playFrom();
+    click(view, at(9.0, 64.0));
+    const double fromOne = playFrom();
+    view.seqKey(View::Key::SelectAll, false);
+    const double fromBoth = playFrom();
+    model.set(paramIndex(0, SeqPatternParam::LoopStart), 6.0);
+    view.poll();
+    const double fromLoop = playFrom();
+    model.set(paramIndex(0, SeqPatternParam::LoopStart), 0.0);
+    model.set(seqNoteIndex(0, 1, SeqNoteParam::Length), 0.0);
+    view.poll();
+    std::printf("      Play from: nothing picked %.0f, the note at 8 %.0f, both %.0f, the loop from 6 %.0f\n", fromNone, fromOne,
+                fromBoth, fromLoop);
+    check(fromNone == -1.0 && fromOne == 8.0 && fromBoth == 4.0 && fromLoop == 8.0,
+          "the SEQ card's Play button starts at the first note picked in the loop, or at the loop's start");
+
+    // The pattern's end: a note at step 12, four long, has its end dragged two steps past the bar (at 16) and stays
+    // ending there; dragged right by its middle, and moved by the Right arrow, it goes no further.
+    put(0, 12.0, 2.0, 60);
+    view.poll();
+    drag(view, {at(14.0, 60.0).x - 1.0f, at(14.0, 60.0).y}, at(18.0, 60.0));
+    const double resized = model.value(seqNoteIndex(0, 0, SeqNoteParam::Length));
+    put(0, 12.0, 2.0, 60);
+    view.poll();
+    drag(view, at(13.0, 60.0), at(17.0, 60.0));
+    const double moved = model.value(seqNoteIndex(0, 0, SeqNoteParam::Start));
+    view.seqKey(View::Key::Right, false); // the note dragged stays picked
+    const double arrowed = model.value(seqNoteIndex(0, 0, SeqNoteParam::Start));
+    std::printf("      past the pattern's end: dragged to length %.2f, moved to %.2f, the arrow to %.2f\n", resized, moved,
+                arrowed);
+    check(resized == 4.0 && moved == 14.0 && arrowed == 14.0,
+          "a note dragged, stretched or moved by the arrows ends with the pattern at the latest");
+}
+
+// The title bar's Play button, at the tempo's right: not there while the sequencer is off (a click there asking
+// nothing, the title bar as it was, read off the rendered pixels); on, there in whatever view shows, a click playing
+// the pattern from the loop's start and a second stopping it, lit while it plays (read off the rendered pixels),
+// editing nothing; lit too while the SEQ card's Play plays it; and from the first note picked while the roll shows,
+// from the loop's start while it doesn't.
+void testSeqTitlePlay(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    view.poll();
+    const Rect title = detail::kTitleSeqPreview;
+    const Point button = rectCenter(title);
+    const Point face{title.x + 4.0f, button.y}; // clear of its icon
+    const Point away{600.0f, 690.0f};
+
+    view.mouseMove(away, {});
+    renderer.save(view, dir / "36x-seq-title-off.png");
+    const uint32_t off = renderer.pixel(face);
+    click(view, button);
+    const bool offIgnored = model.previews.empty();
+
+    model.set(paramIndex(SeqParam::Enabled), 1.0);
+    view.poll();
+    view.mouseMove(away, {});
+    const bool restShot = renderer.save(view, dir / "36x-seq-title-on.png");
+    const uint32_t resting = renderer.pixel(face);
+    const auto valuesBefore = model.values;
+    click(view, button);
+    const double fromRouting = model.previewFrom;
+    view.poll();
+    view.mouseMove(away, {});
+    const bool playShot = renderer.save(view, dir / "36x-seq-title-playing.png");
+    const uint32_t playing = renderer.pixel(face);
+    click(view, button);
+    view.poll();
+    view.mouseMove(away, {});
+    renderer.save(view, dir / "36x-seq-title-stopped.png");
+    const uint32_t stopped = renderer.pixel(face);
+    view.undo();
+    const bool untouched = model.values == valuesBefore;
+    const bool onOff = model.previews.size() == 2 && model.previews[0] && !model.previews[1];
+    std::printf("      the title bar's Play: off %06x, on %06x, playing %06x, stopped %06x; asked %zu times, from %.0f\n",
+                off & 0xFFFFFF, resting & 0xFFFFFF, playing & 0xFFFFFF, stopped & 0xFFFFFF, model.previews.size(),
+                fromRouting);
+    check(offIgnored && restShot && playShot && off != resting && onOff && fromRouting == -1.0 && playing != resting &&
+              stopped == resting && untouched,
+          "the title bar's Play button shows only with the sequencer on, and plays and stops the pattern, lit while it "
+          "plays, editing nothing");
+
+    // The SEQ card's Play lights it too; and the note at step 8 picked, it starts there while the roll shows and from
+    // the loop's start once another view shows.
+    click(view, {308.0f, 116.0f}); // the SEQ tab
+    model.set(seqNoteIndex(0, 0, SeqNoteParam::Start), 8.0);
+    model.set(seqNoteIndex(0, 0, SeqNoteParam::Length), 2.0);
+    model.set(seqNoteIndex(0, 0, SeqNoteParam::Pitch), 60.0);
+    view.poll();
+    click(view, rectCenter(detail::kSeqPreviewButton));
+    view.poll();
+    view.mouseMove(away, {});
+    renderer.save(view, dir / "36x-seq-title-card-playing.png");
+    const bool cardLit = renderer.pixel(face) == playing;
+    click(view, rectCenter(detail::kSeqPreviewButton));
+    view.poll();
+    using detail::kSeqGrid;
+    const float rh = kSeqGrid.h / std::floor(kSeqGrid.h / detail::kSeqRowH); // rows from C3 (48) up, a bar across
+    click(view, {kSeqGrid.x + 9.0f * kSeqGrid.w / 16.0f, kSeqGrid.y + kSeqGrid.h - (60.0f - 48.0f + 0.5f) * rh});
+    click(view, button);
+    const double fromPicked = model.previewFrom;
+    click(view, button);
+    view.poll();
+    click(view, {60.0f, 116.0f}); // the ROUTING tab
+    view.poll();
+    click(view, button);
+    const double fromHidden = model.previewFrom;
+    click(view, button);
+    view.poll();
+    std::printf("      lit by the card's Play: %s; from the note picked %.0f, the roll hidden %.0f\n", cardLit ? "yes" : "no",
+                fromPicked, fromHidden);
+    check(cardLit && fromPicked == 8.0 && fromHidden == -1.0,
+          "the title bar's Play button is lit by the card's, and starts at a note picked only while the roll shows");
+}
+
 // Points picked on the SEQ view's BEND lane, as a shape editor's are: with Select, a box from empty space picking the
 // points it reaches (ringed, read off the rendered pixels), one of them dragged moving them all as far, one undo step,
 // stopping as a whole at a neighbor not picked; Shift+click adding a point; with Draw, a point picked dragged moving
 // the others too; Ctrl+A over the lane picking every point and Delete removing them, undoably; a click off the lane
 // letting them go, and Ctrl+A over the roll too, Delete then removing the notes.
+// The notes' own bends: the Bend tool after Select and Draw putting a point down on a note by rows (from a point at its
+// start), heard at the pitch it bends to, its line drawn over the rows (read off the rendered pixels); with Alt off the
+// grid; a point dragged stopping at its neighbor; a segment's middle bent and straightened by a double-click, a point
+// double-clicked going; Shift+drag drawing the bend a point a grid line; the field's Bend scaling and clearing the
+// picked notes' bends; copied, pasted, stretched and removed with their notes; folded to a scale, a row up a degree
+// of it; and the mouse over a bend's line showing a faint point there, following it, and the arrow, a press putting a
+// point down on the line, and a bar its bend has left taking nothing; the notes faint with Bend and the hovered note's bend lit;
+// and points picked by a box, Shift+click and Ctrl+A, moved together and removed by Delete. Each an undo step.
+void testSeqNoteBend(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    model.set(paramIndex(SeqParam::Enabled), 1.0); // on: the view isn't dimmed, as the pixels read below need
+    View view(model);
+    using detail::kSeqGrid;
+    view.poll();
+    click(view, {308.0f, 116.0f}); // the SEQ tab
+    const float rh = kSeqGrid.h / std::floor(kSeqGrid.h / detail::kSeqRowH); // rows from C3 (48) up, a bar across
+    auto at = [&](double step, double pitch) {
+        return Point{kSeqGrid.x + static_cast<float>(step) * kSeqGrid.w / 16.0f,
+                     kSeqGrid.y + kSeqGrid.h - (static_cast<float>(pitch - 48.0) + 0.5f) * rh};
+    };
+    auto put = [&](int slot, double start, double length, int pitch) {
+        model.set(seqNoteIndex(0, slot, SeqNoteParam::Start), start);
+        model.set(seqNoteIndex(0, slot, SeqNoteParam::Length), length);
+        model.set(seqNoteIndex(0, slot, SeqNoteParam::Pitch), pitch);
+    };
+    auto count = [&](int slot) { return model.value(seqNoteBendCountIndex(0, slot)); };
+    auto px = [&](int slot, int i) { return model.value(seqNoteBendIndex(0, slot, i, PointField::X)); };
+    auto py = [&](int slot, int i) { return model.value(seqNoteBendIndex(0, slot, i, PointField::Y)); };
+    auto pc = [&](int slot, int i) { return model.value(seqNoteBendIndex(0, slot, i, PointField::Curve)); };
+    auto nearly = [](double a, double b, double within = 1e-6) { return std::abs(a - b) < within; };
+    auto lit = [](uint32_t c) { return static_cast<int>(((c >> 16 & 255) + (c >> 8 & 255) + (c & 255)) / 3); };
+    put(0, 4.0, 4.0, 60);
+    view.poll();
+
+    // Bend, the third tool: a press on the note at step 6 dragged up two rows puts a point at its start at 0 and one at
+    // +2 two steps in, heard at C4 bent +2; the line two rows up drawn past the point; one undo step takes it away.
+    click(view, rectCenter(detail::seqToolButton(2)));
+    const bool tool = model.ui.seqBend && !model.ui.seqDraw;
+    const Point lineAt = at(7.5, 62.0);
+    view.mouseMove({600.0f, 40.0f}, {});
+    renderer.save(view, dir / "36v-seq-bend-before.png");
+    const int bare = lit(renderer.pixel(lineAt));
+    view.mouseDown(at(6.0, 60.0), {});
+    view.mouseMove(at(6.0, 61.0), {});
+    view.mouseMove(at(6.0, 62.0), {});
+    const bool heard = model.lastAudition == 60 && nearly(model.lastAuditionBend, 2.0) && model.auditioning == 1;
+    const bool dragShot = renderer.save(view, dir / "36v-seq-bend-drag.png");
+    view.mouseUp(at(6.0, 62.0), {});
+    view.mouseMove({600.0f, 40.0f}, {});
+    const bool shot = renderer.save(view, dir / "36v-seq-bend.png");
+    const int drawn = lit(renderer.pixel(lineAt));
+    const bool put2 = count(0) == 2.0 && nearly(px(0, 0), 0.0) && nearly(py(0, 0), 0.0) && nearly(px(0, 1), 2.0) &&
+                      nearly(py(0, 1), 2.0);
+    std::printf("      a bend: %g points, heard at %d bent %+.2f; the line two rows up %d (bare %d)\n", count(0),
+                model.lastAudition, model.lastAuditionBend, drawn, bare);
+    view.undo();
+    const bool undone = count(0) == 0.0;
+    view.redo();
+    check(tool && heard && dragShot && shot && put2 && drawn > bare + 30 && undone && count(0) == 2.0 &&
+              model.auditioning == 0,
+          "the Bend tool puts a point down on a note by rows, heard as it bends, its line drawn over the rows, undoably");
+
+    // With Alt, the point follows the mouse off the grid; a point dragged right past its neighbor stops at it.
+    view.mouseDown(at(6.0, 62.0), {false, false, true});
+    view.mouseMove(at(6.6, 62.6), {false, false, true});
+    view.mouseUp(at(6.6, 62.6), {false, false, true});
+    const bool free = std::abs(py(0, 1) - 2.6) < 0.1 && std::abs(px(0, 1) - 2.6) < 0.1;
+    view.undo();
+    view.mouseDown(at(7.0, 62.0), {}); // a third point, on the line at 3 steps
+    view.mouseUp(at(7.0, 62.0), {});
+    drag(view, at(6.0, 62.0), at(7.5, 62.0));
+    const bool stopped = count(0) == 3.0 && nearly(px(0, 1), 3.0) && nearly(px(0, 2), 3.0);
+    view.undo();
+    check(free && stopped, "a bend's point goes off the grid with Alt, and stops at its neighbor");
+
+    // The first segment's middle dragged up bends it, undoably; a double-click there straightens it; a double-click
+    // on the third point takes it away.
+    const Point handle{at(5.0, 61.0).x, at(5.0, 61.0).y};
+    drag(view, handle, {handle.x, handle.y - 20.0f});
+    const bool bent = pc(0, 0) != 0.0;
+    doubleClick(view, at(5.0, 60.0 + 2.0 * shapeBend(0.5, pc(0, 0)))); // where the bend took the middle
+    const bool straight = pc(0, 0) == 0.0;
+    doubleClick(view, at(7.0, 62.0));
+    const bool gone = count(0) == 2.0;
+    if (!(bent && straight && gone))
+        std::printf("      segment: bent %d straight %d, %g points left\n", bent, straight, count(0));
+    check(bent && straight && gone, "a bend's segment bends and straightens, and a point double-clicked goes");
+
+    // Shift+drag across a note draws its bend, a point on each grid line, in place of the points there.
+    put(1, 10.0, 4.0, 55);
+    view.poll();
+    view.mouseDown(at(10.0, 55.0), {true, false, false});
+    view.mouseMove(at(11.0, 56.0), {true, false, false});
+    view.mouseMove(at(12.0, 57.0), {true, false, false});
+    view.mouseMove(at(13.0, 55.0), {true, false, false});
+    view.mouseUp(at(13.0, 55.0), {true, false, false});
+    const bool drew = count(1) == 4.0 && nearly(py(1, 1), 1.0) && nearly(py(1, 2), 2.0) && nearly(py(1, 3), 0.0);
+    view.undo();
+    check(drew && count(1) == 0.0, "Shift+drag with Bend draws a note's bend, a point on each grid line, undoably");
+
+    // The field's BEND: the note's farthest point, dragged up two semitones scaling the bend (+2 to +4), and a
+    // double-click clearing it.
+    click(view, rectCenter(detail::seqToolButton(0)));
+    click(view, at(4.5, 60.0));
+    const Point bendField{detail::seqFieldRect(5).x + 30.0f, detail::kSeqTools.y + 12.0f};
+    view.mouseDown(bendField, {});
+    view.mouseMove({bendField.x, bendField.y - 12.0f}, {});
+    view.mouseUp({bendField.x, bendField.y - 12.0f}, {});
+    const bool scaled = nearly(py(0, 1), 4.0) && nearly(px(0, 1), 2.0);
+    view.undo();
+    // Dragged down past nothing (+2, +1, 0, still 0), the bend goes; back up in the same drag, it comes back as it was.
+    view.mouseDown(bendField, {});
+    view.mouseMove({bendField.x, bendField.y + 6.0f}, {});
+    view.mouseMove({bendField.x, bendField.y + 12.0f}, {});
+    view.mouseMove({bendField.x, bendField.y + 18.0f}, {});
+    const bool flattened = count(0) == 0.0;
+    view.mouseMove({bendField.x, bendField.y + 6.0f}, {});
+    view.mouseMove({bendField.x, bendField.y}, {});
+    view.mouseUp({bendField.x, bendField.y}, {});
+    const bool restored = count(0) == 2.0 && nearly(py(0, 1), 2.0) && nearly(px(0, 1), 2.0) && nearly(py(0, 0), 0.0);
+    if (!(flattened && restored))
+        std::printf("      the field down past 0 and back: %g points, %+.2f\n", count(0), py(0, 1));
+    view.mouseMove({600.0f, 40.0f}, {});
+    const bool fieldShot = renderer.save(view, dir / "36v-seq-bend-field.png");
+    doubleClick(view, bendField);
+    const bool cleared = count(0) == 0.0;
+    view.undo();
+    check(scaled && flattened && restored && fieldShot && cleared && count(0) == 2.0,
+          "the field's Bend scales the picked notes' bends, a drag back bringing back what it scaled away, and a "
+          "double-click clears them");
+
+    // Copied and pasted, the copy bends as the note does; stretched twice as long, its bend too; removed, its bend's
+    // params back to their defaults.
+    view.mouseMove(at(4.5, 60.0), {});
+    view.seqKey(View::Key::Copy, false);
+    view.mouseMove(at(12.0, 50.0), {});
+    view.seqKey(View::Key::Paste, false);
+    int copy = -1;
+    for (int slot = 1; slot < kSeqNotes; ++slot)
+        if (model.value(seqNoteIndex(0, slot, SeqNoteParam::Length)) > 0.0 && slot != 1)
+            copy = slot;
+    const bool pasted = copy > 0 && count(copy) == 2.0 && nearly(py(copy, 1), 2.0);
+    view.undo();
+    click(view, at(15.5, 70.0)); // nothing picked: the whole pattern
+    click(view, rectCenter(detail::seqStretchButton(2)));
+    const bool stretched = nearly(px(0, 1), 4.0);
+    view.undo();
+    click(view, at(4.5, 60.0));
+    view.seqKey(View::Key::Delete, false);
+    const bool cleaned = count(0) == 0.0 && py(0, 1) == 0.0 && px(0, 1) == 0.0;
+    view.undo();
+    check(pasted && stretched && cleaned && count(0) == 2.0,
+          "a note's bend is copied, pasted and stretched with it, and goes when it does");
+
+    // Folded to C minor, a D#4's point dragged a row up lands on F4: +2.
+    put(2, 0.0, 2.0, 63);
+    model.set(paramIndex(SeqParam::Scale), static_cast<double>(SeqScale::Minor));
+    model.ui.seqFold = true;
+    view.poll();
+    click(view, rectCenter(detail::seqToolButton(2)));
+    {
+        // The rows: C minor's pitches, from C3 up as far as the list's end lets every row show.
+        std::vector<int> scale;
+        for (int pitch = 0; pitch < 128; ++pitch)
+            if (seqInScale(static_cast<int>(SeqScale::Minor), 60, pitch))
+                scale.push_back(pitch);
+        const int rows = static_cast<int>(std::floor(kSeqGrid.h / detail::kSeqRowH));
+        const int first = std::min(static_cast<int>(std::find(scale.begin(), scale.end(), 48) - scale.begin()),
+                                   static_cast<int>(scale.size()) - rows);
+        const float rowH = kSeqGrid.h / static_cast<float>(rows);
+        auto row = [&](int pitch) {
+            const int index = static_cast<int>(std::find(scale.begin(), scale.end(), pitch) - scale.begin());
+            return kSeqGrid.y + kSeqGrid.h - (static_cast<float>(index - first) + 0.5f) * rowH;
+        };
+        const float x = at(1.0, 60.0).x;
+        drag(view, {x, row(63)}, {x, row(65)});
+        view.mouseMove({600.0f, 40.0f}, {});
+        renderer.save(view, dir / "36v-seq-bend-fold.png");
+    }
+    const bool folded = count(2) == 2.0 && nearly(py(2, 1), 2.0);
+    if (!folded)
+        std::printf("      folded: %g points, %+.2f\n", count(2), py(2, 1));
+    if (count(2) > 0.0)
+        view.undo();
+    model.ui.seqFold = false;
+    model.set(paramIndex(SeqParam::Scale), 0.0);
+    model.set(seqNoteIndex(0, 2, SeqNoteParam::Length), 0.0);
+    view.poll();
+    check(folded, "folded to a scale, a bend's point goes up a degree of it a row");
+
+    // With Bend, the mouse over a bend's line: a faint point there (read off the rendered pixels), following the mouse
+    // along it (the editor told to paint again as it moves), and the arrow; a note without a bend showing its line flat
+    // along its pitch (read off the rendered pixels), which takes the mouse as a bend's line does; over a bar its bend
+    // has left, the arrow too, and a press there putting nothing down; a press on the line puts a point down on it as it
+    // runs, a flat one's too. The notes are faint with Bend, and the bend of the note under the mouse lit (read off the
+    // rendered pixels). (At 1/32, so that the places the mouse goes are on the snap's lines.)
+    const Point onLine = at(7.0, 62.0), alongLine = at(7.5, 62.0), onNote = at(5.0, 60.0), plain = at(12.0, 55.0);
+    const Point offFlat{plain.x, plain.y + 3.0f}; // on the bar, clear of its flat line
+    model.ui.seqSnap = 4;
+    view.mouseMove({600.0f, 40.0f}, {});
+    renderer.save(view, dir / "36v-seq-bend-line.png");
+    const int lineBare = lit(renderer.pixel(onLine)), alongBare = lit(renderer.pixel(alongLine));
+    const int noteFaint = lit(renderer.pixel(offFlat)), flatBare = lit(renderer.pixel(plain));
+    const bool entered = view.mouseMove(onLine, {});
+    const bool arrow = view.cursor() == CursorKind::Arrow;
+    const bool hoverShot = renderer.save(view, dir / "36v-seq-bend-line-hover.png");
+    const int lineHovered = lit(renderer.pixel(onLine));
+    const bool followed = view.mouseMove(alongLine, {});
+    renderer.save(view, dir / "36v-seq-bend-line-along.png");
+    const int alongHovered = lit(renderer.pixel(alongLine)), leftBehind = lit(renderer.pixel(onLine));
+    const bool flatEntered = view.mouseMove(plain, {});
+    const bool flatArrow = view.cursor() == CursorKind::Arrow;
+    renderer.save(view, dir / "36v-seq-bend-flat-hover.png");
+    const int flatHovered = lit(renderer.pixel(plain));
+    view.mouseMove(onNote, {});
+    const bool offBar = view.cursor() == CursorKind::Arrow;
+    renderer.save(view, dir / "36v-seq-bend-lit.png");
+    const int lineLit = lit(renderer.pixel(at(7.5, 62.0)));
+    click(view, onNote);
+    const bool nothingThere = count(0) == 2.0;
+    click(view, onLine);
+    const bool onIt = count(0) == 3.0 && nearly(px(0, 2), 3.0, 0.05) && nearly(py(0, 2), 2.0, 0.05);
+    view.undo();
+    click(view, plain);
+    const bool onFlat = count(1) == 2.0 && nearly(px(1, 0), 0.0) && nearly(py(1, 0), 0.0) &&
+                        nearly(px(1, 1), 2.0, 0.05) && nearly(py(1, 1), 0.0);
+    view.undo();
+    // At 1/16, the faint point and a press on the line are on the snap's nearest line (the mouse at 3.4 steps into the
+    // note, the point at 3), and with Alt where the mouse is.
+    model.ui.seqSnap = 3;
+    const Point between = at(7.4, 62.0);
+    view.mouseMove({600.0f, 40.0f}, {});
+    view.mouseMove(between, {});
+    renderer.save(view, dir / "36v-seq-bend-line-snap.png");
+    const int snappedShown = lit(renderer.pixel(onLine)), mouseShown = lit(renderer.pixel(between));
+    click(view, between);
+    const bool snappedPress = count(0) == 3.0 && nearly(px(0, 2), 3.0) && nearly(py(0, 2), 2.0, 0.05);
+    view.undo();
+    click(view, between, {false, false, true});
+    const bool freePress = count(0) == 3.0 && nearly(px(0, 2), 3.4, 0.05);
+    view.undo();
+    // (Against the lit line without a point on it: the note is lit while the mouse is over its line.)
+    std::printf("      the mouse between the snap's lines: %d on the snap's line, %d at the mouse, %d the lit line\n",
+                snappedShown, mouseShown, lineLit);
+    check(std::abs(snappedShown - lineLit) > 20 && std::abs(mouseShown - lineLit) < 20 && snappedPress && freePress &&
+              count(0) == 2.0,
+          "with Bend, the faint point on a line and a press there are on the snap's nearest line, with Alt where the "
+          "mouse is");
+    click(view, rectCenter(detail::seqToolButton(0)));
+    view.mouseMove({600.0f, 40.0f}, {});
+    renderer.save(view, dir / "36v-seq-bend-select.png");
+    const int noteFull = lit(renderer.pixel(offFlat));
+    std::printf("      over a bend's line: %d there, %d without the mouse; moved along, %d there (%d bare), %d behind; "
+                "lit %d; a note %d with Bend, %d with Select; a flat line %d, %d under the mouse\n",
+                lineHovered, lineBare, alongHovered, alongBare, leftBehind, lineLit, noteFaint, noteFull, flatBare,
+                flatHovered);
+    check(entered && followed && arrow && offBar && nothingThere && hoverShot && std::abs(lineHovered - lineBare) > 20 &&
+              std::abs(alongHovered - alongBare) > 20 && leftBehind > lineHovered + 50 && onIt && count(0) == 2.0,
+          "with Bend, the mouse over a bend's line shows a faint point following it and the arrow, and a press puts one "
+          "down there, but not on a bar its bend has left");
+    check(flatBare > noteFaint + 30 && flatEntered && flatArrow && std::abs(flatHovered - flatBare) > 20 && onFlat &&
+              count(1) == 0.0,
+          "with Bend, a note without a bend shows its line flat along its pitch, which shows a faint point and the arrow "
+          "under the mouse, and a press puts one down there");
+    check(noteFull > noteFaint + 30 && lineLit > alongBare + 20,
+          "with Bend, the notes are faint, and the bend of the note under the mouse is lit");
+
+    // With Bend, a box from empty space picks the points it holds (ringed, read off the rendered pixels), and one of
+    // them dragged moves them together, one undo step, a step later and a row up (each held between its neighbors);
+    // Shift+click lets one go, the other then moving alone; Ctrl+A over the roll picks every point and Delete removes
+    // them, undoably.
+    click(view, rectCenter(detail::seqToolButton(2)));
+    view.mouseMove({600.0f, 40.0f}, {});
+    renderer.save(view, dir / "36v-seq-bend-unpicked.png");
+    const Point ringAt = at(6.0, 62.0); // a point picked is filled, and ringed (paintCurvePoint())
+    const int unringed = lit(renderer.pixel(ringAt));
+    view.mouseDown(at(3.5, 63.5), {});
+    view.mouseMove(at(5.0, 61.0), {});
+    view.mouseMove(at(6.5, 59.5), {});
+    const bool boxShot = renderer.save(view, dir / "36v-seq-bend-box.png");
+    view.mouseUp(at(6.5, 59.5), {});
+    view.mouseMove({600.0f, 40.0f}, {});
+    renderer.save(view, dir / "36v-seq-bend-picked.png");
+    const int ringed = lit(renderer.pixel(ringAt));
+    drag(view, at(6.0, 62.0), at(7.0, 63.0));
+    const bool together = nearly(px(0, 0), 1.0) && nearly(py(0, 0), 1.0) && nearly(px(0, 1), 3.0) &&
+                          nearly(py(0, 1), 3.0);
+    view.undo();
+    const bool back = nearly(px(0, 0), 0.0) && nearly(py(0, 0), 0.0) && nearly(px(0, 1), 2.0) && nearly(py(0, 1), 2.0);
+    click(view, at(4.0, 60.0), {true, false, false}); // the first let go
+    drag(view, at(6.0, 62.0), at(6.0, 63.0));
+    const bool alone = nearly(py(0, 0), 0.0) && nearly(py(0, 1), 3.0);
+    view.undo();
+    view.mouseMove(at(3.0, 70.0), {});
+    const bool all = view.seqKey(View::Key::SelectAll, false);
+    const bool removed = view.seqKey(View::Key::Delete, false) && count(0) == 0.0;
+    view.undo();
+    std::printf("      bend points: a ring %d picked, %d not\n", ringed, unringed);
+    check(boxShot && ringed > unringed + 30 && together && back && alone && all && removed && count(0) == 2.0,
+          "with Bend, a box picks bend points, moved together undoably; Shift+click lets one go, and Ctrl+A and Delete "
+          "remove them");
+
+    // A bend's point dragged past the roll's top scrolls the rows up, as a note dragged there does, the point going
+    // along, higher than the rows showed as it was grabbed.
+    {
+        const int lowWas = model.ui.seqLow, rows = static_cast<int>(std::floor(kSeqGrid.h / detail::kSeqRowH));
+        const int lowBefore = 66 - rows + 1; // the rows up to 66, the point at 62 near the top
+        model.ui.seqLow = lowBefore;
+        view.poll();
+        const int shownTop = lowBefore + rows - 1;
+        const Point grab{at(6.0, 62.0).x, kSeqGrid.y + kSeqGrid.h - (static_cast<float>(62 - lowBefore) + 0.5f) * rh};
+        click(view, grab); // the point picked alone
+        view.mouseDown(grab, {});
+        view.mouseMove({grab.x, kSeqGrid.y + 20.0f}, {});
+        view.mouseMove({grab.x, kSeqGrid.y - 20.0f}, {});
+        for (int i = 0; i < 60 && model.ui.seqLow < lowBefore + 10; ++i)
+            view.poll();
+        const int lowScrolled = model.ui.seqLow;
+        const double reached = 60.0 + py(0, 1);
+        view.mouseUp({grab.x, kSeqGrid.y - 20.0f}, {});
+        view.undo();
+        model.ui.seqLow = lowWas;
+        view.poll();
+        std::printf("      a bend's point dragged past the top: rows from %d (from %d), the point at %.1f (top row %d)\n",
+                    lowScrolled, lowBefore, reached, shownTop);
+        check(lowScrolled > lowBefore && reached > shownTop && nearly(py(0, 1), 2.0),
+              "a bend's point dragged past the roll's edge scrolls it, the point going along");
+    }
+}
+
+// The SEQ view's picks: notes past the pattern's end (its Length shortened, which keeps them) neither picked by Ctrl+A
+// nor moving the others by them, the arrow moving the one shown a step on; two notes quantized onto one place leaving
+// one of them; and a patch loaded letting go of what was picked, whose slots now hold the new patch's notes.
+// An effect taken out takes the MODS view's empty modulations onto its knobs with it (they lose their target, as a
+// removed source's do), so the next effect in its slot isn't modulated by them once they are given a source; undone,
+// they point at it again. The bin likewise.
+// A library scanned again as the plugin's is, as a folder goes or is renamed: its presets listed by folder and name.
+struct ScannedLibrary : FakeController {
+    void sortLibrary() {
+        std::stable_sort(library.begin(), library.end(), [](const PresetEntry &a, const PresetEntry &b) {
+            if (a.factory != b.factory)
+                return a.factory;
+            return std::tie(a.folder, a.name) < std::tie(b.folder, b.name);
+        });
+    }
+    bool renamePresetFolder(const std::string &from, const std::string &to) override {
+        FakeController::renamePresetFolder(from, to);
+        sortLibrary();
+        return true;
+    }
+    bool deletePresetFolder(const std::string &folder) override {
+        FakeController::deletePresetFolder(folder);
+        std::erase_if(library, [&](const PresetEntry &e) { return !e.factory && inFolder(e.folder, folder); });
+        return true;
+    }
+};
+
+// The browser's pick, its folder's presets moving along the list as a folder before them is deleted or renamed:
+// still the preset it was (Enter would load it), not whichever now sits at its place in the list.
+void testBrowserPickRescanned(const std::filesystem::path &, Renderer &) {
+    auto treeRow = [&](int row) { return Point{300.0f, 215.0f + row * 26.0f + 13.0f}; };
+    bool kept = true;
+    for (const bool rename : {false, true}) {
+        ScannedLibrary model;
+        model.library = {{"a1", "A", false, {}}, {"a2", "A", false, {}}, {"a3", "A", false, {}}, {"x", "Z", false, {}}};
+        model.folders = {"A", "Z"};
+        model.loadPresetAt(3); // Z/x
+        View view(model);
+        view.poll();
+        click(view, detail::kPresetName.center()); // the browser, on Z/x's folder: User opened, A and Z under it
+        click(view, treeRow(3));                   // Z
+        click(view, {620.0f, 132.0f + 13.0f});     // its x picked
+        const bool picked = view.browserShown() && view.browserPicked() == 3;
+        const std::vector<MenuItem> menu = view.contextMenu(treeRow(2)); // A
+        const bool offered = menu.size() == 5;
+        if (rename) {
+            view.menuCommand(offered ? menu[3].command : 0);
+            view.typeKey(View::Key::SelectAll);
+            type(view, "ZZ"); // after Z
+        } else {
+            view.menuCommand(offered ? menu[4].command : 0);
+        }
+        view.typeKey(View::Key::Enter);
+        if (!rename)
+            view.dialogKey(View::Key::Enter);
+        const int now = view.browserPicked();
+        const bool same = now >= 0 && now < static_cast<int>(model.library.size()) && model.library[now].name == "x" &&
+                          model.library[now].folder == "Z";
+        std::printf("      %s A: x picked at 3 before, at %d after\n", rename ? "renamed" : "deleted", now);
+        kept = kept && picked && offered && same;
+    }
+    check(kept, "the browser's pick stays on its preset as a folder before it is deleted or renamed");
+}
+
+void testFxEmptyMods(const std::filesystem::path &, Renderer &) {
+    FakeController model;
+    FxGraphModel graph(model);
+    const int slot = graph.addEffect(FxType::Chorus, -1, {});
+    const int other = graph.addEffect(FxType::Delay, -1, {});
+    const int rate = paramIndex(slot, FxParam::ChorusRate), time = paramIndex(other, FxParam::DelayTimeL);
+    model.ui.emptyMods = {{-1, rate}, {-1, time}};
+    {
+        UndoScope step(model);
+        graph.removeEffect(slot);
+    }
+    const bool lost = model.ui.emptyMods.size() == 2 && model.ui.emptyMods[0].second < 0 &&
+                      model.ui.emptyMods[1].second == time;
+    model.undo();
+    const bool back = model.ui.emptyMods.size() == 2 && model.ui.emptyMods[0].second == rate;
+    graph.clear();
+    const bool binned = model.ui.emptyMods.size() == 2 && model.ui.emptyMods[0].second < 0 &&
+                        model.ui.emptyMods[1].second < 0;
+    check(slot >= 0 && other >= 0 && lost && back && binned,
+          "an effect taken out takes the empty modulations onto its knobs with it, undoably, and the bin every one");
+}
+
+void testSeqPicks(const std::filesystem::path &, Renderer &) {
+    FakeController model;
+    model.set(paramIndex(SeqParam::Enabled), 1.0); // on: the SEQ view takes input only then
+    View view(model);
+    view.poll();
+    click(view, {308.0f, 116.0f}); // the SEQ tab
+    auto field = [&](int slot, SeqNoteParam f) { return model.value(seqNoteIndex(0, slot, f)); };
+    auto put = [&](int slot, double start, int pitch) {
+        model.set(seqNoteIndex(0, slot, SeqNoteParam::Start), start);
+        model.set(seqNoteIndex(0, slot, SeqNoteParam::Length), 1.0);
+        model.set(seqNoteIndex(0, slot, SeqNoteParam::Pitch), static_cast<double>(pitch));
+        model.set(seqNoteIndex(0, slot, SeqNoteParam::Velocity), 100.0 / 127.0);
+    };
+    auto load = [&] { // as a preset loaded has it: the roll fits its notes
+        model.clearHistory();
+        view.poll();
+    };
+    using detail::kSeqGrid;
+    const Point empty{kSeqGrid.x + kSeqGrid.w - 6.0f, kSeqGrid.y + 6.0f}; // the top row, at the bar's end: no note
+    // Two bars, notes on steps 2 and 20; then one bar, the note on 20 past its end.
+    model.set(paramIndex(0, SeqPatternParam::Length), 2.0);
+    put(0, 2.0, 60);
+    put(1, 20.0, 60);
+    load();
+    model.set(paramIndex(0, SeqPatternParam::Length), 1.0);
+    view.poll();
+    view.mouseMove(empty, {});
+    view.seqKey(View::Key::SelectAll, false);
+    view.seqKey(View::Key::Right, false);
+    const bool stepped = field(0, SeqNoteParam::Start) == 3.0 && field(1, SeqNoteParam::Start) == 20.0;
+    view.undo();
+    check(stepped && field(0, SeqNoteParam::Start) == 2.0,
+          "a note past the pattern's end isn't picked, and the arrow moves the notes shown a step on");
+
+    // Snap at 1/4: notes on 1 and 1.25 on one row both quantize onto 0, one of them left there.
+    model.layout().seqSnap = 1;
+    model.set(seqNoteIndex(0, 1, SeqNoteParam::Length), 0.0);
+    put(0, 1.0, 60);
+    put(1, 1.25, 60);
+    view.poll();
+    view.seqKey(View::Key::SelectAll, false);
+    int command = -1;
+    for (const MenuItem &item : view.contextMenu(empty))
+        if (item.label == tr(Str::MenuSeqQuantize))
+            command = item.command;
+    view.menuCommand(command);
+    int onZero = 0;
+    for (int slot = 0; slot < kSeqNotes; ++slot)
+        onZero += field(slot, SeqNoteParam::Length) > 0.0 && field(slot, SeqNoteParam::Start) == 0.0;
+    view.undo();
+    check(command >= 0 && onZero == 1 && field(0, SeqNoteParam::Start) == 1.0 && field(1, SeqNoteParam::Start) == 1.25,
+          "two notes quantized onto one place leave one of them there, undoably");
+
+    // A note picked, then another patch loaded whose note sits in the same slot: Delete leaves it alone.
+    model.set(seqNoteIndex(0, 1, SeqNoteParam::Length), 0.0);
+    view.poll();
+    view.seqKey(View::Key::SelectAll, false);
+    put(0, 6.0, 64);
+    load();
+    view.mouseMove(empty, {});
+    const bool taken = view.seqKey(View::Key::Delete, false);
+    check(!taken && field(0, SeqNoteParam::Length) == 1.0,
+          "a patch loaded lets go of the notes picked, whose slots now hold its own");
+}
+
 void testSeqCurvePick(const std::filesystem::path &dir, Renderer &renderer) {
     FakeController model;
+    model.set(paramIndex(SeqParam::Enabled), 1.0); // on: the view isn't dimmed, as the pixels read below need
     View view(model);
     using detail::kSeqGrid;
     view.poll();
@@ -3810,11 +5492,11 @@ void testSeqCurvePick(const std::filesystem::path &dir, Renderer &renderer) {
     const Modifiers shift{true, false, false};
     auto lit = [](uint32_t c) { return ((c >> 16 & 255) + (c >> 8 & 255) + (c & 255)) / 3; };
 
-    // With Select, a box over the 2nd and 3rd: ringed (a pixel on the ring, left of each point, read off the rendered
-    // pixels), the 4th not.
+    // With Select, a box over the 2nd and 3rd: ringed (a pixel on the ring, above each point, clear of the curve, read
+    // off the rendered pixels), the 4th not.
     view.mouseMove(bendAt(14.5, 0.9), {});
     renderer.save(view, dir / "36p-seq-curve-unpicked.png");
-    auto ring = [&](int i) { return Point{bendAt(xs[i], ys[i]).x - 6.0f, bendAt(xs[i], ys[i]).y}; };
+    auto ring = [&](int i) { return Point{bendAt(xs[i], ys[i]).x, bendAt(xs[i], ys[i]).y - 7.0f}; };
     const uint32_t before = lit(renderer.pixel(ring(1)));
     view.mouseDown(bendAt(4.0, 0.9), {});
     view.mouseMove(bendAt(6.0, 0.0), {});
@@ -3847,8 +5529,8 @@ void testSeqCurvePick(const std::filesystem::path &dir, Renderer &renderer) {
     const bool three = nearly(cy(0), -0.25) && nearly(cy(1), 0.25) && nearly(cy(2), -0.75) && nearly(cy(3), 0.0);
     view.undo();
     // With Draw, a point picked dragged moves the others too.
-    const Point selectTool = rectCenter(Rect{detail::kSeqTools.x, detail::kSeqTools.y, 30.0f, detail::kSeqTools.h});
-    click(view, {selectTool.x + 30.0f, selectTool.y}); // Draw
+    const Point selectTool = rectCenter(detail::seqToolButton(0));
+    click(view, rectCenter(detail::seqToolButton(1))); // Draw
     click(view, bendAt(14.5, 0.9) , {}); // a point put down there, picked alone, then taken away again
     view.undo();
     view.mouseMove(bendAt(5.0, 0.0), {});
@@ -3896,6 +5578,999 @@ void testSeqCurvePick(const std::filesystem::path &dir, Renderer &renderer) {
 // pick how a click works and whether points snap; its full-size button opens the shape over the panels, greying the
 // card's editor out until it closes, and its own collapse button, another shape or folding takes the card back to
 // its size; collapsing the modulation panel leaves it widened.
+// A Curve source's loop and its Sustain, as the editor works them. Its card's five clock modes, Sustain last, under the
+// sync switch, where an LFO's four leave its Unipolar switch; its Rate shown and typed as the curve's length while it
+// plays its curve once from each note; its loop's bar on a strip over its plot, in the full-size editor and in the
+// widened card, dragged as the SEQ view's loop, on the grid's columns; what the clock mode doesn't play dimmed; its
+// points' Set as Loop Start and Set as Loop End; its places read as times, beats or a share of the cycle.
+void testCurveLoop(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    model.layout().shapeGridX = 16; // the loop's columns below
+    View view(model);
+    model.values[paramIndex(0, SourceParam::Type)] = static_cast<double>(SourceType::Curve);
+    model.values[paramIndex(1, SourceParam::Type)] = static_cast<double>(SourceType::Lfo);
+    view.poll();
+    const int sustain = paramIndex(0, SourceParam::CurveSustain), oneShot = paramIndex(0, SourceParam::OneShot);
+    const int loopStart = paramIndex(0, SourceParam::LoopStart), loopEnd = paramIndex(0, SourceParam::LoopEnd);
+    auto loopIs = [&](double start, double end) {
+        return std::abs(model.value(loopStart) - start) < 1e-9 && std::abs(model.value(loopEnd) - end) < 1e-9;
+    };
+    // Its clock modes, a list where an LFO's shape list is: a pick from it sets the switches, one undo step; its arrows
+    // step along it, round its ends, and the wheel over it too; no tooltip under it, as an LFO's shape list has none
+    // (read off the rendered pixels). Its Unipolar switch under the sync button, as an LFO's; the row under the list clear (a click
+    // there sets nothing, and its face is the card's, read off the rendered pixels). An LFO card beside it keeps its
+    // four clock buttons and its Unipolar switch.
+    pickClock(view, 0, LfoClock::OneShot);
+    const bool picked = model.value(oneShot) == 1.0 && model.value(sustain) == 0.0;
+    pickClock(view, 0, LfoClock::Sustain);
+    const bool sustained = model.value(sustain) == 1.0 && model.value(oneShot) == 0.0;
+    view.undo();
+    const bool undone = model.value(sustain) == 0.0 && model.value(oneShot) == 1.0;
+    click(view, clockArrow(0, 1));
+    const bool stepped = model.value(sustain) == 1.0 && model.value(oneShot) == 0.0;
+    click(view, clockArrow(0, 1)); // round the end, to Retrigger
+    const bool round = model.value(sustain) == 0.0 && model.value(oneShot) == 0.0 &&
+                       model.value(paramIndex(0, SourceParam::Free)) == 0.0 &&
+                       model.value(paramIndex(0, SourceParam::Anchor)) == 0.0;
+    click(view, clockArrow(0, -1)); // and back
+    view.wheel(shapeButton(0), -1.0f, {});
+    const bool wheeled = model.value(oneShot) == 1.0 && model.value(sustain) == 0.0;
+    view.wheel(shapeButton(0), 1.0f, {});
+    view.wheel(shapeButton(0), 1.0f, {}); // held at the list's end
+    const bool held = model.value(sustain) == 1.0;
+    pickClock(view, 0, LfoClock::Retrigger);
+    const bool retriggered = model.value(sustain) == 0.0 && model.value(oneShot) == 0.0;
+    click(view, curveUnipolarToggle(0));
+    const bool unipolar = model.value(paramIndex(0, SourceParam::Unipolar)) == 1.0;
+    view.undo();
+    const bool polarUndone = model.value(paramIndex(0, SourceParam::Unipolar)) == 0.0;
+    const int sync = paramIndex(0, SourceParam::Sync);
+    const double syncWas = model.value(sync);
+    click(view, curveSyncToggle(0));
+    const bool syncFlipped = model.value(sync) != syncWas;
+    view.undo();
+    const bool clear = model.value(sync) == syncWas && model.value(sustain) == 0.0 && model.value(oneShot) == 0.0;
+    // Its Slew, a knob as its Length and Phase are, beside them, Off to begin with: dragged up, a lag, one undo step.
+    const int slew = paramIndex(0, SourceParam::CurveSlew);
+    const Point slewKnob = curveKnob(0, 2);
+    const bool slewOff = model.value(slew) == 0.0;
+    drag(view, slewKnob, {slewKnob.x, slewKnob.y - 30.0f});
+    const bool slewed = model.value(slew) > 0.0;
+    view.undo();
+    const bool slewUndone = model.value(slew) == 0.0;
+    pickLfoClock(view, 1, LfoClock::OneShot);
+    click(view, unipolarToggle(1));
+    const bool lfoKept = model.value(paramIndex(1, SourceParam::OneShot)) == 1.0 &&
+                         model.value(paramIndex(1, SourceParam::Unipolar)) == 1.0 &&
+                         model.value(paramIndex(1, SourceParam::CurveSustain)) == 0.0;
+    const Point under{shapeButton(0).x, 617.0f + 11.0f + 6.0f + 11.0f};
+    view.mouseMove(shapeButton(0), {});
+    renderer.save(view, dir / "10h-curve-clock-tip.png");
+    const uint32_t tip = renderer.pixel(under);
+    view.mouseMove({600.0f, 328.0f}, {});
+    renderer.save(view, dir / "10h-curve-card.png");
+    const bool noTip = tip == renderer.pixel(under);
+    pickClock(view, 0, LfoClock::OneShot);
+    view.mouseMove(shapeButton(0), {});
+    click(view, shapeButton(0));
+    const bool listShot = renderer.save(view, dir / "10h-curve-clock-list.png");
+    click(view, {600.0f, 328.0f}); // closes it
+    pickClock(view, 0, LfoClock::Retrigger);
+    check(picked && sustained && undone && stepped && round && wheeled && held && retriggered,
+          "a Curve card's clock modes are a list: a pick, its arrows and the wheel set the mode, each one undo step");
+    check(unipolar && polarUndone && syncFlipped && clear && slewOff && slewed && slewUndone && lfoKept && noTip &&
+              listShot,
+          "a Curve card has its sync and Unipolar switches under its clock list and its Length, Phase and Slew knobs "
+          "alike beside it, its list showing no tooltip; an LFO card picks its clock mode from its own list, its "
+          "Unipolar switch beside it");
+
+    // Its Rate, unsynced, reads as the curve's length while it plays it once from each note, and takes one typed (a rate
+    // in Hz too); retriggered, a rate.
+    model.set(paramIndex(0, SourceParam::Sync), 0.0);
+    model.set(paramIndex(0, SourceParam::Rate), normFromRate(1.0 / 1.2));
+    view.poll();
+    auto menuEntry = [&](Point at, const std::string &label) {
+        for (const MenuItem &item : view.contextMenu(at))
+            if (item.label == label)
+                return item.command;
+        return -1;
+    };
+    auto shown = [&] { // the Rate as typing it starts
+        view.menuCommand(menuEntry(curveKnob(0, 0), tr(Str::MenuEditValue)));
+        const std::string text = view.copyText(false);
+        view.endTyping(false);
+        return text;
+    };
+    const std::string asRate = shown();
+    pickClock(view, 0, LfoClock::Sustain);
+    const std::string asLength = shown();
+    auto typeRate = [&](const char *text) {
+        view.menuCommand(menuEntry(curveKnob(0, 0), tr(Str::MenuEditValue)));
+        type(view, text);
+        view.typeKey(View::Key::Enter);
+        return sweepRateHz(model.value(paramIndex(0, SourceParam::Rate)));
+    };
+    const double typedLength = typeRate("1.5 s"), typedMs = typeRate("800 ms"), typedHz = typeRate("2 Hz");
+    pickClock(view, 0, LfoClock::OneShot);
+    const std::string oneShotShown = shown();
+    std::printf("      a Curve's Rate: %s retriggered, %s in Sustain; typed 1.5 s: %.3f Hz, 800 ms: %.3f Hz, "
+                "2 Hz: %.3f Hz; one-shot %s\n",
+                asRate.c_str(), asLength.c_str(), typedLength, typedMs, typedHz, oneShotShown.c_str());
+    check(asRate == "0.83 Hz" && asLength == "1.20 s" && std::abs(typedLength - 1.0 / 1.5) < 1e-6 &&
+              std::abs(typedMs - 1.25) < 1e-6 && std::abs(typedHz - 2.0) < 1e-6 && oneShotShown == "500.0 ms",
+          "a Curve's Rate reads and takes a length in One-Shot and Sustain, unsynced, and a rate otherwise");
+
+    // Its places read as times unsynced, looped too (along a cycle of its Rate), in bars and beats synced, and as a
+    // share of the cycle standing still at 0 Hz.
+    {
+        ModulationModel mods(model);
+        model.set(paramIndex(0, SourceParam::Rate), normFromRate(1.0 / 1.2));
+        const std::string seconds = mods.curvePlace(0, 0.25, false), secondsBrief = mods.curvePlace(0, 0.25, true);
+        model.set(paramIndex(0, SourceParam::Sync), 1.0);
+        int whole = 0;
+        for (int d = static_cast<int>(kSlowestDivision); d < kDivisions; ++d)
+            if (divisionName(d) == std::string("1/1"))
+                whole = d;
+        model.set(paramIndex(0, SourceParam::Division), whole);
+        const std::string beats = mods.curvePlace(0, 0.3125, false), beat = mods.curvePlace(0, 0.25, true);
+        model.set(paramIndex(0, SourceParam::Sync), 0.0);
+        model.set(oneShot, 0.0);
+        const std::string looped = mods.curvePlace(0, 0.31, false);
+        model.set(paramIndex(0, SourceParam::Rate), 0.0);
+        const std::string share = mods.curvePlace(0, 0.31, false);
+        std::printf("      a Curve's places: %s (%s), %s (%s), %s, %s\n", seconds.c_str(), secondsBrief.c_str(),
+                    beats.c_str(), beat.c_str(), looped.c_str(), share.c_str());
+        check(seconds == "0.30 s" && secondsBrief == "0.3 s" && beats == "1.2.2" && beat == "1.2" &&
+                  looped == "0.37 s" && share == "31.0 %",
+              "a Curve's places read as times unsynced, looped too, in bars and beats synced, and as a share at 0 Hz");
+    }
+    model.set(paramIndex(0, SourceParam::Rate), normFromRate(1.0 / 1.2));
+    view.poll();
+
+    // The full-size editor: its title row's clock list, as its card's but opening under its own button, its Unipolar
+    // and sync switches and its Rate.
+    click(view, lfoDisplay(0));
+    click(view, wideButton(0, 2));
+    const Rect titleList = kTitleList; // after its name
+    auto titleClock = [&](int mode) {
+        click(view, titleList.center());
+        click(view, detail::listMenuItem(titleList, detail::kCurveModes, mode).center());
+        view.mouseMove({600.0f, 500.0f}, {});
+    };
+    titleClock(static_cast<int>(LfoClock::Sustain));
+    const bool titleSustain = model.value(sustain) == 1.0;
+    titleClock(static_cast<int>(LfoClock::Retrigger));
+    const bool titleRetrigger = model.value(sustain) == 0.0 && model.value(oneShot) == 0.0;
+    // Its list alone opens, not its card's too: One-Shot's place in the card's list takes nothing.
+    click(view, titleList.center());
+    const Rect cardList = detail::lfoShapeButton(0);
+    click(view, detail::listMenuItem(cardList, detail::kCurveModes, static_cast<int>(LfoClock::OneShot)).center());
+    const bool titleOwn = model.value(oneShot) == 0.0;
+    const int titlePolarity = paramIndex(0, SourceParam::Unipolar);
+    const double wasUnipolar = model.value(titlePolarity);
+    click(view, {289.0f + kTitleDx, 152.0f}); // its Unipolar switch
+    const bool titleUnipolar = model.value(titlePolarity) == 1.0 - wasUnipolar;
+    view.undo();
+    click(view, {317.0f + kTitleDx, 152.0f}); // its sync switch
+    const bool titleSync = model.value(paramIndex(0, SourceParam::Sync)) == 1.0;
+    view.undo();
+    // Its knobs after Rate, as on its card: Phase and Slew, each taking the wheel.
+    auto wheelTakes = [&](Point at, int param) {
+        const double was = model.value(param);
+        view.wheel(at, 1.0f, {});
+        const bool moved = model.value(param) != was;
+        view.undo();
+        return moved && model.value(param) == was;
+    };
+    const bool titlePhase = wheelTakes({478.0f + kTitleDx, 152.0f}, paramIndex(0, SourceParam::Phase));
+    const bool titleSlew = wheelTakes({574.0f + kTitleDx, 152.0f}, paramIndex(0, SourceParam::CurveSlew));
+    std::printf("      title row: %d %d %d %d %d %d %d\n", titleSustain, titleRetrigger, titleOwn, titleUnipolar,
+                titleSync, titlePhase, titleSlew);
+    check(titleSustain && titleRetrigger && titleOwn && titleUnipolar && titleSync && titlePhase && titleSlew,
+          "a Curve's full-size editor's title row sets its clock from its list, opening under it, its Unipolar and "
+          "sync, and its Phase and Slew");
+
+    // While the card's Phase knob is held, a line across the plot where notes would start the curve (at 30 %), in the
+    // full-size editor and, that closed, in the widened card (read off the rendered pixels, low on the plot, clear of
+    // the curve and the grid's lines), gone once it is let go.
+    {
+        const int phase = paramIndex(0, SourceParam::Phase);
+        const double phaseBefore = model.value(phase);
+        model.set(phase, 0.3);
+        view.poll();
+        const Point knob = curveKnob(0, 1);
+        auto whileHeld = [&](Point at, const char *name) {
+            view.mouseDown(knob, {});
+            renderer.save(view, dir / name);
+            const uint32_t line = renderer.pixel(at);
+            view.mouseUp(knob, {});
+            view.mouseMove({600.0f, 500.0f}, {});
+            renderer.save(view, dir / "10h-curve-phase-let-go.png");
+            return line != renderer.pixel(at);
+        };
+        // Let go, a faint dashed line stays there: some of its column differs from the plot at Phase 0.
+        auto column = [&](Point at) {
+            std::vector<uint32_t> pixels;
+            for (float dy = -30.0f; dy <= 30.0f; dy += 1.0f)
+                pixels.push_back(renderer.pixel({at.x, at.y + dy}));
+            return pixels;
+        };
+        renderer.save(view, dir / "10h-curve-phase-dashed.png");
+        const std::vector<uint32_t> dashed = column(shapeAt(0.3, -0.5));
+        model.set(phase, 0.0);
+        view.poll();
+        renderer.save(view, dir / "10h-curve-phase-none.png");
+        const bool faint = column(shapeAt(0.3, -0.5)) != dashed;
+        model.set(phase, 0.3);
+        view.poll();
+        const bool inEditor = whileHeld(shapeAt(0.3, -0.8), "10h-curve-phase-held.png");
+        click(view, kShapeDone);
+        const Point inCard{cardShapeAt(0, 0.3, -0.8).x - 0.5f, cardShapeAt(0, 0.3, -0.8).y};
+        const bool inWideCard = whileHeld(inCard, "10h-curve-phase-held-card.png");
+        click(view, wideButton(0, 2)); // the full-size editor again, for what follows
+        model.set(phase, phaseBefore);
+        view.poll();
+        std::printf("      the phase line: %d faint, %d in the editor, %d in the card\n", faint, inEditor, inWideCard);
+        check(faint && inEditor && inWideCard && model.value(phase) == phaseBefore,
+              "a Curve's Phase shows as a faint dashed line where notes start it, a solid one while its knob is held, "
+              "in the full-size editor and in its widened card (read off the rendered pixels)");
+    }
+
+    // Its loop's strip over the plot, on 16 columns: an end dragged sizes it, the start too, its middle moves it as long
+    // as it is, a drag outside it draws a new one, its ends stay a column apart, and a double-click loops the whole
+    // curve again; each one undo step.
+    auto stripAt = [](double x) { return Point{shapeAt(x, 0.0).x, 180.0f}; };
+    drag(view, stripAt(1.0), stripAt(0.76));
+    const bool end = loopIs(0.0, 0.75);
+    drag(view, stripAt(0.0), stripAt(0.24));
+    const bool start = loopIs(0.25, 0.75);
+    view.undo();
+    const bool oneStep = loopIs(0.0, 0.75);
+    view.redo();
+    drag(view, stripAt(0.5), stripAt(0.63));
+    const bool moved = loopIs(0.375, 0.875);
+    drag(view, stripAt(0.0625), stripAt(0.19));
+    const bool drawn = loopIs(0.0625, 0.1875);
+    drag(view, stripAt(0.1875), stripAt(0.0));
+    const bool apart = loopIs(0.0625, 0.125);
+    view.doubleClick(stripAt(0.5), {});
+    const bool whole = loopIs(0.0, 1.0);
+    view.undo();
+    const bool wholeUndone = loopIs(0.0625, 0.125);
+    // The cursors: moving over the loop, left and right over an end or outside it.
+    model.set(loopStart, 0.25);
+    model.set(loopEnd, 0.5);
+    view.poll();
+    view.mouseMove(stripAt(0.375), {});
+    const bool moveCursor = view.cursor() == CursorKind::Move;
+    view.mouseMove(stripAt(0.5), {});
+    const bool endCursor = view.cursor() == CursorKind::Horizontal;
+    view.mouseMove(stripAt(0.8), {});
+    const bool outCursor = view.cursor() == CursorKind::Horizontal;
+    std::printf("      the loop's strip: %d %d %d %d %d %d %d %d, cursors %d %d %d\n", end, start, oneStep, moved, drawn,
+                apart, whole, wholeUndone, moveCursor, endCursor, outCursor);
+    check(end && start && oneStep && moved && drawn && apart && whole && wholeUndone,
+          "a Curve's loop is set on its strip as the SEQ view's loop is, on the grid's columns, each drag one undo step");
+    check(moveCursor && endCursor && outCursor, "the loop's strip shows moving over the loop, left and right elsewhere");
+
+    // With Shift held, and again with Ctrl, a drag on the strip goes off the columns, where the mouse is: an end, the
+    // loop's middle (as far as the mouse goes) and a new loop, each one undo step, the ends kept 1/256 apart.
+    auto freeDrag = [&](Point from, Point to, Modifiers mods) {
+        view.mouseDown(from, mods);
+        view.mouseMove({(from.x + to.x) * 0.5f, (from.y + to.y) * 0.5f}, mods);
+        view.mouseMove(to, mods);
+        view.mouseUp(to, mods);
+    };
+    auto loopNear = [&](double start, double end) {
+        return std::abs(model.value(loopStart) - start) < 1e-4 && std::abs(model.value(loopEnd) - end) < 1e-4;
+    };
+    const Modifiers shift{true, false, false}, ctrl{false, true, false};
+    freeDrag(stripAt(0.5), stripAt(0.61), shift);
+    const bool freeEnd = loopNear(0.25, 0.61);
+    view.undo();
+    const bool freeUndone = loopIs(0.25, 0.5);
+    freeDrag(stripAt(0.25), stripAt(0.33), ctrl);
+    const bool freeStart = loopNear(0.33, 0.5);
+    freeDrag(stripAt(0.4), stripAt(0.47), shift);
+    const bool freeMoved = loopNear(0.40, 0.57);
+    freeDrag(stripAt(0.8), stripAt(0.93), ctrl);
+    const bool freeDrawn = loopNear(0.8, 0.93);
+    freeDrag(stripAt(0.93), stripAt(0.7), shift);
+    const bool freeApart = loopNear(0.8, 0.8 + 1.0 / 256.0);
+    std::printf("      free drags: %d %d %d %d %d %d, loop %.4f to %.4f\n", freeEnd, freeUndone, freeStart, freeMoved,
+                freeDrawn, freeApart, model.value(loopStart), model.value(loopEnd));
+    check(freeEnd && freeUndone && freeStart && freeMoved && freeDrawn && freeApart,
+          "with Shift or Ctrl held, a Curve's loop and its ends drag off the grid's columns, each one undo step");
+    model.set(loopStart, 0.25);
+    model.set(loopEnd, 0.5);
+    view.poll();
+
+    // What the mode doesn't play dimmed (read off the rendered pixels): past the loop retriggered, either side of it
+    // free, nothing in Sustain; no bar one-shot, whose drag on the strip sets nothing.
+    const Point after = shapeAt(0.8, 0.7), before = shapeAt(0.1, 0.7);
+    const Point bar{stripAt(0.375).x, 177.0f}; // on the bar, along the strip's top
+    view.mouseMove({600.0f, 500.0f}, {});
+    renderer.save(view, dir / "10h-curve-loop-retrigger.png");
+    const uint32_t retriggerAfter = renderer.pixel(after), retriggerBefore = renderer.pixel(before),
+                   retriggerBar = renderer.pixel(bar);
+    titleClock(static_cast<int>(LfoClock::Free));
+    renderer.save(view, dir / "10h-curve-loop-free.png");
+    const uint32_t freeBefore = renderer.pixel(before);
+    titleClock(static_cast<int>(LfoClock::Sustain));
+    renderer.save(view, dir / "10h-curve-loop-sustain.png");
+    const uint32_t sustainAfter = renderer.pixel(after), sustainBefore = renderer.pixel(before);
+    titleClock(static_cast<int>(LfoClock::OneShot));
+    renderer.save(view, dir / "10h-curve-loop-one-shot.png");
+    const uint32_t oneShotAfter = renderer.pixel(after), oneShotBar = renderer.pixel(bar);
+    drag(view, stripAt(0.5), stripAt(0.75));
+    const bool noBar = loopIs(0.25, 0.5);
+    check(retriggerAfter != sustainAfter && retriggerBefore == sustainBefore && freeBefore != retriggerBefore &&
+              oneShotAfter == sustainAfter && oneShotBar != retriggerBar && noBar,
+          "a Curve's full-size editor dims what its clock mode doesn't play, and has no loop bar one-shot (read off "
+          "the rendered pixels)");
+
+    // A point's menu: Set as Loop Start and End, exactly at the point (off the grid too), each one undo step, left out
+    // where that end would cross the other; Delete point as before.
+    titleClock(static_cast<int>(LfoClock::Sustain));
+    view.doubleClick(shapeAt(0.37, 0.0), {}); // a point off the grid, the second of three
+    const double pointX = model.value(shapePointIndex(0, 1, PointField::X));
+    auto labels = [&](Point at) {
+        std::vector<std::string> found;
+        for (const MenuItem &item : view.contextMenu(at))
+            found.push_back(item.label);
+        return found;
+    };
+    view.menuCommand(menuEntry(shapeAt(pointX, 0.0), tr(Str::MenuSetLoopEnd)));
+    const bool setEnd = loopIs(0.25, pointX);
+    view.menuCommand(menuEntry(shapeAt(0.0, -1.0), tr(Str::MenuSetLoopStart))); // the first point
+    const bool setStart = loopIs(0.0, pointX);
+    view.undo();
+    const bool startUndone = loopIs(0.25, pointX);
+    const std::vector<std::string> onEnd = labels(shapeAt(pointX, 0.0)); // the loop's end: no Set as Loop Start
+    const std::vector<std::string> first = labels(shapeAt(0.0, -1.0));  // left of its start: no Set as Loop End
+    // Then Copy Shape, and Paste Shape while a shape is copied, as over any shape.
+    std::vector<std::string> wanted{tr(Str::MenuSetLoopEnd), "", tr(Str::MenuDeletePoint), "", tr(Str::MenuCopyShape)};
+    std::vector<std::string> firstWanted{tr(Str::MenuSetLoopStart), "", tr(Str::MenuCopyShape)};
+    if (!shapeClipboard().empty())
+        for (std::vector<std::string> *list : {&wanted, &firstWanted})
+            list->push_back(tr(Str::MenuPasteShape));
+    std::printf("      a point's menu: %zu entries at the loop's end, %zu on the first point; loop %.4f to %.4f\n",
+                onEnd.size(), first.size(), model.value(loopStart), model.value(loopEnd));
+    check(setEnd && setStart && startUndone && onEnd == wanted && first == firstWanted,
+          "a Curve's point's menu sets the loop's start or end exactly there, undoably, and leaves out what would cross");
+    // Stored the other way round, as a state may hold it (the loop 0.1 to 0.9): Set as Loop Start moves its start,
+    // both ends written in order.
+    {
+        const double startWas = model.value(loopStart), endWas = model.value(loopEnd);
+        model.set(loopStart, 0.9);
+        model.set(loopEnd, 0.1);
+        view.poll();
+        view.menuCommand(menuEntry(shapeAt(pointX, 0.0), tr(Str::MenuSetLoopStart)));
+        const bool reversedStart = loopIs(pointX, 0.9);
+        view.undo();
+        const bool reversedUndone = loopIs(0.9, 0.1);
+        model.set(loopStart, startWas);
+        model.set(loopEnd, endWas);
+        view.poll();
+        check(reversedStart && reversedUndone,
+              "Set as Loop Start on a loop stored the other way round moves its start, undoably");
+    }
+    view.mouseMove(shapeAt(pointX, 0.0), {});
+    check(renderer.save(view, dir / "10h-curve-editor-sustain.png"), "render a Curve's full-size editor in Sustain");
+
+    // The widened card: its loop's strip along the top of its plot, its end dragged and a double-click looping the
+    // whole curve again; no strip one-shot.
+    click(view, kShapeDone);
+    auto cardStripAt = [](double x) { return Point{cardX(0) + 281.0f + static_cast<float>(x) * 264.0f, 605.0f}; };
+    model.set(loopStart, 0.25);
+    model.set(loopEnd, 0.5);
+    view.poll();
+    drag(view, cardStripAt(0.5), cardStripAt(0.74));
+    const bool cardEnd = loopIs(0.25, 0.75);
+    view.mouseMove(cardShapeAt(0, 0.5, 1.0), {});
+    const bool cardShot = renderer.save(view, dir / "10h-curve-card-sustain.png");
+    view.doubleClick(cardStripAt(0.5), {});
+    const bool cardWhole = loopIs(0.0, 1.0);
+    pickClock(view, 0, LfoClock::OneShot);
+    model.set(loopEnd, 0.5);
+    view.poll();
+    drag(view, cardStripAt(0.5), cardStripAt(0.74));
+    const bool cardNoBar = loopIs(0.0, 0.5);
+    check(cardEnd && cardShot && cardWhole && cardNoBar,
+          "a widened Curve card's loop is set on a strip along its plot's top, and has none one-shot");
+
+    // Let go in Sustain, a Curve's dot keeps to its curve, as an envelope's does, and a dashed line across shows the
+    // level it puts out (read off the rendered pixels): what it carries on top of the curve moves the line, not the dot.
+    pickClock(view, 0, LfoClock::Sustain);
+    view.mouseMove({600.0f, 328.0f}, {});
+    auto get = [&model](int index) { return model.value(index); };
+    const Point onCurve = cardShapeAt(0, 0.6, shapeValue(get, 0, 0.6));
+    auto released = [&](float offset, const char *name) {
+        model.live.voices = 1;
+        model.live.lfoPhases[0] = 0.6f;
+        model.live.lfoRates[0] = 0.0f;
+        model.live.lfoLeft = 1u;
+        model.live.lfoOffsets[0] = offset;
+        view.poll();
+        renderer.save(view, dir / name);
+        std::vector<uint32_t> row; // along where the line goes for a level of -0.2, left of the curve's dot
+        for (double x = 0.05; x < 0.25; x += 0.01)
+            row.push_back(renderer.pixel(cardShapeAt(0, x, -0.2)));
+        return std::pair{renderer.pixel(onCurve), row};
+    };
+    const auto [dotOn, rowOn] = released(0.0f, "10h-curve-card-on-curve.png");
+    const float lower = static_cast<float>(-0.2 - shapeValue(get, 0, 0.6));
+    const auto [dotOff, rowOff] = released(lower, "10h-curve-card-released.png");
+    model.live = {};
+    view.poll();
+    check(dotOn == dotOff && rowOn != rowOff,
+          "a Curve let go in Sustain keeps its dot on its curve, a line across showing the level it puts out");
+}
+
+// An operator's drawn envelope on its ENVELOPE tab: ADSR | Curve switching to it in one undo step, drawn from its AHDSR
+// the first time (and not again once drawn); One-Shot | Sustain; its sync switch, its Length knob then setting its note
+// value; its loop's bar on the tab's display dragged, one undo step; the newest voice's dot on it (read off the
+// rendered pixels); and the pencil opening its full-size editor, which a view tab closes.
+// An operator's Rate/Level envelope: the ENVELOPE tab's third mode button picking it in one undo step, the wheel over
+// the modes held at their ends, its display drawing it where the AHDSR's was (read off the rendered pixels), its rates'
+// and levels' knobs in two rows, a column a segment (R2's lighting segment 2 under the mouse, read off the rendered
+// pixels, and dragged, one undo step; L4's turned), a breakpoint dragged setting its level up and down and its rate
+// across in one undo step, a click on a breakpoint changing nothing, and the display between two breakpoints lighting
+// their segment under the mouse, a click there changing nothing.
+void testOpEnvRates(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    model.ui.opTab = InspectorTab::Envelope;
+    auto rateOf = [](int k) { return paramIndex(0, static_cast<OpParam>(static_cast<int>(OpParam::EnvRate1) + k)); };
+    auto levelOf = [](int k) { return paramIndex(0, static_cast<OpParam>(static_cast<int>(OpParam::EnvLevel1) + k)); };
+    const int mode = paramIndex(0, OpParam::EnvMode);
+    const double rates[] = {70.0, 45.0, 40.0, 55.0}, levels[] = {99.0, 80.0, 70.0, 0.0};
+    for (int k = 0; k < 4; ++k) {
+        model.set(rateOf(k), rates[k]);
+        model.set(levelOf(k), levels[k]);
+    }
+    view.poll();
+    view.mouseMove({600.0f, 468.0f}, {});
+    renderer.save(view, dir / "3h-env-rates-adsr.png");
+    auto plotPixels = [&] {
+        std::vector<uint32_t> pixels;
+        const Rect plot = detail::kOpRatePlot;
+        for (float y = plot.y + 4.0f; y < plot.bottom() - 4.0f; y += 3.0f)
+            for (float x = plot.x + 4.0f; x < plot.right() - 4.0f; x += 3.0f)
+                pixels.push_back(renderer.pixel({x, y}));
+        return pixels;
+    };
+    const std::vector<uint32_t> adsr = plotPixels();
+    click(view, detail::opEnvModeButton(2).center());
+    view.mouseMove({600.0f, 468.0f}, {});
+    const bool shot = renderer.save(view, dir / "3h-env-rates.png");
+    const bool picked = model.value(mode) == static_cast<double>(OpEnvMode::Rates);
+    const bool drawn = plotPixels() != adsr;
+    RateEnvelope::Settings settings;
+    for (int k = 0; k < 4; ++k) {
+        settings.rates[k] = rates[k];
+        settings.levels[k] = levels[k];
+    }
+    const RateShape shape = rateShapeOf(settings, detail::kOpRatePlot);
+    // While a note plays, a dot where the newest voice is along it: half way to L2, then held at L3, then let go.
+    bool dots = true;
+    Point held;
+    dots = shape.dotAt(3.0, held) && held.x == shape.rise.back().x && held.y == shape.rise.back().y; // under L3's handle
+    for (const float at : {1.5f, 4.5f}) {
+        Point dot;
+        if (!shape.dotAt(at, dot)) {
+            dots = false;
+            continue;
+        }
+        const uint32_t before = renderer.pixel(dot);
+        model.live.voices = 1;
+        model.live.opEnvPhase[0] = at;
+        model.live.opEnvLevels[0] = 0.5f;
+        view.poll();
+        renderer.save(view, dir / (at == 1.5f ? "3h-env-rates-dot.png" : "3h-env-rates-dot-later.png"));
+        dots = dots && renderer.pixel(dot) != before && levelOf(renderer.pixel(dot)) > 180;
+        model.live.voices = 0;
+        model.live.opEnvPhase[0] = -1.0f;
+        view.poll();
+        renderer.save(view, dir / "3h-env-rates.png");
+    }
+    // A segment lit behind on the display (read off the rendered pixels, low in the segment, under the curve and clear
+    // of the readout at the display's top right).
+    auto litAt = [&](int k) {
+        const float from = k == 0 ? detail::kOpRatePlot.x : shape.points[k - 1].x;
+        return renderer.pixel({std::round(0.5f * (from + shape.points[k].x)),
+                               detail::kOpRateDisplay.y + detail::kOpRateDisplay.h - 6.0f});
+    };
+    const uint32_t unlit2 = litAt(1), unlit3 = litAt(2);
+    // R2's knob, in the rates' row under segment 2's number: under the mouse it lights segment 2; dragged down slower,
+    // one undo step.
+    const Point knob = detail::opRateKnob(1, 0);
+    view.mouseMove(knob, {});
+    renderer.save(view, dir / "3h-env-rates-knob.png");
+    const bool knobLit = litAt(1) != unlit2 && litAt(2) == unlit3;
+    drag(view, knob, {knob.x, knob.y + 30.0f});
+    const double dragged = model.value(rateOf(1));
+    const bool knobbed = knobLit && dragged < rates[1] && model.value(rateOf(0)) == rates[0] &&
+                         model.value(levelOf(1)) == levels[1] && model.openEdits == 0;
+    view.undo();
+    const bool knobBack = model.value(rateOf(1)) == rates[1];
+    // L2's breakpoint dragged down and right: L2 lower, R2 slower, together; one undo step takes both back.
+    const Point l2 = shape.points[1];
+    view.mouseMove(l2, {});
+    view.mouseDown(l2, {});
+    view.mouseMove({l2.x + 10.0f, l2.y + 6.0f}, {});
+    view.mouseMove({l2.x + 20.0f, l2.y + 12.0f}, {});
+    renderer.save(view, dir / "3h-env-rates-point.png");
+    view.mouseUp({l2.x + 20.0f, l2.y + 12.0f}, {});
+    const double l2Now = model.value(levelOf(1)), r2Now = model.value(rateOf(1));
+    const bool pointed = l2Now < levels[1] && r2Now == rates[1] - 10.0 && model.openEdits == 0;
+    view.undo();
+    const bool pointBack = model.value(levelOf(1)) == levels[1] && model.value(rateOf(1)) == rates[1];
+    // A click on L4's breakpoint changes nothing; L4's knob, in the levels' row under segment 4, turns it up.
+    click(view, shape.points[3]);
+    const bool still = model.value(levelOf(3)) == levels[3] && model.value(rateOf(3)) == rates[3];
+    const Point second = detail::opRateKnob(3, 1);
+    drag(view, second, {second.x, second.y - 30.0f});
+    const bool l4 = model.value(levelOf(3)) > levels[3] && model.value(levelOf(1)) == levels[1] &&
+                    model.value(rateOf(3)) == rates[3];
+    // The display between L2's and L3's breakpoints lights segment 3 under the mouse, and a click there changes nothing.
+    const Point middle{std::round(0.5f * (shape.points[1].x + shape.points[2].x)), detail::kOpRatePlot.center().y};
+    view.mouseMove(middle, {});
+    renderer.save(view, dir / "3h-env-rates-area.png");
+    const bool areaLit = litAt(2) != unlit3 && litAt(1) == unlit2;
+    const auto *undoBefore = model.nextUndo();
+    click(view, middle);
+    const bool area = areaLit && model.value(rateOf(2)) == rates[2] && model.value(levelOf(2)) == levels[2] &&
+                      model.nextUndo() == undoBefore;
+    // Its Output Level and Amp Mod knobs, past the rule between the rows: turned, each one undo step.
+    const int outParam = paramIndex(0, OpParam::EnvOut), ampParam = paramIndex(0, OpParam::EnvAtten);
+    const Point outKnob = detail::opRateLevelKnob(0);
+    const double outBefore = model.value(outParam);
+    drag(view, outKnob, {outKnob.x, outKnob.y + 30.0f});
+    const bool outTurned = model.value(outParam) < outBefore;
+    view.undo();
+    const bool outBack = model.value(outParam) == outBefore;
+    const Point ampKnob = detail::opRateLevelKnob(1);
+    drag(view, ampKnob, {ampKnob.x, ampKnob.y - 30.0f});
+    const bool ampTurned = model.value(ampParam) > 0.0;
+    view.undo();
+    const bool ampBack = model.value(ampParam) == 0.0;
+    view.mouseMove({600.0f, 468.0f}, {});
+    renderer.save(view, dir / "3h-env-rates-l4.png");
+    view.undo();
+    view.undo();
+    const bool modeBack = model.value(mode) == static_cast<double>(OpEnvMode::Adsr) && model.value(levelOf(3)) == 0.0;
+    // The wheel steps the modes, held at Rate/Level.
+    for (int i = 0; i < 3; ++i)
+        view.wheel(detail::opEnvModeButton(0).center(), 1.0f, {});
+    const bool wheeled = model.value(mode) == static_cast<double>(OpEnvMode::Rates);
+    std::printf("      Rate/Level: picked %d, drawn %d, dots %d, R2's knob to %.0f (back %d), L2's point to L %.0f R %.0f (back %d), "
+                "a click on L4's changing nothing %d and its knob turning %d, the display between L2 and L3 lit %d, "
+                "undone %d, Output Level turned %d (back %d), Amp Mod turned %d (back %d), wheeled %d\n",
+                picked, drawn, dots, dragged, knobBack, l2Now, r2Now, pointBack, still, l4, area, outTurned, outBack,
+                ampTurned, ampBack, modeBack, wheeled);
+    // The rise and the release on one time scale: R1 and R4 at 99 all but upright, at 0 far wider.
+    auto widths = [&](double rate) {
+        RateEnvelope::Settings at = settings;
+        at.rates[0] = at.rates[3] = rate;
+        const RateShape s = rateShapeOf(at, detail::kOpRatePlot);
+        return std::pair{s.points[0].x - detail::kOpRatePlot.x, s.points[3].x - s.release.front().x};
+    };
+    const auto [fastRise, fastFall] = widths(99.0);
+    const auto [slowRise, slowFall] = widths(0.0);
+    std::printf("      R1 and R4 drawn %.0f and %.0f px wide at 99, %.0f and %.0f at 0\n", fastRise, fastFall, slowRise,
+                slowFall);
+    const bool scaled = fastRise < 10.0f && fastFall < 16.0f && slowRise > 8.0f * fastRise && slowFall > 8.0f * fastFall;
+    check(shot && picked && drawn && dots && knobbed && knobBack && pointed && pointBack && still && l4 && area &&
+              outTurned && outBack && ampTurned && ampBack && modeBack && wheeled && scaled,
+          "an operator's ENVELOPE tab picks its Rate/Level envelope, drawn on one time scale, a dot on it where the newest "
+          "voice is, its rates and levels on knobs a column a segment, lighting their segment (as the display between "
+          "two breakpoints does), its Output Level and Amp Mod turned, and its breakpoints dragged on its display");
+}
+
+void testOpEnvCurve(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    model.ui.opTab = InspectorTab::Envelope;
+    const int mode = paramIndex(0, OpParam::EnvMode), sustain = paramIndex(0, OpParam::EnvSustain);
+    const int loopStart = paramIndex(0, OpParam::EnvLoopStart), loopEnd = paramIndex(0, OpParam::EnvLoopEnd);
+    const int length = paramIndex(0, OpParam::EnvLength), sync = paramIndex(0, OpParam::EnvSync);
+    const int division = paramIndex(0, OpParam::EnvDivision), shape = opEnvShapeIndex(0);
+    auto point = [&](int i, PointField field) { return model.value(shapeFieldIndex(shape, i, field)); };
+    model.set(paramIndex(0, OpParam::Attack), normFromTime(0.1));
+    model.set(paramIndex(0, OpParam::Decay), normFromTime(0.3));
+    model.set(paramIndex(0, OpParam::Sustain), 0.5);
+    model.set(paramIndex(0, OpParam::Release), normFromTime(0.4));
+    view.poll();
+    renderer.save(view, dir / "3h-env-adsr.png");
+    click(view, detail::opEnvModeButton(1).center());
+    renderer.save(view, dir / "3h-env-curve.png");
+    // Its Hold Off, as a new patch has it: no hold, and no point for one (an envelope time's 0 would be 1 ms).
+    const bool holdOff = model.value(paramIndex(0, OpParam::Hold)) == 0.0;
+    const double column = std::max(0.25 * (0.1 + 0.3 + 0.4), 0.05);
+    const double total = 0.1 + 0.3 + column + 0.4;
+    // Its points on the grid's eighths (each segment at least one), its loop's ends with them.
+    auto onColumn = [](double x) { return std::round(x * 8.0) / 8.0; };
+    const int count = static_cast<int>(model.value(shape));
+    bool columns = true;
+    for (int i = 0; i < count; ++i)
+        columns = columns && point(i, PointField::X) == onColumn(point(i, PointField::X)) &&
+                  (i == 0 || point(i, PointField::X) > point(i - 1, PointField::X));
+    const bool filled = holdOff && columns && model.value(mode) == 1.0 && model.value(sustain) == 1.0 && count == 5 &&
+                        std::abs(timeFromNorm(model.value(length)) - 1.0) < 1e-6 &&
+                        point(1, PointField::X) == onColumn(0.1 / total) && point(1, PointField::Y) == 1.0 &&
+                        point(count - 3, PointField::X) == model.value(loopStart) &&
+                        point(count - 2, PointField::X) == model.value(loopEnd) &&
+                        point(count - 3, PointField::Y) == 0.0 && point(count - 2, PointField::Y) == 0.0 &&
+                        point(count - 1, PointField::X) == 1.0 && point(count - 1, PointField::Y) == -1.0 &&
+                        point(1, PointField::Curve) < 0.0; // the decay's curve starts fast, as a shape bent down
+    view.undo();
+    const bool undone = model.value(mode) == 0.0 && model.value(shape) == paramTable()[shape].def &&
+                        model.value(length) == paramTable()[length].def;
+    click(view, detail::opEnvModeButton(1).center());
+    model.set(length, normFromTime(2.0)); // drawn now: switching back and again leaves it as it is
+    click(view, detail::opEnvModeButton(0).center());
+    const bool adsr = model.value(mode) == 0.0;
+    click(view, detail::opEnvModeButton(1).center());
+    const bool kept = model.value(mode) == 1.0 && model.value(length) == normFromTime(2.0) &&
+                      static_cast<int>(model.value(shape)) == count;
+    check(filled && undone && adsr && kept,
+          "an operator's ENVELOPE tab's ADSR | Curve switches to its drawn envelope in one undo step, drawn from its "
+          "AHDSR the first time and kept as drawn after");
+    // The wheel over it does as a click: up, the Curve, drawn from the AHDSR the first time; down, the AHDSR again.
+    {
+        FakeController fresh;
+        View wheeled(fresh);
+        fresh.ui.opTab = InspectorTab::Envelope;
+        fresh.set(paramIndex(0, OpParam::Attack), normFromTime(0.1));
+        fresh.set(paramIndex(0, OpParam::Decay), normFromTime(0.3));
+        fresh.set(paramIndex(0, OpParam::Sustain), 0.5);
+        fresh.set(paramIndex(0, OpParam::Release), normFromTime(0.4));
+        wheeled.poll();
+        wheeled.wheel(detail::opEnvModeButton(1).center(), 1.0f, {});
+        const bool up = fresh.value(mode) == 1.0 && static_cast<int>(fresh.value(shape)) == count &&
+                        fresh.value(shapeFieldIndex(shape, 1, PointField::X)) == onColumn(0.1 / total);
+        wheeled.wheel(detail::opEnvModeButton(0).center(), -1.0f, {});
+        const bool down = fresh.value(mode) == 0.0;
+        check(up && down, "the wheel over an operator's ADSR | Curve switches it as a click does, its Curve drawn from "
+                          "its AHDSR the first time");
+    }
+    // With a hold, the curve holds its top that long, a point at each end of it.
+    {
+        FakeController held;
+        View holding(held);
+        held.ui.opTab = InspectorTab::Envelope;
+        held.set(paramIndex(0, OpParam::Attack), normFromTime(0.1));
+        held.set(paramIndex(0, OpParam::Hold), normFromTime(0.2));
+        held.set(paramIndex(0, OpParam::Decay), normFromTime(0.3));
+        held.set(paramIndex(0, OpParam::Sustain), 0.5);
+        held.set(paramIndex(0, OpParam::Release), normFromTime(0.4));
+        holding.poll();
+        click(holding, detail::opEnvModeButton(1).center());
+        const double heldColumn = 0.25 * (0.1 + 0.2 + 0.3 + 0.4), heldTotal = 0.1 + 0.2 + 0.3 + heldColumn + 0.4;
+        auto at = [&](int i, PointField field) { return held.value(shapeFieldIndex(shape, i, field)); };
+        check(static_cast<int>(held.value(shape)) == 6 && at(1, PointField::X) == onColumn(0.1 / heldTotal) &&
+                  at(2, PointField::X) == onColumn(0.3 / heldTotal) && at(1, PointField::Y) == 1.0 &&
+                  at(2, PointField::Y) == 1.0,
+              "an operator's AHDSR with a hold is drawn with its top held as long, and one with Hold Off without");
+    }
+
+    click(view, detail::opEnvSustainButton(0).center());
+    const bool oneShot = model.value(sustain) == 0.0;
+    renderer.save(view, dir / "3h-env-oneshot.png");
+    view.undo();
+    const bool sustained = model.value(sustain) == 1.0;
+    const Point knob = detail::kOpEnvLengthKnob;
+    drag(view, knob, {knob.x, knob.y - 40.0f});
+    const bool longer = model.value(length) > normFromTime(2.0);
+    click(view, detail::opEnvSyncButton().center());
+    const double lengthWas = model.value(length), divisionWas = model.value(division);
+    drag(view, knob, {knob.x, knob.y - 40.0f});
+    const bool synced = model.value(sync) == 1.0 && model.value(length) == lengthWas &&
+                        model.value(division) != divisionWas;
+    view.undo();
+    view.undo();
+    const bool unsynced = model.value(sync) == 0.0 && model.value(division) == divisionWas;
+    const int envSlew = paramIndex(0, OpParam::EnvSlew);
+    const Point slewKnob = detail::kOpEnvSlewKnob;
+    const bool slewOff = model.value(envSlew) == 0.0;
+    drag(view, slewKnob, {slewKnob.x, slewKnob.y - 30.0f});
+    const bool slewed = model.value(envSlew) > 0.0;
+    view.undo();
+    check(oneShot && sustained && longer && synced && unsynced && slewOff && slewed && model.value(envSlew) == 0.0,
+          "a drawn envelope's One-Shot | Sustain and sync switch set it, its Length knob its length, or synced its note "
+          "value, and its Slew knob its slew, Off to begin with");
+
+    // Its loop's bar, along the top of the tab's display: its end dragged right, onto the grid's columns.
+    const Rect plot = detail::kOpEnvPlot;
+    const double startWas = model.value(loopStart), endWas = model.value(loopEnd);
+    const Point end{plot.x + static_cast<float>(endWas) * plot.w, plot.y - 3.0f};
+    drag(view, end, {end.x + 0.15f * plot.w, end.y});
+    const double endNow = model.value(loopEnd);
+    const bool shortened = endNow > endWas + 0.05 && model.value(loopStart) == startWas &&
+                           std::abs(endNow * 8.0 - std::round(endNow * 8.0)) < 1e-9;
+    view.undo();
+    const bool loopUndone = model.value(loopEnd) == endWas;
+    check(shortened && loopUndone, "a drawn envelope's loop's end, dragged on its ENVELOPE tab, snaps to the grid in one "
+                                   "undo step");
+    // A loop off the grid's eighths (0.4 to 0.6, as Set as Loop Start and End leave one): moved, both its ends land on
+    // them, as nearly as long as it was; its start dragged left lands on one, the end left where it was; and its start
+    // dragged right up to the end stops on the last column a column before it.
+    {
+        const double startOn = model.value(loopStart), endOn = model.value(loopEnd);
+        const double startWas = 0.4, endWas = 0.6;
+        model.set(loopStart, startWas);
+        model.set(loopEnd, endWas);
+        view.poll();
+        auto onGrid = [](double x) { return std::abs(x * 8.0 - std::round(x * 8.0)) < 1e-9; };
+        const float y = plot.y - 3.0f;
+        const Point middle{plot.x + static_cast<float>(0.5 * (startWas + endWas)) * plot.w, y};
+        drag(view, middle, {middle.x + 0.13f * plot.w, y});
+        const double movedStart = model.value(loopStart), movedEnd = model.value(loopEnd);
+        const bool moved = onGrid(movedStart) && onGrid(movedEnd) && movedStart > startWas &&
+                           std::abs((movedEnd - movedStart) - 0.25) < 1e-9;
+        view.undo();
+        const Point startAt{plot.x + static_cast<float>(startWas) * plot.w, y};
+        drag(view, startAt, {startAt.x - 0.1f * plot.w, y});
+        const bool started = onGrid(model.value(loopStart)) && model.value(loopStart) < startWas &&
+                             model.value(loopEnd) == endWas;
+        view.undo();
+        drag(view, startAt, {plot.x + static_cast<float>(endWas) * plot.w, y});
+        const double stoppedAt = model.value(loopStart);
+        const bool stopped = stoppedAt == 0.375 && model.value(loopEnd) == endWas;
+        view.undo();
+        std::printf("      a loop off the grid: moved to %.4f-%.4f, its start dragged left %d, right up to its end %.4f\n",
+                    movedStart, movedEnd, started, stoppedAt);
+        check(moved && started && stopped && model.value(loopStart) == startWas,
+              "a drawn envelope's loop off the grid, moved or its start dragged on its ENVELOPE tab, lands on the grid's "
+              "columns");
+        model.set(loopStart, startOn);
+        model.set(loopEnd, endOn);
+        view.poll();
+    }
+
+    // The newest voice in its loop: a dot on the shape there (and the line across at its level).
+    const Point dot{plot.x + static_cast<float>(0.5 * (startWas + endWas)) * plot.w, plot.center().y};
+    view.mouseMove({600.0f, 328.0f}, {});
+    renderer.save(view, dir / "3h-env-idle.png");
+    const uint32_t idle = renderer.pixel(dot);
+    model.live.voices = 1;
+    model.live.opEnvPhase[0] = static_cast<float>(0.5 * (startWas + endWas));
+    model.live.opEnvLevels[0] = 0.5f;
+    view.poll();
+    renderer.save(view, dir / "3h-env-playing.png");
+    const uint32_t playing = renderer.pixel(dot);
+    model.live.voices = 0;
+    model.live.opEnvPhase[0] = -1.0f;
+    view.poll();
+    check(playing != idle, "a drawn envelope's ENVELOPE tab shows where the newest voice is on it");
+
+    // The pencil opens the full-size editor over the routing panel and the inspector, as a Curve's, the pencil under
+    // it; its done button and a view tab close it. Open, its title row's Slew knob takes the wheel (its name, then the
+    // mode list, sync, Length and Slew, as a Curve's title row has them).
+    const Point titleSlew{450.0f + kTitleDx, 152.0f};
+    auto editorOpen = [&] {
+        const double was = model.value(envSlew);
+        view.wheel(titleSlew, 1.0f, {});
+        const bool open = model.value(envSlew) != was;
+        if (open)
+            view.undo();
+        return open && model.value(envSlew) == was;
+    };
+    const bool shut = !editorOpen();
+    click(view, detail::opEnvEditButton().center());
+    renderer.save(view, dir / "3h-env-editor.png");
+    const bool open = editorOpen();
+    // Open, the newest voice moving along it repaints the whole editor, not only the inspector's part under it.
+    {
+        model.live.voices = 1;
+        model.live.opEnvPhase[0] = 0.3f;
+        model.live.opEnvLevels[0] = 0.4f;
+        view.poll();
+        model.live.opEnvPhase[0] = 0.6f;
+        model.live.opEnvLevels[0] = 0.7f;
+        view.poll();
+        const Rect panel = detail::kShapeEditorPanel;
+        const bool whole = std::any_of(view.changedAreas().begin(), view.changedAreas().end(), [&](Rect r) {
+            return r.x <= panel.x + 0.5f && r.right() >= panel.right() - 0.5f && r.y <= panel.y + 0.5f &&
+                   r.bottom() >= panel.bottom() - 0.5f;
+        });
+        model.live.voices = 0;
+        model.live.opEnvPhase[0] = -1.0f;
+        view.poll();
+        check(whole, "a drawn envelope's full-size editor repaints the whole of it as the newest voice moves along it");
+    }
+    click(view, detail::opEnvEditButton().center()); // on its plot now, the inspector under it
+    const bool covering = editorOpen();
+    // Its mode list, where a Curve's clock list is: One-Shot picked from it, under its button, one undo step.
+    const Rect modeList = kTitleList;
+    click(view, modeList.center());
+    view.mouseMove(detail::listMenuItem(modeList, 2, 0).center(), {});
+    renderer.save(view, dir / "3h-env-editor-list.png");
+    click(view, detail::listMenuItem(modeList, 2, 0).center());
+    const bool listOneShot = model.value(sustain) == 0.0;
+    view.undo();
+    const bool listUndone = model.value(sustain) == 1.0;
+    click(view, kShapeDone);
+    const bool done = !editorOpen();
+    click(view, detail::opEnvEditButton().center());
+    click(view, detail::kViewTabs[static_cast<int>(RoutingView::Graph)].center());
+    const bool closed = !editorOpen();
+    std::printf("      the envelope's editor: %d %d %d %d %d %d %d\n", shut, open, covering, listOneShot, listUndone,
+                done, closed);
+    check(shut && open && covering && listOneShot && listUndone && done && closed,
+          "a drawn envelope's pencil opens its full-size editor over the routing panel and the inspector, its mode "
+          "list picking One-Shot or Sustain, its done button and a view tab closing it");
+}
+
+// Copy Shape and Paste Shape between the kinds of drawn shape, from their right-click menus and with Ctrl+C and Ctrl+V
+// over them, each paste one undo step and fitted to where it goes: an operator's envelope into a Curve source as it is,
+// with its loop region; into a symmetric voice shaper's curve, its ends at the curve's and a point in its middle; a
+// Curve source of 40 points into velocity's curve, thinned to its 16, its way round to its start a point at its end;
+// and into a sequencer lane across the pattern, whose curve copied pastes back into the Curve source. Paste Shape is
+// offered only once a shape is copied.
+void testShapeCopyPaste(const std::filesystem::path &dir, Renderer &renderer) {
+    shapeClipboard() = {};
+    FakeController model;
+    View view(model);
+    model.ui.opTab = InspectorTab::Envelope;
+    model.set(paramIndex(0, SourceParam::Type), static_cast<double>(SourceType::Curve));
+    view.poll();
+    auto entry = [&](Point at, Str label) {
+        for (const MenuItem &item : view.contextMenu(at))
+            if (item.label == tr(label))
+                return item.command;
+        return -1;
+    };
+    auto field = [&](int base, int i, PointField f) { return model.value(shapeFieldIndex(base, i, f)); };
+    auto count = [&](int base) { return static_cast<int>(model.value(base)); };
+    const int env = opEnvShapeIndex(0), lfo = shapeCountIndex(0);
+    const int lfoCount = count(lfo);
+
+    // Operator A's envelope, drawn from its AHDSR, its loop moved; its menu offers Copy Shape alone, then Paste too.
+    click(view, detail::opEnvModeButton(1).center());
+    model.set(paramIndex(0, OpParam::EnvLoopStart), 0.25);
+    model.set(paramIndex(0, OpParam::EnvLoopEnd), 0.5);
+    view.poll();
+    const Point onEnv{detail::kOpEnvPlot.x + 0.95f * detail::kOpEnvPlot.w, detail::kOpEnvPlot.y + 4.0f};
+    const bool copyOnly = entry(onEnv, Str::MenuCopyShape) >= 0 && entry(onEnv, Str::MenuPasteShape) < 0;
+    view.menuCommand(entry(onEnv, Str::MenuCopyShape));
+    const bool pasteOffered = entry(onEnv, Str::MenuPasteShape) >= 0;
+    const int envCount = count(env);
+
+    // Ctrl+V over the Curve source's widened card: as it is, with its loop region; one undo step.
+    click(view, lfoDisplay(0));
+    view.mouseMove(cardShapeAt(0, 0.5, 0.0), {});
+    const bool took = view.seqKey(View::Key::Paste, false);
+    bool same = count(lfo) == envCount;
+    for (int i = 1; same && i < envCount; ++i)
+        same = field(lfo, i, PointField::X) == field(env, i, PointField::X) &&
+               field(lfo, i, PointField::Y) == field(env, i, PointField::Y) &&
+               field(lfo, i, PointField::Curve) == field(env, i, PointField::Curve);
+    const bool looped = model.value(paramIndex(0, SourceParam::LoopStart)) == 0.25 &&
+                        model.value(paramIndex(0, SourceParam::LoopEnd)) == 0.5;
+    renderer.save(view, dir / "10k-shape-pasted.png");
+    view.undo();
+    const bool undone = count(lfo) == lfoCount && model.value(paramIndex(0, SourceParam::LoopEnd)) == 1.0;
+    check(copyOnly && pasteOffered && took && same && looped && undone,
+          "an operator's envelope copied from its menu pastes into a Curve source as it is, with its loop region, by "
+          "Ctrl+V over it, in one undo step; Paste Shape offered once a shape is copied");
+
+    // Into a symmetric voice shaper's Custom curve, from its page's menu: its ends at the curve's, a point in its middle.
+    const ShaperParams s1 = shaperParams(kFxSlots);
+    model.set(s1.mode, static_cast<double>(ClipMode::Custom));
+    model.set(s1.symmetric, 1.0);
+    click(view, nodeTab(kOps + kFilters));
+    const Rect shaperArea = detail::kShaperDisplay.inset(8.0f);
+    const Point onShaper{shaperArea.x + 0.8f * shaperArea.w, shaperArea.y + 6.0f};
+    view.menuCommand(entry(onShaper, Str::MenuPasteShape));
+    const int shaperCount = count(s1.curve);
+    bool middle = false;
+    for (int i = 0; i < shaperCount; ++i)
+        middle = middle || std::abs(field(s1.curve, i, PointField::X) - 0.5) < 1e-9;
+    const bool ends = field(s1.curve, shaperCount - 1, PointField::X) == 1.0 &&
+                      field(s1.curve, shaperCount - 1, PointField::Y) == -1.0 && model.value(s1.symmetric) == 1.0;
+    renderer.save(view, dir / "10k-shape-pasted-shaper.png");
+    view.undo();
+    const bool shaperUndone = count(s1.curve) == static_cast<int>(paramTable()[s1.curve].def);
+    check(middle && ends && shaperCount == envCount + 1 && shaperUndone,
+          "a shape pasted into a symmetric shaper curve keeps its ends at the curve's and gets a point in its middle");
+
+    // A symmetric curve with no point in its middle (Symmetric switched on with no room for one, or as a state holds
+    // it) copies as it sounds: its right half from where its segment across the middle stands there, its points after
+    // as they are. Pasted into a Curve source of more points, the points past the clip's go back to their defaults.
+    {
+        const double xs[] = {0.0, 0.4, 0.6, 1.0}, ys[] = {-1.0, 0.2, 0.8, 1.0};
+        model.set(s1.curve, 4.0);
+        for (int i = 0; i < 4; ++i) {
+            model.set(shapeFieldIndex(s1.curve, i, PointField::X), xs[i]);
+            model.set(shapeFieldIndex(s1.curve, i, PointField::Y), ys[i]);
+            model.set(shapeFieldIndex(s1.curve, i, PointField::Curve), 0.0);
+        }
+        view.poll();
+        view.menuCommand(entry(onShaper, Str::MenuCopyShape));
+        const ShapeClip clip = shapeClipboard();
+        bool split = false, after = false;
+        for (const ShapeClip::Point &p : clip.points) {
+            split = split || (std::abs(p.x - 0.5) < 1e-9 && std::abs(p.y - 0.5) < 1e-9);
+            after = after || (std::abs(p.x - 0.6) < 1e-9 && std::abs(p.y - 0.8) < 1e-9);
+        }
+        check(split && after, "a symmetric curve without a point in its middle copies as it sounds there");
+
+        model.set(lfo, 10.0);
+        for (int i = 0; i < 10; ++i) {
+            model.set(shapePointIndex(0, i, PointField::X), i / 10.0);
+            model.set(shapePointIndex(0, i, PointField::Y), 0.5);
+            model.set(shapePointIndex(0, i, PointField::Curve), 0.3);
+        }
+        view.poll();
+        view.mouseMove(cardShapeAt(0, 0.5, 0.0), {});
+        view.seqKey(View::Key::Paste, false);
+        const int pasted = count(lfo);
+        bool reset = pasted == static_cast<int>(clip.points.size());
+        for (int i = pasted; reset && i < 10; ++i)
+            for (const PointField f : {PointField::X, PointField::Y, PointField::Curve})
+                reset = reset && model.value(shapePointIndex(0, i, f)) == paramTable()[shapePointIndex(0, i, f)].def;
+        view.undo();
+        const bool shortUndone = count(lfo) == 10 && model.value(shapePointIndex(0, 9, PointField::Curve)) == 0.3;
+        std::printf("      a %d-point clip pasted over 10 points: %d points\n", static_cast<int>(clip.points.size()),
+                    pasted);
+        check(reset && shortUndone, "a shape pasted over one of more points puts the points past it back at their "
+                                    "defaults, undoably");
+    }
+
+    // A Curve source of 40 points, Ctrl+C over its card, then Ctrl+V into velocity's curve: thinned to its 16.
+    model.set(lfo, 40.0);
+    for (int i = 0; i < 40; ++i) {
+        model.set(shapePointIndex(0, i, PointField::X), i / 40.0);
+        model.set(shapePointIndex(0, i, PointField::Y), std::sin(2.0 * std::numbers::pi * i / 40.0));
+        model.set(shapePointIndex(0, i, PointField::Curve), 0.0);
+    }
+    view.poll();
+    view.mouseMove(cardShapeAt(0, 0.3, 0.0), {});
+    const bool copied = view.seqKey(View::Key::Copy, false);
+    const float y = view.height() - 179.0f;
+    click(view, {1142.0f, y}); // velocity's display opens its curve over the routing panel
+    const Rect routing = detail::kRouting;
+    const Point onVelocity{routing.x + routing.w * 0.5f, routing.y + 60.0f + (routing.h - 96.0f) * 0.5f};
+    view.mouseMove(onVelocity, {});
+    view.seqKey(View::Key::Paste, false);
+    const int velocity = paramIndex(VelocityParam::Curve);
+    const bool thinned = count(velocity) == kMaxNotePoints && field(velocity, kMaxNotePoints - 1, PointField::X) == 1.0 &&
+                         std::abs(field(velocity, kMaxNotePoints - 1, PointField::Y)) < 1e-9;
+    renderer.save(view, dir / "10k-shape-pasted-velocity.png");
+    view.undo();
+    const bool velocityUndone = count(velocity) == static_cast<int>(paramTable()[velocity].def);
+    check(copied && thinned && velocityUndone,
+          "a Curve source of 40 points pastes into velocity's curve thinned to its 16, ending where it started");
+
+    // Into the sequencer's BEND lane, from its menu, across the pattern; the lane's curve copied with Ctrl+C pastes
+    // back into the Curve source.
+    click(view, detail::kViewTabs[static_cast<int>(RoutingView::Seq)].center());
+    model.ui.seqLane = SeqLane::Bend;
+    model.set(paramIndex(SeqParam::Enabled), 1.0); // the SEQ view's menus open only while the sequencer is on
+    view.poll();
+    const Point onLane = detail::kSeqLaneArea.center();
+    view.menuCommand(entry(onLane, Str::MenuPasteShape));
+    const double steps = kSeqStepsPerBar * std::lround(model.value(paramIndex(0, SeqPatternParam::Length)));
+    const int bend = seqCurveCountIndex(0, SeqCurve::Bend);
+    const bool lane = count(bend) == 40 && model.value(seqCurveIndex(0, SeqCurve::Bend, 10, PointField::X)) == 0.25 * steps &&
+                      std::abs(model.value(seqCurveIndex(0, SeqCurve::Bend, 10, PointField::Y)) - 1.0) < 1e-9;
+    renderer.save(view, dir / "10k-shape-pasted-lane.png");
+    view.mouseMove(onLane, {});
+    view.seqKey(View::Key::Copy, false);
+    model.set(paramIndex(SeqParam::Enabled), 0.0);
+    click(view, detail::kViewTabs[static_cast<int>(RoutingView::Graph)].center()); // the source cards again
+    model.set(lfo, 3.0);
+    view.poll();
+    view.mouseMove(cardShapeAt(0, 0.5, 0.0), {});
+    view.seqKey(View::Key::Paste, false);
+    const bool back = count(lfo) == 40 && std::abs(field(lfo, 10, PointField::Y) - 1.0) < 1e-9;
+    std::printf("      pasted: env %d points, shaper %d, velocity %d, lane %d\n", envCount, shaperCount,
+                count(velocity), count(bend));
+    check(lane && back, "a shape pastes into a sequencer lane across its pattern, and the lane's curve copies back");
+}
+
 void testWideLfoCard(const std::filesystem::path &dir, Renderer &renderer) {
     FakeController model;
     View view(model);
@@ -3908,9 +6583,7 @@ void testWideLfoCard(const std::filesystem::path &dir, Renderer &renderer) {
     auto roughly = [](double a, double b, double within = 0.01) { return std::abs(a - b) < within; };
     const int count = shapeCountIndex(0);
     // The power switch of the card at a place, and whose it is: LFO 2's card one place along while LFO 1's is wide.
-    auto powerAt = [&](float place, float span) {
-        return Point{cardX(place) + span * (kCardW + 12.0f) - 12.0f - 34.0f, 573.0f};
-    };
+    auto powerAt = [&](float place, float span) { return detail::sourcePower(place, span).center(); };
     auto switches = [&](Point at, int lfo) {
         click(view, at);
         const bool off = model.value(sourceEnabledIndex(lfo)) == 0.0;
@@ -3925,11 +6598,11 @@ void testWideLfoCard(const std::filesystem::path &dir, Renderer &renderer) {
     const bool normal = switches(sourcePower(1), 1);
     click(view, lfoDisplay(0));
     const bool again = switches(powerAt(0, 2.0f), 0) && switches(sourcePower(2), 1);
-    // Its normal card's widen button, left of the fold button, widens it too.
+    // Its normal card's widen button, beside its power switch, widens it too.
     click(view, wideButton(0, 0));
-    view.mouseMove({cardX(0) + kCardW - 78.0f, 574.0f}, {});
+    view.mouseMove(detail::lfoWidenButton(0.0f).center(), {});
     const bool button = renderer.save(view, dir / "10d0-lfo-card-widen-button.png") && switches(sourcePower(1), 1);
-    click(view, {cardX(0) + kCardW - 78.0f, 574.0f});
+    click(view, detail::lfoWidenButton(0.0f).center());
     const bool byButton = switches(powerAt(0, 2.0f), 0) && switches(sourcePower(2), 1);
     check(widened && normal && again && button && byButton,
           "a click on a Curve source's display widens its card, and so does its widen button");
@@ -4043,6 +6716,9 @@ void testWideLfoCard(const std::filesystem::path &dir, Renderer &renderer) {
     const bool greyed = pointValue(2, 0, PointField::Y) == firstLevel;
     view.mouseMove({400.0f, 728.0f}, {});
     const bool bigShot = renderer.save(view, dir / "10g-lfo-full-size.png");
+    // Its plot dimmed meanwhile (read off the rendered pixels): inside its display, left of the plot.
+    const Point margin{cardShapeAt(wideCard, 0.0, 0.6).x - 4.0f, cardShapeAt(wideCard, 0.0, 0.6).y};
+    const uint32_t dimmedPlot = renderer.pixel(margin);
     click(view, kShapeDone);
     const bool back = switches(powerAt(2, 2.0f), 2);
     // Closed by a view tab too, the card's editor is back in use.
@@ -4051,13 +6727,23 @@ void testWideLfoCard(const std::filesystem::path &dir, Renderer &renderer) {
     click(view, lfoTool(wideCard, 0));
     const bool restored = pointValue(2, 0, PointField::Y) == -firstLevel;
     view.undo();
-    // Collapsing the modulation panel and opening it again leaves the card widened.
-    click(view, kSourcesToggle);
-    click(view, kSourcesToggle);
+    // And by a click on the card's dimmed plot, its editor taking clicks again, undimmed.
+    click(view, wideButton(wideCard, 2));
+    click(view, cardShapeAt(wideCard, 0.5, 0.0));
+    click(view, lfoTool(wideCard, 0));
+    const bool plotCloses = pointValue(2, 0, PointField::Y) == -firstLevel;
+    view.undo();
+    renderer.save(view, dir / "10g-lfo-full-size-closed.png");
+    const uint32_t plainPlot = renderer.pixel(margin);
+    std::printf("      the card's plot: %08x dimmed, %08x plain\n", dimmedPlot, plainPlot);
+    // The SEQ view covering the modulation panel and going again leaves the card widened.
+    click(view, detail::kViewTabs[static_cast<int>(RoutingView::Seq)].center());
+    click(view, kRoutingTab);
     const bool kept = switches(powerAt(2, 2.0f), 2);
-    check(covered && greyed && bigShot && back && restored && kept,
-          "the full-size editor greys the widened card's editor out until it closes, by its done button or a tab, "
-          "and the card stays widened while the panel collapses");
+    check(covered && greyed && bigShot && back && restored && plotCloses && dimmedPlot != plainPlot && kept,
+          "the full-size editor greys the widened card's editor out, its plot dimmed (read off the rendered pixels), "
+          "until it closes, by its done button, a tab or a click on that plot, and the card stays widened while the "
+          "SEQ view covers it");
     // Back to its size by its collapse button; its display widens it again.
     click(view, wideButton(wideCard, 0));
     const bool collapsed = switches(sourcePower(2), 2);
@@ -4079,7 +6765,7 @@ void testLaterSlots(const std::filesystem::path &dir, Renderer &renderer) {
     view.poll();
     click(view, kFxTab);
     const float cardTop = 179.5f; // an effect card's
-    click(view, {fxCardX(model, 0) + fxCardW(model, 0) - 53.0f, cardTop + 18.5f}); // its fold chevron
+    click(view, detail::cardFold(fxCardRect(model, 0)).center()); // its fold chevron
     const bool folded = model.ui.fxFolded == 0 && model.ui.fxFoldedLater == 1u << (later - kFirstFxSlots);
     const float strip = fxCardX(model, 0) + fxCardW(model, 0) * 0.5f;
     drag(view, {strip, cardTop + 38.0f}, {strip + 200.0f, cardTop + 38.0f}); // its grip, past the next card
@@ -4516,7 +7202,7 @@ void testFxGraph(const std::filesystem::path &dir, Renderer &renderer) {
         click(view, cell(2, 0));
         view.mouseMove({600.0f, 428.0f}, {});
         const bool powerShot = renderer.save(view, dir / "40f9-fx-inspector-power.png");
-        click(view, centerOf(detail::cardPowerInGraph(card)));
+        click(view, centerOf(detail::cardPower(card, false))); // in the cross's corner
         const bool off = model.value(paramIndex(1, FxParam::Enabled)) == 0.0 &&
                          model.value(paramIndex(1, FxParam::Type)) == static_cast<double>(FxType::Reverb);
         view.undo();
@@ -5226,6 +7912,33 @@ void testFxRow(const std::filesystem::path &dir, Renderer &renderer) {
         same = same && model.value(i) == before[i - kFxSplitBase];
     check(graphShot && same, "switching to the graph and back leaves the split as it was");
 
+    // Its fold shows while the mouse is over the container, its controls or a card on its band shown (the reverb), as
+    // a card's does while the mouse is over the card, and not with the mouse away (read off the rendered pixels: how
+    // many pixels inside the fold differ from the container's face left of it).
+    {
+        const Rect boxFold = detail::cardFold(column, false);
+        auto inked = [&] {
+            const uint32_t face = renderer.pixel({boxFold.x - 4.0f, boxFold.y + 3.0f});
+            int count = 0;
+            for (float y = boxFold.y + 2.0f; y < boxFold.bottom() - 2.0f; y += 1.0f)
+                for (float x = boxFold.x + 2.0f; x < boxFold.right() - 2.0f; x += 1.0f)
+                    count += renderer.pixel({x, y}) != face;
+            return count;
+        };
+        view.mouseMove({600.0f, 600.0f}, {});
+        const int away = renderer.save(view, dir / "41f2-fx-row-fold-away.png") ? inked() : -1;
+        view.mouseMove({column.center().x, column.bottom() - 40.0f}, {});
+        const int overControls = renderer.save(view, dir / "41f3-fx-row-fold-controls.png") ? inked() : -1;
+        view.mouseMove({reverbCard.center().x, reverbCard.bottom() - 30.0f}, {});
+        const int overBandCard = renderer.save(view, dir / "41f4-fx-row-fold-band-card.png") ? inked() : -1;
+        view.mouseMove({600.0f, 600.0f}, {});
+        std::printf("      the container's fold's ink: with the mouse away %d, over its controls %d, over its band's "
+                    "reverb %d\n",
+                    away, overControls, overBandCard);
+        check(away == 0 && overControls > 10 && overBandCard > 10,
+              "a container's fold shows while the mouse is over it or a card on its band, and not with the mouse away");
+    }
+
     // Folded to a strip by the chevron left of its x, and unfolded by a click on the strip.
     click(view, centerOf(detail::cardFold(column, false)));
     const bool folded = model.ui.splitsFolded == 1u;
@@ -5483,7 +8196,7 @@ void testPartialRepaint(const std::filesystem::path &dir, Renderer &renderer) {
     // moves and nothing is edited, and stopped, each wheel is back where its param stands (read off the rendered pixels).
     {
         const int pitchBend = paramIndex(GlobalParam::PitchBend), modWheel = paramIndex(GlobalParam::ModWheel);
-        const float keysTop = detail::keyboardTop(model.ui.sourcesCollapsed);
+        const float keysTop = detail::keyboardTop();
         const Rect keysPanel = detail::keyboardPanel(keysTop, model.ui.keysCollapsed);
         const Rect bendRect = detail::bendWheel(keysTop), modRect = detail::modWheel(keysTop);
         // Where a wheel's level line is: the brightest row down its middle.
@@ -5717,6 +8430,29 @@ void testPartialRepaint(const std::filesystem::path &dir, Renderer &renderer) {
     const bool idleMoved = view.poll() && only(detail::sourceCard(0.0f));
     check(idleMoved && samePixels("99i-idle-lfo.png"),
           "a free LFO's dot moving with no notes playing repaints its card alone, as a whole paint would");
+    // Its card repainted again and again, as the window polls, notes where the cards are no more times than a whole
+    // paint does: the mouse finds a card among as many as show, however long the editor has been open.
+    {
+        const size_t noted = view.cardsNoted();
+        size_t most = noted;
+        int repaints = 0;
+        for (int i = 1; i <= 300; ++i) {
+            model.live.lfoPhases[0] = std::fmod(0.6f + 0.013f * static_cast<float>(i), 1.0f);
+            if (!view.poll())
+                continue;
+            for (const Rect &area : view.changedAreas())
+                renderer.repaint(view, area);
+            ++repaints;
+            most = std::max(most, view.cardsNoted());
+        }
+        std::printf("      cards noted after a whole paint %zu, at most %zu over %d partial repaints\n", noted, most,
+                    repaints);
+        check(noted > 0 && repaints >= 100 && most == noted,
+              "partial repaints of a free LFO's card don't pile up where the cards are noted");
+        model.live.lfoPhases[0] = 0.6f;
+        view.poll();
+        renderer.save(view, dir / "99i2-idle-lfo-repainted.png");
+    }
     const std::vector<uint32_t> withDot = renderer.image();
     model.set(paramIndex(0, SourceParam::Free), 0.0);
     view.poll();
@@ -5909,7 +8645,7 @@ void testFxGraphScroll(const std::filesystem::path &dir, Renderer &renderer) {
 // The SEQ tab: the sequencer's card and the roll of its pattern. A double-click puts a note down, and on a note takes it
 // away; a note is picked and moved by a drag, stretched by its end, notes picked by a box, and the field changes the
 // notes picked. The draw tool paints notes, the lane sets their chance, the ruler the loop; the rows fold to a scale,
-// the snap list picks the grid, the bin clears the pattern (asking first) and copying fills the next empty pattern.
+// the snap list picks the grid, the bin clears the pattern (asking first) and a tile dragged onto an empty pattern's fills it.
 void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
     FakeController model;
     View view(model);
@@ -5927,13 +8663,170 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
         view.mouseMove({600.0f, 600.0f}, {});
         renderer.save(view, dir / "36-seq-on.png");
         const uint32_t on = renderer.pixel(dot);
-        model.set(paramIndex(SeqParam::Enabled), 0.0);
-        view.poll();
         check(on != off, "the SEQ tab shows a dot while the sequencer is on");
+        // (Left on: the view takes input only then.)
     }
     check(model.ui.view == RoutingView::Seq && emptyShot, "the SEQ tab shows the sequencer's card and an empty roll");
-    // A bar of 16 steps across the grid, 22 rows from C3 (48) up.
-    const float rh = kSeqGrid.h / 22.0f;
+    // The card's size button, left of its power switch: at the half size the view covers the panels' row alone, the
+    // modulation panel back under it (its title's place no longer the roll's, read off the rendered pixels), the
+    // patterns' overview gone and the roll ending over the panel; the size is the user's setting, no param edited and
+    // nothing to undo; a click on the button again, and a double-click on the SEQ tab while the view shows, change it
+    // back and forth, and a double-click whose first click shows the view leaves it.
+    {
+        const Point sizeButton = rectCenter(detail::kSeqSizeButton);
+        const Point modTitle{detail::modTitle().x + 30.0f, detail::modTitle().center().y};
+        const Point seqTab = detail::kViewTabs[static_cast<int>(RoutingView::Seq)].center();
+        view.mouseMove({600.0f, 300.0f}, {});
+        renderer.save(view, dir / "36-seq-full.png");
+        const uint32_t fullTitle = renderer.pixel(modTitle);
+        const auto valuesBefore = model.values;
+        click(view, sizeButton);
+        const bool half = !model.seqFull;
+        view.mouseMove({600.0f, 300.0f}, {});
+        const bool halfShot = renderer.save(view, dir / "36s-seq-half.png");
+        const bool panelBack = renderer.pixel(modTitle) != fullTitle;
+        const std::vector<MenuItem> onTile = view.contextMenu(detail::seqTile(1).center());
+        const bool noOverview = onTile.empty() || std::none_of(onTile.begin(), onTile.end(), [](const MenuItem &item) {
+                                    return item.label == tr(Str::MenuSeqCopyPattern);
+                                });
+        view.undo(); // nothing of it to undo
+        const bool untouched = model.values == valuesBefore && !model.seqFull;
+        click(view, sizeButton);
+        const bool fullAgain = model.seqFull;
+        doubleClick(view, seqTab);
+        const bool tabHalf = !model.seqFull && model.ui.view == RoutingView::Seq;
+        doubleClick(view, seqTab);
+        const bool tabFull = model.seqFull;
+        click(view, kRoutingTab);
+        doubleClick(view, seqTab); // its first click shows the view: the size stays
+        const bool opened = model.seqFull && model.ui.view == RoutingView::Seq;
+        check(half && halfShot && panelBack && noOverview && untouched && fullAgain && tabHalf && tabFull && opened,
+              "the SEQ card's size button and a double-click on its tab switch the view between its full and half "
+              "size, kept in the user's settings");
+    }
+    // Speed, Length, Octave and Transpose are steppers: Length's + steps the pattern a bar longer and its - back, each an
+    // undo step; and Transpose's field, a track at 49 steps, fills to +12 without a line across the track at the value
+    // (read off the rendered pixels).
+    {
+        auto centerOf = [](int i) { return Point{detail::seqKnobCenterRect(i).x, detail::seqKnobCenterRect(i).y}; };
+        const Point length = centerOf(1), transpose = centerOf(5);
+        const int lengthIndex = paramIndex(0, SeqPatternParam::Length);
+        const double barsBefore = model.value(lengthIndex);
+        click(view, {length.x + 21.0f, length.y + 2.0f});
+        const bool longer = model.value(lengthIndex) == barsBefore + 1.0;
+        click(view, {length.x - 21.0f, length.y + 2.0f});
+        const bool back = model.value(lengthIndex) == barsBefore;
+        const int transposeIndex = paramIndex(SeqParam::Transpose);
+        const double transposeBefore = model.value(transposeIndex);
+        model.set(transposeIndex, 12.0);
+        view.poll();
+        view.mouseMove({600.0f, 300.0f}, {});
+        const bool stepShot = renderer.save(view, dir / "36u-seq-steppers.png");
+        const bool noLine = renderer.pixel({transpose.x + 11.0f, transpose.y + 10.0f}) ==
+                            renderer.pixel({transpose.x - 11.0f, transpose.y + 10.0f});
+        model.set(transposeIndex, transposeBefore);
+        view.poll();
+        std::printf("      Length stepped %.0f -> %s, back %s; Transpose's track %s\n", barsBefore, longer ? "+1" : "?",
+                    back ? "yes" : "no", noLine ? "without a line" : "with a line");
+        check(longer && back && stepShot && noLine,
+              "the SEQ card's Speed, Length, Octave and Transpose are steppers, a track filled to its value with no line");
+    }
+    // Swing, Gate, Humanize and Velocity are modulation targets: Macro 1's handle dropped on Gate's knob modulates it
+    // (its ring drawn, read off the rendered pixels), undoably, and dropped on Octave's, which isn't one, nothing.
+    {
+        const float y = view.height() - 179.0f;
+        const Point macroHandle{188.0f - 32.0f, y};
+        auto knobAt = [](int i) { return Point{detail::seqKnobCenterRect(i).x, detail::seqKnobCenterRect(i).y}; };
+        const Point gateKnob = knobAt(3), octaveKnob = knobAt(4);
+        view.mouseMove({600.0f, 300.0f}, {});
+        renderer.save(view, dir / "36t-seq-gate.png");
+        auto knobPixels = [&] {
+            std::vector<uint32_t> pixels;
+            for (float dy = -26.0f; dy <= 26.0f; dy += 1.0f)
+                for (float dx = -28.0f; dx <= 28.0f; dx += 1.0f)
+                    pixels.push_back(renderer.pixel({gateKnob.x + dx, gateKnob.y + dy}));
+            return pixels;
+        };
+        const std::vector<uint32_t> before = knobPixels();
+        drag(view, macroHandle, gateKnob);
+        const bool onGate = slotTarget(model.value(slotTargetIndex(kMaxSources, 0))) == paramIndex(SeqParam::Gate);
+        view.mouseMove({600.0f, 300.0f}, {});
+        const bool ringShot = renderer.save(view, dir / "36t-seq-gate-modulated.png");
+        const std::vector<uint32_t> after = knobPixels();
+        int changed = 0;
+        for (size_t i = 0; i < before.size(); ++i)
+            changed += before[i] != after[i];
+        const bool ringed = changed > 20;
+        view.undo();
+        const bool undone = slotTarget(model.value(slotTargetIndex(kMaxSources, 0))) < 0;
+        drag(view, macroHandle, octaveKnob);
+        const bool refused = slotTarget(model.value(slotTargetIndex(kMaxSources, 0))) < 0;
+        std::printf("      Macro 1 on Gate's knob: slot target %s, %d pixels changed round the knob\n",
+                    onGate ? "Gate" : "not Gate", changed);
+        check(onGate && ringShot && ringed && undone && refused,
+              "a macro's handle dropped on the SEQ card's Gate knob modulates it, undoably, and on Octave's nothing");
+
+        // Dropped on PATTERN's buttons, it modulates the pattern picked, undoably; and the button modulation picks, as
+        // the telemetry tells while the sequencer plays, is ringed (read off the rendered pixels).
+        const Point patternB{detail::kSeqCardControls + 30.0f + 14.0f, detail::kSeqPatternY + 11.0f};
+        const Point ringB{detail::kSeqCardControls + 30.0f + 2.0f, detail::kSeqPatternY + 11.0f}; // on its ring
+        // Under the row, between it and PLAY (moved down for them), its modulation's reach and depth handle show.
+        const Rect row = detail::seqPatternRow();
+        auto underRow = [&] {
+            std::vector<uint32_t> pixels;
+            for (float y = row.bottom() + 1.5f; y < detail::kSeqPlayY - 0.5f; y += 1.0f)
+                for (float x = row.x + 0.5f; x < row.right(); x += 1.0f)
+                    pixels.push_back(renderer.pixel({x, y}));
+            return pixels;
+        };
+        view.mouseMove({600.0f, 300.0f}, {});
+        renderer.save(view, dir / "36t-seq-pattern-plain.png");
+        const std::vector<uint32_t> plainUnder = underRow();
+        drag(view, macroHandle, patternB);
+        const bool onPattern =
+            slotTarget(model.value(slotTargetIndex(kMaxSources, 0))) == paramIndex(SeqParam::Pattern);
+        view.mouseMove({600.0f, 300.0f}, {});
+        renderer.save(view, dir / "36t-seq-pattern-modulated.png");
+        const std::vector<uint32_t> modulatedUnder = underRow();
+        int indicated = 0;
+        for (size_t i = 0; i < plainUnder.size(); ++i)
+            indicated += plainUnder[i] != modulatedUnder[i];
+        std::printf("      PATTERN modulated: %d pixels under its row changed\n", indicated);
+        const uint32_t unringed = renderer.pixel(ringB);
+        // With nothing playing, where the macro takes it: Macro 1 full up, a third of the range deep, picks B.
+        const double depthBefore = model.value(slotAmountIndex(kMaxSources, 0));
+        const double knobBefore = model.value(paramIndex(0, MacroParam::Value));
+        model.set(slotAmountIndex(kMaxSources, 0), 1.0 / 3.0);
+        model.set(paramIndex(0, MacroParam::Value), 1.0);
+        view.poll();
+        view.mouseMove({600.0f, 300.0f}, {});
+        const bool idleShot = renderer.save(view, dir / "36t-seq-pattern-idle.png");
+        const bool idleRinged = idleShot && renderer.pixel(ringB) != unringed;
+        model.set(slotAmountIndex(kMaxSources, 0), depthBefore);
+        model.set(paramIndex(0, MacroParam::Value), knobBefore);
+        view.poll();
+        view.mouseMove({600.0f, 300.0f}, {});
+        renderer.save(view, dir / "36t-seq-pattern-modulated.png");
+        const bool idleGone = renderer.pixel(ringB) == unringed;
+        model.live.seqPosition = 2.0f;
+        model.live.seqFeel[4] = 1.0f;
+        view.poll();
+        view.mouseMove({600.0f, 300.0f}, {});
+        const bool pickShot = renderer.save(view, dir / "36t-seq-pattern-picked.png");
+        const bool pickRinged = renderer.pixel(ringB) != unringed;
+        model.live.seqPosition = -1.0f;
+        model.live.seqFeel[4] = 0.0f;
+        view.poll();
+        view.undo();
+        const bool patternUndone = slotTarget(model.value(slotTargetIndex(kMaxSources, 0))) < 0;
+        std::printf("      PATTERN: modulated %d, ringed idle %d (gone %d) and playing %d, undone %d\n", onPattern,
+                    idleRinged, idleGone, pickRinged, patternUndone);
+        check(onPattern && indicated > 30 && idleRinged && idleGone && pickShot && pickRinged && patternUndone,
+              "a macro's handle dropped on PATTERN modulates the pattern picked, undoably, its reach and depth handle "
+              "under the row and the button it picks ringed, with nothing playing too");
+    }
+    // A bar of 16 steps across the grid, rows from C3 (48) up, as many as fit kSeqRowH high.
+    const float rh = kSeqGrid.h / std::floor(kSeqGrid.h / detail::kSeqRowH);
     auto at = [&](double step, int pitch) {
         return Point{kSeqGrid.x + static_cast<float>(step) * kSeqGrid.w / 16.0f,
                      kSeqGrid.y + kSeqGrid.h - (static_cast<float>(pitch - 48) + 0.5f) * rh};
@@ -6014,6 +8907,117 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
         model.themeName = themeWas;
         check(parted, "a slight line parts the roll from the lane under it, in every theme");
     }
+    // The playhead moving on evenly between the telemetry's positions: the audio thread telling where it is once a
+    // block of 1024 samples at 48 kHz (21.3 ms) and the editor polling every 15.6 ms, as a Windows timer ticks, at 120
+    // BPM in sixteenths (8 steps a second), forward, reversed and on Ping-Pong (starting on its way back, which the
+    // first positions have to tell, and round its turn). Drawn as the telemetry comes, it would move on by none, one or
+    // two blocks a poll; carried on, every poll's stride (read off the rendered pixels, once it has settled, clear of
+    // the roll's ends) is within half of their mean. And with the telemetry still, it goes no further than a little past
+    // where the telemetry is.
+    {
+        static double clock = 0.0;
+        view.setClock([] { return clock; });
+        const float tempoWas = model.live.tempo;
+        model.live.tempo = 120.0f;
+        constexpr double kBlock = 1024.0 / 48000.0, kPoll = 0.015625, kSpeed = 8.0;
+        const float pxPerStep = kSeqGrid.w / 16.0f;
+        // Where the playhead's head crosses the ruler (the bright run nearest `expected`), NaN for none.
+        auto headX = [&](float expected) {
+            renderer.save(view, dir / "36a-seq-playhead-run.png");
+            float best = std::numeric_limits<float>::quiet_NaN();
+            float runFrom = -1.0f;
+            for (float x = kSeqGrid.x; x <= kSeqGrid.x + kSeqGrid.w + 1.0f; x += 1.0f) {
+                const bool lit = x <= kSeqGrid.x + kSeqGrid.w && bright({x + 0.5f, rulerY});
+                if (lit && runFrom < 0.0f)
+                    runFrom = x;
+                if (!lit && runFrom >= 0.0f) {
+                    const float middle = (runFrom + x - 1.0f) * 0.5f;
+                    if (std::isnan(best) || std::abs(middle - expected) < std::abs(best - expected))
+                        best = middle;
+                    runFrom = -1.0f;
+                }
+            }
+            return best;
+        };
+        struct Run {
+            float mean = 0.0f, spread = 0.0f; // px a poll (their size, on Ping-Pong), and the most one is off it
+            bool stays = false;
+        };
+        // From `from` along the order's cycle (see HeadCycle in seqpanel.cpp): Ping-Pong's 32 steps there and back.
+        auto run = [&](SeqOrder order, double from) {
+            Run result;
+            model.set(paramIndex(SeqParam::Order), static_cast<double>(order));
+            model.live.seqPosition = -1.0f;
+            view.poll();
+            auto place = [&](double t) { // where the sequencer plays at `t` seconds
+                const double phase = from + kSpeed * t;
+                if (order == SeqOrder::Reverse)
+                    return 16.0 - std::fmod(phase, 16.0);
+                if (order == SeqOrder::PingPong) {
+                    const double i = std::fmod(phase, 32.0);
+                    return i < 16.0 ? i : 32.0 - i;
+                }
+                return std::fmod(phase, 16.0);
+            };
+            std::vector<float> strides;
+            float last = std::numeric_limits<float>::quiet_NaN();
+            constexpr int kPolls = 48, kSettle = 12;
+            for (int i = 0; i < kPolls; ++i) {
+                const double t = i * kPoll;
+                clock = 50.0 + t;
+                model.live.seqPosition = static_cast<float>(place((std::floor(t / kBlock) + 1.0) * kBlock));
+                view.poll();
+                const float x = headX(kSeqGrid.x + static_cast<float>(place(t)) * pxPerStep);
+                auto clear = [&](float at) { // of the roll's ends, which clip the head
+                    return at > kSeqGrid.x + 8.0f && at < kSeqGrid.x + kSeqGrid.w - 8.0f;
+                };
+                if (i >= kSettle && !std::isnan(last) && clear(x) && clear(last)) {
+                    float stride = x - last;
+                    if (std::abs(stride) > pxPerStep * 8.0f) // round the pattern's end
+                        stride += (stride < 0.0f ? 1.0f : -1.0f) * 16.0f * pxPerStep;
+                    strides.push_back(order == SeqOrder::PingPong ? std::abs(stride) : stride);
+                }
+                last = x;
+            }
+            for (float s : strides)
+                result.mean += s / static_cast<float>(strides.size());
+            for (float s : strides)
+                result.spread = std::max(result.spread, std::abs(s - result.mean));
+            // The telemetry still: on a little, then standing.
+            for (int i = 0; i < 12; ++i) {
+                clock += kPoll;
+                view.poll();
+            }
+            const float stood = headX(last);
+            clock += kPoll;
+            view.poll();
+            const float heard = kSeqGrid.x + model.live.seqPosition * pxPerStep;
+            result.stays = headX(last) == stood && std::abs(stood - heard) <= kSpeed * 0.15f * pxPerStep;
+            return result;
+        };
+        // From step 13 round the pattern's end; from 13 back; and from 3 on Ping-Pong's way back, turning at 0.
+        const Run forward = run(SeqOrder::Forward, 13.0), back = run(SeqOrder::Reverse, 3.0),
+                  pingPong = run(SeqOrder::PingPong, 29.0);
+        const float expected = static_cast<float>(kSpeed * kPoll) * pxPerStep;
+        std::printf("      playhead: %.2f px a poll forward (+-%.2f), %.2f reversed (+-%.2f), %.2f on Ping-Pong "
+                    "(+-%.2f), %.2f expected\n",
+                    forward.mean, forward.spread, back.mean, back.spread, pingPong.mean, pingPong.spread, expected);
+        auto even = [&](const Run &r, float sign) {
+            return std::abs(r.mean - sign * expected) < expected * 0.1f && r.spread < expected * 0.5f && r.stays;
+        };
+        model.set(paramIndex(SeqParam::Order), 0.0);
+        model.live.tempo = tempoWas;
+        model.live.seqPosition = -1.0f;
+        view.poll();
+        view.setClock([] {
+            return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        });
+        model.live.seqPosition = 6.0f;
+        view.poll();
+        check(even(forward, 1.0f) && even(back, -1.0f) && even(pingPong, 1.0f),
+              "the playhead moves on evenly between the telemetry's positions, forward, reversed and on Ping-Pong "
+              "(from its way back, round its turn), and stands once they stop moving");
+    }
 
     // A note dragged onto another's start and pitch takes its place: the one there goes, in the same undo step; and so
     // does one a note lands on by the arrow keys.
@@ -6056,6 +9060,37 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
         check(lowScrolled > lowBefore && pitch > 69.0 && field(0, SeqNoteParam::Pitch) == 48.0,
               "a note dragged past the roll's edge scrolls it, the note going along");
     }
+    // A box held above the roll's top scrolls the rows up, its start staying on the roll where it began: let go of
+    // over a note that was above the rows, it picks that note and one under it that showed from the start (Delete
+    // then removes both).
+    {
+        const int lowBefore = model.ui.seqLow;
+        put(60, 2.0, 1.0, 94); // in view
+        put(61, 2.0, 1.0, 110); // above the rows
+        view.poll();
+        const Point from = at(1.0, 92);
+        view.mouseDown(from, {});
+        view.mouseMove({at(3.5, 92).x, kSeqGrid.y + 40.0f}, {});
+        view.mouseMove({at(3.5, 92).x, kSeqGrid.y - 20.0f}, {});
+        for (int i = 0; i < 60 && model.ui.seqLow < 80; ++i)
+            view.poll();
+        const int lowScrolled = model.ui.seqLow;
+        const Point over{at(3.5, 92).x, kSeqGrid.y + kSeqGrid.h - (110.0f - static_cast<float>(lowScrolled) + 0.5f) * rh};
+        view.mouseMove(over, {});
+        view.mouseMove({over.x, over.y - 1.0f}, {});
+        const bool boxShot = renderer.save(view, dir / "36b-seq-box-scrolled.png");
+        view.mouseUp({over.x, over.y - 1.0f}, {});
+        const bool removed = view.seqKey(View::Key::Delete, false) && field(60, SeqNoteParam::Length) == 0.0 &&
+                             field(61, SeqNoteParam::Length) == 0.0;
+        view.undo();
+        for (int slot : {60, 61})
+            model.set(seqNoteIndex(0, slot, SeqNoteParam::Length), 0.0);
+        model.ui.seqLow = lowBefore;
+        view.poll();
+        std::printf("      box held above the top: rows from %d\n", lowScrolled);
+        check(boxShot && lowScrolled > lowBefore + 10 && removed,
+              "a box held past the roll's edge scrolls it, its start staying on the roll, and picks the notes it reaches");
+    }
     // A patch loaded fits the roll to its notes: notes high up (C6 to G6), loaded, show.
     {
         const int lowBefore = model.ui.seqLow;
@@ -6079,9 +9114,11 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
         model.set(seqNoteIndex(0, 31, SeqNoteParam::Start), 0.0);
         model.clearHistory();
         view.poll();
+        // Refitted to the notes left (C3 up), the rows kSeqRowH high again: the top one under E7.
         const int lowRefit = model.ui.seqLow;
+        const int rows = static_cast<int>(std::floor(kSeqGrid.h / detail::kSeqRowH));
         std::printf("      fitted to a patch loaded: rows from %d, then %d\n", lowFitted, lowRefit);
-        check(fitShot && lowFitted <= 30 && lowRefit > 30 && lowRefit <= 48,
+        check(fitShot && lowFitted <= 30 && lowRefit + rows - 1 < 100 && lowRefit <= 48,
               "a patch loaded fits the roll to its notes");
         model.ui.seqLow = lowBefore;
     }
@@ -6161,8 +9198,7 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
     view.mouseMove({600.0f, 600.0f}, {});
     const bool boxShot = renderer.save(view, dir / "36b-seq-picked.png");
     const double before0 = field(0, SeqNoteParam::Velocity), before1 = field(1, SeqNoteParam::Velocity);
-    const float velX = detail::kSeqTools.x + detail::kSeqTools.w - 26.0f - 8.0f - 104.0f - 8.0f - 84.0f - 58.0f - 92.0f -
-                       58.0f + 20.0f; // the VEL field (see seqpanel.cpp's seqFieldRect())
+    const float velX = detail::seqFieldRect(1).x + 20.0f; // the VEL field
     const Point velPoint{velX, detail::kSeqTools.y + 12.0f};
     view.mouseDown(velPoint, {});
     view.mouseMove({velPoint.x, velPoint.y - 15.0f}, {});
@@ -6179,9 +9215,8 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
         model.set(seqNoteIndex(0, 0, SeqNoteParam::Velocity), 64.0 / 127.0);
         model.set(seqNoteIndex(0, 0, SeqNoteParam::Start), 0.3);
         view.poll();
-        const float right = detail::kSeqTools.x + detail::kSeqTools.w - 26.0f - 8.0f - 104.0f - 8.0f;
-        doubleClick(view, {right - 84.0f - 58.0f - 92.0f - 58.0f + 20.0f, detail::kSeqTools.y + 12.0f}); // VEL
-        doubleClick(view, {right - 84.0f + 20.0f, detail::kSeqTools.y + 12.0f});                         // OFFSET
+        doubleClick(view, {detail::seqFieldRect(1).x + 20.0f, detail::kSeqTools.y + 12.0f}); // VEL
+        doubleClick(view, {detail::seqFieldRect(4).x + 20.0f, detail::kSeqTools.y + 12.0f}); // OFFSET
         const bool reset = field(0, SeqNoteParam::Velocity) == 100.0 / 127.0 && field(0, SeqNoteParam::Start) == 0.0;
         model.set(seqNoteIndex(0, 0, SeqNoteParam::Velocity), 100.0 / 127.0);
         model.set(seqNoteIndex(0, 0, SeqNoteParam::Start), 0.0);
@@ -6216,7 +9251,10 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
     }
 
     // Keys: with nothing picked the arrows go on to the host; Ctrl+A picks every note, Right moves them a grid step
-    // (a step at 1/16), Up a semitone and Shift+Up an octave, each an undo step.
+    // (a step at 1/16), Up a semitone and Shift+Up an octave, each an undo step. The editor's clock is the test's until
+    // the rows' checks below: a note moved up or down is heard for 300 ms on it.
+    static double now = 0.0;
+    view.setClock([] { return now; });
     click(view, at(15.5, 66)); // nothing there: nothing picked
     const bool passed = !view.seqKey(View::Key::Right, false);
     const bool all = view.seqKey(View::Key::SelectAll, false);
@@ -6241,25 +9279,62 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
     check(passed && all && right && up && octave && field(0, SeqNoteParam::Start) == 0.0 &&
               field(0, SeqNoteParam::Pitch) == 48.0,
           "Ctrl+A picks every note, and the arrows move them a step, a semitone and with Shift an octave, undoably");
-    // Shift+Up moves the rows only as far as shows every note moved: every note picked (C3 to A#3), up an octave to
-    // C4 to A#4, past the top row (A4), takes them up a row; the first alone, to C4, leaves them where they are.
+    // A note moved up or down by the arrows is heard at its new pitch for 300 ms (the editor's clock moved on),
+    // a move before it let go as the next comes; Left and Right hear nothing.
     {
+        click(view, at(15.5, 66)); // nothing picked
+        click(view, at(0.5, 48));  // the first note
+        now += 1.0; // what the moves above put on let go
+        view.poll();
+        model.lastAudition = -1;
+        view.seqKey(View::Key::Right, false);
+        const bool across = model.lastAudition < 0 && model.auditioning == 0;
+        view.seqKey(View::Key::Up, false);
+        const bool heardUp = model.lastAudition == 49 && model.auditioning == 1;
+        now += 0.2;
+        view.seqKey(View::Key::Up, true);
+        const bool heardOctave = model.lastAudition == 61 && model.auditioning == 1;
+        now += 0.2;
+        view.poll();
+        const bool still = model.auditioning == 1;
+        now += 0.15;
+        view.poll();
+        const bool ended = model.auditioning == 0;
+        view.undo();
+        view.undo();
+        view.undo();
+        model.ui.seqLow = 48; // the rows went up with the octave: back where they were
+        check(across && heardUp && heardOctave && still && ended && field(0, SeqNoteParam::Pitch) == 48.0,
+              "a note moved up or down by the arrows is heard at its new pitch for 300 ms");
+    }
+    // Shift+Up moves the rows only as far as shows every note moved: every note picked (C3 to A#3), up an octave to
+    // C4 to A#4, past the top row (A4, the rows scrolled down to end there), takes them up a row; the first alone, to
+    // C4, leaves them where they are.
+    {
+        const int lowAt48 = model.ui.seqLow;
+        const int shift = 48 - (69 - static_cast<int>(std::floor(kSeqGrid.h / detail::kSeqRowH)) + 1);
+        model.ui.seqLow = 48 - shift; // at() then puts a pitch `shift` rows lower
         view.seqKey(View::Key::SelectAll, false);
         const int lowBefore = model.ui.seqLow;
         view.seqKey(View::Key::Up, true);
         const int lowAll = model.ui.seqLow;
         view.undo();
         model.ui.seqLow = lowBefore;
-        click(view, at(15.5, 66)); // nothing picked
-        click(view, at(0.5, 48));  // the first note
+        click(view, at(15.5, 66 + shift)); // nothing picked
+        click(view, at(0.5, 48 + shift));  // the first note
         view.seqKey(View::Key::Up, true);
         const int lowOne = model.ui.seqLow;
         view.undo();
-        model.ui.seqLow = lowBefore;
+        model.ui.seqLow = lowAt48;
         std::printf("      rows from %d: an octave up from %d with every note, %d with one\n", lowBefore, lowAll, lowOne);
         check(lowAll == lowBefore + 1 && lowOne == lowBefore,
               "an octave's move takes the rows only as far as shows every note moved");
     }
+    now += 1.0; // the notes those moves put on let go, and the editor's clock its own again
+    view.poll();
+    view.setClock([] {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    });
 
     // The lane: a picked note's dot ringed, an unpicked one's not (read off the rendered pixels).
     auto laneDot = [&](double step, double velocity) {
@@ -6329,13 +9404,23 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
         check(velocity == 120 && upDown && noteAt(14.0, 62) < 0,
               "a double-click held and dragged up and down sets the new note's velocity, in its undo step");
     }
-    // Held after a double-click, the mouse across sets the length: to the right the end follows it, to the left the start,
-    // the other end staying; the velocity still goes with up and down.
+    // Held after a double-click, the mouse across sets the length: to the right the end follows it (here, a step past the
+    // pattern's end, stopping there), to the left the start, the other end staying; the velocity still goes with up and
+    // down.
     {
         const Point empty = at(14.3, 62);
         click(view, empty);
         view.doubleClick(empty, {});
+        const bool heldLeftRight = view.cursor() == CursorKind::Horizontal; // before it moves
         view.mouseMove(at(16.3, 62), {});
+        const bool leftRight = view.cursor() == CursorKind::Horizontal;
+        // Then up and down: the cursor turns with it, a pixel or two across leaving it as it was.
+        const Point across = at(16.3, 62);
+        view.mouseMove({across.x + 2.0f, across.y}, {});
+        const bool tremble = view.cursor() == CursorKind::Horizontal;
+        view.mouseMove({across.x + 2.0f, across.y - 12.0f}, {});
+        const bool turned = view.cursor() == CursorKind::Vertical;
+        view.mouseMove(across, {});
         view.mouseUp(at(16.3, 62), {});
         const int rightNote = noteAt(14.0, 62);
         const double rightLength = rightNote >= 0 ? field(rightNote, SeqNoteParam::Length) : -1.0;
@@ -6343,14 +9428,20 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
         click(view, empty);
         view.doubleClick(empty, {});
         view.mouseMove(at(12.3, 62), {});
+        const bool leftwards = view.cursor() == CursorKind::Horizontal;
         view.mouseUp(at(12.3, 62), {});
         const int left = noteAt(12.0, 62);
         const double leftLength = left >= 0 ? field(left, SeqNoteParam::Length) : -1.0;
         view.undo();
-        std::printf("      a note put down by a double-click, dragged 2 steps right: length %.2f, left: start 12, length %.2f\n",
+        std::printf("      a note put down by a double-click at step 14, dragged 2 steps right: length %.2f (the pattern ends at "
+                    "16), left: start 12, length %.2f\n",
                     rightLength, leftLength);
-        check(std::abs(rightLength - 3.0) < 1e-6 && std::abs(leftLength - 3.0) < 1e-6 && noteAt(14.0, 62) < 0,
-              "a double-click held and dragged across sets the new note's length, to the right its end and to the left its start");
+        check(std::abs(rightLength - 2.0) < 1e-6 && std::abs(leftLength - 3.0) < 1e-6 && noteAt(14.0, 62) < 0,
+              "a double-click held and dragged across sets the new note's length, to the right its end (up to the "
+              "pattern's end) and to the left its start");
+        check(heldLeftRight && leftRight && tremble && turned && leftwards,
+              "a double-click held shows the cursor left and right until the mouse moves and while it goes across, and "
+              "up and down while it goes up and down");
     }
     // Ctrl+C keeps the notes picked, and Ctrl+V puts them down as they were but for where: at the step under the mouse
     // on the roll, picked, and with the mouse off it after what was copied or pasted last; Ctrl+X takes them away too,
@@ -6505,11 +9596,10 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
         click(view, at(0.5, 48)); // a note picked: the field reads
         view.mouseMove({600.0f, 40.0f}, {});
         const bool shot = renderer.save(view, dir / "36n-seq-porcelain.png");
-        const float toolsRight = detail::kSeqTools.x + detail::kSeqTools.w - 26.0f - 8.0f - 104.0f - 8.0f;
         const float y = detail::kSeqTools.y + 3.0f; // above the fields' text
-        const uint32_t note = renderer.pixel({toolsRight - 84.0f - 58.0f - 92.0f - 58.0f - 72.0f + 40.0f, y});
-        const uint32_t chance = renderer.pixel({toolsRight - 84.0f - 58.0f - 92.0f + 40.0f, y});
-        const uint32_t offset = renderer.pixel({toolsRight - 84.0f + 40.0f, y});
+        const uint32_t note = renderer.pixel({detail::seqFieldRect(0).x + 40.0f, y});
+        const uint32_t chance = renderer.pixel({detail::seqFieldRect(2).x + 40.0f, y});
+        const uint32_t offset = renderer.pixel({detail::seqFieldRect(4).x + 40.0f, y});
         // The third zoom button (out, up and down): inside it, left of its −, and just left of it, right of its arrow.
         const float zx = detail::kSeqBox.x + detail::kSeqBox.w - 6.0f - 2.0f * 20.0f;
         const float zy = detail::kSeqLaneTabs.y + detail::kSeqLaneTabs.h * 0.5f;
@@ -6651,7 +9741,7 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
     // Selecting, the cursor over the empty grid is the arrow; drawing, a pen, and over a note what a drag does to it.
     view.mouseMove(at(6.5, 62), {});
     const bool arrow = view.cursor() == CursorKind::Arrow;
-    click(view, {detail::kSeqTools.x + 45.0f, detail::kSeqTools.y + 12.0f});
+    click(view, rectCenter(detail::seqToolButton(1)));
     view.mouseMove(at(6.5, 62), {});
     const bool pen = view.cursor() == CursorKind::Pen;
     view.mouseMove(at(4.4, 55), {});
@@ -6721,8 +9811,8 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
         auto curveField = [&](SeqCurve curve, int i, PointField f) { return model.value(seqCurveIndex(0, curve, i, f)); };
         auto count = [&](SeqCurve curve) { return model.value(seqCurveCountIndex(0, curve)); };
         const Modifiers ctrl{false, true, false}, shift{true, false, false};
-        const Point selectTool = rectCenter(Rect{detail::kSeqTools.x, detail::kSeqTools.y, 30.0f, detail::kSeqTools.h});
-        const Point drawTool = {selectTool.x + 30.0f, selectTool.y};
+        const Point selectTool = rectCenter(detail::seqToolButton(0));
+        const Point drawTool = rectCenter(detail::seqToolButton(1));
         click(view, {kSeqGrid.x + 2.0f * 76.0f + 36.0f, detail::kSeqLaneTabs.y + 11.0f}); // BEND
         view.mouseMove({600.0f, 600.0f}, {});
         renderer.save(view, dir / "36h-seq-bend-empty.png");
@@ -6815,8 +9905,10 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
         std::printf("      mod wheel lane: %.0f points drawn\n", count(SeqCurve::ModWheel));
         check(wheelShot && level && count(SeqCurve::Bend) == 1.0 && model.ui.seqLane == SeqLane::ModWheel,
               "the MOD WHEEL lane's Shift+drag with Draw draws its curve a point a step");
-        // The MACRO tab: as the tabs beside it, nothing behind it but the panel until it is picked, then the same highlight
-        // as a tab picked, out to its edge, no border of another color (read off the rendered pixels). A click shows the macro last shown and opens the list of macros over it; row 3 picks Macro 3's
+        // The MACRO tab: as the tabs beside it, nothing behind it but the panel, and marked by the line along its foot a
+        // tab picked has only while it is picked (read off the rendered pixels). Its label and its
+        // arrow light apart under the mouse (read off the rendered pixels); a click on the label shows the macro it names,
+        // the list left shut, and one on the arrow opens the list of macros over it; row 3 picks Macro 3's
         // curve, and with Draw a click puts a point down on it alone, an undo step. Open again, a macro with a curve shows it
         // small in its row, unlike one without, and its dot is full where one without a curve has it faint, on the tab and
         // in its row (read off the rendered pixels); a click around the list and Escape close it; the wheel steps the tab along
@@ -6825,43 +9917,77 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
             const SeqCurve macroCurve = seqMacroCurve(2);
             auto laneOf = [](int macro) { return static_cast<SeqLane>(static_cast<int>(SeqLane::Macro1) + macro); };
             const Rect tab = detail::kSeqMacroTab, list = detail::kSeqMacroList;
-            const Point tabCorner{tab.x + 3.0f, tab.y + 3.0f}, tabEdge{tab.center().x, tab.y + 0.5f};
+            const Rect labelPart = detail::seqMacroLabel(tab), arrowPart = detail::seqMacroArrow(tab);
+            // A tab is marked by a line along its foot (paintTab()): the MACRO tab's, at its label's middle, and the
+            // MOD WHEEL tab's, picked, and CHANCE's, not, at their middles.
+            const float markY = tab.bottom() - 1.5f;
+            const Point tabMark{labelPart.center().x, markY}, tabCorner{tab.x + 3.0f, tab.y + 3.0f};
             const Point listInside{list.x + 60.0f, list.y + 3.0f};
             auto shotInk = [&](const char *name, Point p) {
                 view.mouseMove({600.0f, 600.0f}, {});
                 renderer.save(view, dir / name);
                 return renderer.pixel(p);
             };
-            const uint32_t panelInk = renderer.pixel({kSeqGrid.x + 76.0f + 3.0f, detail::kSeqLaneTabs.y + 5.0f}); // CHANCE's corner
-            const uint32_t litTabInk = renderer.pixel({kSeqGrid.x + 3.0f * 76.0f + 3.0f, detail::kSeqLaneTabs.y + 5.0f});
-            const uint32_t restInk = renderer.pixel(tabCorner), noListInk = renderer.pixel(listInside);
-            const bool plainAtRest = restInk == panelInk && renderer.pixel(tabEdge) == panelInk && litTabInk != panelInk;
+            auto region = [&](Rect r) { // every pixel in `r`, to tell its ink lit from at rest
+                std::vector<uint32_t> pixels;
+                for (float y = r.y + 1.0f; y < r.bottom() - 1.0f; y += 1.0f)
+                    for (float x = r.x + 1.0f; x < r.right() - 1.0f; x += 1.0f)
+                        pixels.push_back(renderer.pixel({x, y}));
+                return pixels;
+            };
+            const uint32_t panelInk = renderer.pixel({kSeqGrid.x + 76.0f + 34.0f, markY}); // CHANCE's foot
+            const uint32_t litTabInk = renderer.pixel({kSeqGrid.x + 3.0f * 76.0f + 34.0f, markY}); // MOD WHEEL's mark
+            const uint32_t restInk = renderer.pixel(tabMark), noListInk = renderer.pixel(listInside);
+            const bool plainAtRest = restInk == panelInk && renderer.pixel(tabCorner) == renderer.pixel({kSeqGrid.x + 76.0f + 3.0f, tab.y + 3.0f}) &&
+                                     litTabInk != panelInk;
+            const std::vector<uint32_t> labelRest = region(labelPart), arrowRest = region(arrowPart);
 
-            click(view, rectCenter(tab));
+            view.mouseMove(rectCenter(labelPart), {});
+            renderer.save(view, dir / "36h-seq-macro-label-hot.png");
+            const bool labelHot = region(labelPart) != labelRest && region(arrowPart) == arrowRest;
+            view.mouseMove(rectCenter(arrowPart), {});
+            renderer.save(view, dir / "36h-seq-macro-arrow-hot.png");
+            const bool arrowHot = region(arrowPart) != arrowRest && region(labelPart) == labelRest;
+            click(view, rectCenter(labelPart));
+            const bool labelShows = model.ui.seqLane == laneOf(0) &&
+                                    shotInk("36h-seq-macro-label.png", listInside) == noListInk;
+            // Its arrow points down while the list is shut and up while it is open: ink at its tip, none between its arms.
+            auto brightness = [](uint32_t c) { return (c >> 16 & 0xFF) + (c >> 8 & 0xFF) + (c & 0xFF); };
+            const Point arrowMid = rectCenter(arrowPart);
+            auto pointsDown = [&] {
+                return brightness(renderer.pixel({arrowMid.x, arrowMid.y + 1.5f})) >
+                       brightness(renderer.pixel({arrowMid.x, arrowMid.y - 1.5f})) + 40;
+            };
+            auto pointsUp = [&] {
+                return brightness(renderer.pixel({arrowMid.x, arrowMid.y - 1.5f})) >
+                       brightness(renderer.pixel({arrowMid.x, arrowMid.y + 1.5f})) + 40;
+            };
+            const bool downShut = pointsDown();
+            click(view, rectCenter(arrowPart));
             const bool opened = model.ui.seqLane == laneOf(0) &&
                                 shotInk("36h-seq-macro-list.png", listInside) != noListInk;
-            auto brightness = [](uint32_t c) { return (c >> 16 & 0xFF) + (c >> 8 & 0xFF) + (c & 0xFF); };
+            const bool upOpen = pointsUp();
             const Point tabDot{tab.x + 10.0f, tab.center().y};
-            const Point rowDot{detail::seqMacroRow(2).x + 11.0f, detail::seqMacroRow(2).center().y};
+            const Point rowDot{detail::seqMacroRow(detail::kSeqMacroList, 2).x + 11.0f, detail::seqMacroRow(detail::kSeqMacroList, 2).center().y};
             const uint32_t rowDotBare = renderer.pixel(rowDot);
-            click(view, rectCenter(detail::seqMacroRow(2)));
+            click(view, rectCenter(detail::seqMacroRow(detail::kSeqMacroList, 2)));
             const bool picked = model.ui.seqLane == laneOf(2);
             click(view, {at(4.0, 48).x, middleY});
-            const bool drawn = count(macroCurve) == 1.0 && curveField(macroCurve, 0, PointField::X) == 4.0 &&
+            const bool macroDrawn = count(macroCurve) == 1.0 && curveField(macroCurve, 0, PointField::X) == 4.0 &&
                                std::abs(curveField(macroCurve, 0, PointField::Y) - 0.5) < 0.03 &&
                                count(SeqCurve::ModWheel) == 5.0 && count(SeqCurve::Bend) == 1.0;
             view.undo();
             const bool undoneMacro = count(macroCurve) == 0.0;
             const uint32_t tabDotBare = shotInk("36h-seq-macro-bare.png", tabDot);
             view.redo();
-            const bool tabLit = shotInk("36h-seq-macro.png", tabCorner) == litTabInk && renderer.pixel(tabEdge) == litTabInk;
+            const bool tabLit = shotInk("36h-seq-macro.png", tabMark) == litTabInk;
             const bool tabDotFull = brightness(renderer.pixel(tabDot)) > brightness(tabDotBare) + 60;
 
-            click(view, rectCenter(tab));
-            click(view, rectCenter(detail::seqMacroRow(4)));
-            click(view, rectCenter(tab));
+            click(view, rectCenter(arrowPart));
+            click(view, rectCenter(detail::seqMacroRow(detail::kSeqMacroList, 4)));
+            click(view, rectCenter(arrowPart));
             auto sparkAt = [&](int macro) {
-                const Rect row = detail::seqMacroRow(macro);
+                const Rect row = detail::seqMacroRow(detail::kSeqMacroList, macro);
                 return Point{row.right() - 28.0f, row.center().y};
             };
             const uint32_t withCurve = shotInk("36h-seq-macro-list-curve.png", sparkAt(2)), without = renderer.pixel(sparkAt(3));
@@ -6869,8 +9995,8 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
             const bool rowDotFull = brightness(renderer.pixel(rowDot)) > brightness(rowDotBare) + 60;
             click(view, {600.0f, 600.0f});
             const bool closedAround = shotInk("36h-seq-macro-closed.png", listInside) == noListInk && model.ui.seqLane == laneOf(4);
-            click(view, rectCenter(tab));
-            view.seqKey(Key::Escape, false);
+            click(view, rectCenter(arrowPart));
+            view.dialogKey(Key::Escape);
             const bool closedByKey = shotInk("36h-seq-macro-escaped.png", listInside) == noListInk;
             view.wheel(rectCenter(tab), -1.0f, {});
             const bool stepped = model.ui.seqLane == laneOf(5);
@@ -6893,9 +10019,12 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
             const bool knobMoved = knobPixels() != knobRest && model.value(paramIndex(2, MacroParam::Value)) == knobWas;
             model.live.seqMacro[2] = 0.0f;
             view.poll();
-            check(plainAtRest && tabLit, "the MACRO tab looks as the lane's other tabs do, lit only while picked, with no border");
-            check(opened && picked && drawn && undoneMacro,
-                  "the MACRO tab's list picks a macro, whose curve the lane shows, drawn alone and undoably");
+            check(plainAtRest && tabLit, "the MACRO tab looks as the lane's other tabs do, marked only while picked");
+            check(labelHot && arrowHot && labelShows && opened,
+                  "the MACRO tab's label and arrow light apart; the label shows its macro and only the arrow opens the list");
+            check(downShut && upOpen, "the MACRO tab's arrow points down while its list is shut and up while it is open");
+            check(opened && picked && macroDrawn && undoneMacro,
+                  "the MACRO tab's list picks a macro, whose curve the lane shows, macroDrawn alone and undoably");
             check(tabDotFull && rowDotFull, "a macro's dot is faint without a curve, on the MACRO tab and in its list");
             check(sparks && closedAround && closedByKey && stepped,
                   "the list of macros shows which have a curve, closes at a click around it or Escape, and the wheel steps the tab");
@@ -6903,7 +10032,7 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
             model.set(seqCurveCountIndex(0, macroCurve), 0.0);
         }
         // Back as it was: no curves, the select tool, the lane on CHANCE.
-        click(view, rectCenter(Rect{detail::kSeqTools.x, detail::kSeqTools.y, 30.0f, detail::kSeqTools.h}));
+        click(view, rectCenter(detail::seqToolButton(0)));
         for (SeqCurve curve : {SeqCurve::Bend, SeqCurve::ModWheel})
             model.set(seqCurveCountIndex(0, curve), 0.0);
         click(view, {kSeqGrid.x + 84.0f + 39.0f, detail::kSeqLaneTabs.y + 11.0f});
@@ -6979,19 +10108,17 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
     }
     click(view, {detail::kSeqCard.x + detail::kSeqCard.w - 12.0f - 27.0f, detail::kSeqScaleY + 11.0f});
 
-    // With the modulation panel and the keyboard collapsed, the editor too short for the list under its button: it opens
-    // above it, all of it inside the editor, and its last entry picks Blues.
-    model.ui.sourcesCollapsed = true;
+    // With the keyboard collapsed, the editor at its shortest (the modulation panel doesn't collapse), the list still
+    // opens under its button, all of it inside the editor, and its last entry picks Blues.
     model.ui.keysCollapsed = true;
     click(view, rectCenter(scaleButton));
     view.mouseMove({600.0f, 100.0f}, {});
     const bool shortShot = renderer.save(view, dir / "36d-seq-scale-short.png");
-    const Point blues{scaleButton.x + 60.0f, scaleButton.y - 4.0f - 4.0f - 22.0f + 11.0f}; // its last row, just above
+    const Point blues{scaleButton.x + 60.0f, scaleButton.y + 22.0f + 4.0f + 4.0f + 11.0f * 22.0f + 11.0f}; // its last row
     click(view, blues);
-    check(shortShot && view.height() < scaleButton.y + 22.0f + 4.0f + 8.0f + 12.0f * 22.0f &&
+    check(shortShot && view.height() >= scaleButton.y + 22.0f + 4.0f + 8.0f + 12.0f * 22.0f &&
               model.value(paramIndex(SeqParam::Scale)) == static_cast<double>(SeqScale::Blues),
-          "the scale's list opens above its button where it would reach past the editor's bottom");
-    model.ui.sourcesCollapsed = false;
+          "the scale's list opens under its button in the shortest editor, inside it");
     model.ui.keysCollapsed = false;
 
     // Zoomed in across by its + twice (2.25 times, about the middle step 8), the roll shows from step 4.4: a
@@ -7024,6 +10151,31 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
         model.ui.seqLow = lowBefore;
         check(zoomShot && zoomed >= 0 && panned >= 0 && lowPanned == lowBefore + 3,
               "the roll zooms in across, and the middle button pans it across and up and down");
+        // A box held 20 px past the roll's right edge for half a second (30 polls) scrolls it steadily, not in a rush:
+        // on by a step or two of the seven it shows, where a sixteenth of them a poll went on to the pattern's end.
+        {
+            auto shownFrom = [&] { // the step a double-click at the roll's left edge puts a note on
+                doubleClick(view, left);
+                int from = -1;
+                for (int step = 0; step < 16 && from < 0; ++step)
+                    from = slotAt(step, 60) >= 0 ? step : -1;
+                view.undo();
+                return from;
+            };
+            const int before = shownFrom();
+            const Point empty{kSeqGrid.x + 200.0f, at(0.0, 75).y};
+            view.mouseDown(empty, {});
+            view.mouseMove({kSeqGrid.x + kSeqGrid.w - 40.0f, empty.y}, {});
+            view.mouseMove({kSeqGrid.x + kSeqGrid.w + 20.0f, empty.y}, {});
+            for (int i = 0; i < 30; ++i)
+                view.poll();
+            view.mouseUp({kSeqGrid.x + kSeqGrid.w + 20.0f, empty.y}, {});
+            click(view, empty); // nothing picked
+            const int after = shownFrom();
+            std::printf("      a box held past the right edge for 30 polls: from step %d to %d\n", before, after);
+            check(before >= 0 && after > before && after - before <= 3,
+                  "a box held past the roll's edge scrolls it across steadily, not in a rush");
+        }
         for (int i = 0; i < 4; ++i) // back to the whole pattern across
             click(view, rectCenter(zoomOutX));
         // Alt+wheel at the bottom row zooms in up and down from there: that row stays, and the point five old rows up
@@ -7056,7 +10208,7 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
     }
 
     // The snap's list picks 1/8.
-    const Rect snapButton{detail::kSeqTools.x + 108.0f, detail::kSeqTools.y, 76.0f, detail::kSeqTools.h};
+    const Rect snapButton = detail::seqSnapButton();
     click(view, rectCenter(snapButton));
     const bool snapOpen = renderer.save(view, dir / "36e-seq-snap.png");
     click(view, rectCenter(detail::listMenuItem(snapButton, kSeqSnapCount, 2)));
@@ -7080,20 +10232,250 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
         check(at32 != at16 && none32 == none16, "the roll's lines fall at the snap's length, as strong as GRID says");
     }
 
-    // Copied, the pattern fills B; picked, B shows in the roll.
-    click(view, {detail::kSeqCard.x + detail::kSeqCard.w - 12.0f - 13.0f, detail::kSeqPatternY + 11.0f});
-    const bool copied = model.value(seqNoteIndex(1, 2, SeqNoteParam::Length)) == 2.0 &&
+    // The card has no copy button by PATTERN any more (the overview's tiles copy): A's tile dragged onto B's, empty,
+    // fills B without asking; picked, B shows in the roll.
+    click(view, {detail::kSeqCard.x + detail::kSeqCard.w - 12.0f - 13.0f, detail::kSeqPatternY + 11.0f}); // where it was
+    const bool noCopyButton = model.value(seqNoteIndex(1, 2, SeqNoteParam::Length)) == 0.0;
+    drag(view, detail::seqTile(0).center(), detail::seqTile(1).center());
+    const bool copied = !view.dialogOpen() && model.value(seqNoteIndex(1, 2, SeqNoteParam::Length)) == 2.0 &&
                         model.value(seqNoteIndex(1, 2, SeqNoteParam::Pitch)) == 51.0;
     click(view, {detail::kSeqCardControls + 30.0f + 14.0f, detail::kSeqPatternY + 11.0f});
-    check(copied && model.value(paramIndex(SeqParam::Pattern)) == 1.0, "a pattern copies into the next empty one");
+    check(noCopyButton && copied && model.value(paramIndex(SeqParam::Pattern)) == 1.0,
+          "the card has no copy button, and A's tile dragged onto B's, empty, copies A there");
     click(view, {detail::kSeqCardControls + 14.0f, detail::kSeqPatternY + 11.0f});
 
-    // The bin asks, then clears the pattern; undo brings it back.
+    // The patterns' overview under the card, a tile a pattern: B's, holding A's notes now, drawn with them where C's,
+    // empty, has none (read off the rendered pixels); a click on B's tile shows B, undoably; A's tile carried onto C's
+    // rings C's, and let go of there copies A into C in one undo step; let go of on its own place it copies nothing;
+    // and the pattern that plays shows the playhead in its tile.
+    {
+        using detail::seqTile;
+        using detail::seqTileNotes;
+        view.mouseMove({600.0f, 300.0f}, {});
+        const bool shot = renderer.save(view, dir / "36q-seq-overview.png");
+        const Rect b = seqTileNotes(seqTile(1)), cNotes = seqTileNotes(seqTile(2));
+        auto differing = [&](Rect r, Rect other) {
+            int count = 0;
+            for (float y = 0.5f; y < r.h; y += 1.0f)
+                for (float x = 0.5f; x < r.w; x += 1.0f)
+                    count += renderer.pixel({r.x + x, r.y + y}) != renderer.pixel({other.x + x, other.y + y});
+            return count;
+        };
+        const int tileDrawn = differing(b, cNotes);
+
+        // What the roll shows is a rectangle in the shown pattern's tile: zoomed in across, it narrows in A's tile
+        // (read off the rendered pixels), and B's, not shown, stays as it was.
+        {
+            auto grabPixels = [&](Rect r) {
+                std::vector<uint32_t> pixels;
+                for (float y = 0.5f; y < r.h; y += 1.0f)
+                    for (float x = 0.5f; x < r.w; x += 1.0f)
+                        pixels.push_back(renderer.pixel({r.x + x, r.y + y}));
+                return pixels;
+            };
+            auto changed = [](const std::vector<uint32_t> &a, const std::vector<uint32_t> &b) {
+                int count = 0;
+                for (size_t i = 0; i < a.size() && i < b.size(); ++i)
+                    count += a[i] != b[i];
+                return count;
+            };
+            const Rect aNotes = seqTileNotes(seqTile(0));
+            const std::vector<uint32_t> wholeA = grabPixels(aNotes), wholeB = grabPixels(b);
+            const Rect zoomIn{detail::kSeqBox.x + detail::kSeqBox.w - 6.0f - 60.0f - 22.0f,
+                              detail::kSeqLaneTabs.y + 2.0f, 18.0f, detail::kSeqLaneTabs.h - 4.0f};
+            click(view, rectCenter(zoomIn));
+            click(view, rectCenter(zoomIn));
+            view.mouseMove({600.0f, 300.0f}, {});
+            const bool viewShot = renderer.save(view, dir / "36q-seq-overview-view.png");
+            const int movedA = changed(wholeA, grabPixels(aNotes)), movedB = changed(wholeB, grabPixels(b));
+            for (int i = 0; i < 4; ++i) // back to the whole pattern across
+                click(view, rectCenter({zoomIn.x - 20.0f, zoomIn.y, zoomIn.w, zoomIn.h}));
+            view.mouseMove({600.0f, 300.0f}, {});
+            renderer.save(view, dir / "36q-seq-overview.png");
+            std::printf("      overview's view rectangle zoomed in: %d pixels moved in A's tile, %d in B's\n", movedA,
+                        movedB);
+            check(viewShot && movedA > 20 && movedB == 0,
+                  "what the roll shows is a rectangle in the shown pattern's tile, narrowing as it zooms in");
+        }
+
+        click(view, seqTile(1).center());
+        const bool picked = model.value(paramIndex(SeqParam::Pattern)) == 1.0;
+        view.undo();
+        const bool undone = model.value(paramIndex(SeqParam::Pattern)) == 0.0;
+
+        const Point cEdge{seqTile(2).x + 1.0f, seqTile(2).center().y};
+        const uint32_t edgeBefore = renderer.pixel(cEdge);
+        view.mouseDown(seqTile(0).center(), {});
+        view.mouseMove({seqTile(0).center().x, seqTile(1).center().y}, {});
+        view.mouseMove(seqTile(2).center(), {});
+        const bool dragShot = renderer.save(view, dir / "36q-seq-overview-drag.png");
+        const bool tileRinged = renderer.pixel(cEdge) != edgeBefore;
+        view.mouseUp(seqTile(2).center(), {});
+        bool same = true;
+        for (int slot = 0; slot < kSeqNotes; ++slot)
+            for (int f = 0; f < kSeqNoteParamCount; ++f)
+                same = same && model.value(seqNoteIndex(2, slot, static_cast<SeqNoteParam>(f))) ==
+                                   model.value(seqNoteIndex(0, slot, static_cast<SeqNoteParam>(f)));
+        const bool copiedC = same && model.value(seqNoteIndex(2, 2, SeqNoteParam::Length)) == 2.0;
+        view.undo();
+        bool emptyC = true;
+        for (int slot = 0; slot < kSeqNotes; ++slot)
+            emptyC = emptyC && model.value(seqNoteIndex(2, slot, SeqNoteParam::Length)) == 0.0;
+        const auto before = model.values;
+        drag(view, seqTile(0).center(), {seqTile(0).center().x + 40.0f, seqTile(0).center().y});
+        const bool nothing = model.values == before;
+
+        view.mouseMove({600.0f, 300.0f}, {});
+        renderer.save(view, dir / "36q-seq-overview-still.png");
+        double longest = 1.0; // in bars: the tiles' width
+        for (int p = 0; p < kSeqPatterns; ++p)
+            longest = std::max(longest, std::round(model.value(paramIndex(p, SeqPatternParam::Length))));
+        const Point head{b.x + 8.0f * b.w / static_cast<float>(16.0 * longest), b.center().y};
+        const uint32_t still = renderer.pixel({std::round(head.x) + 0.5f, head.y - 6.0f});
+        model.live.seqPosition = 8.0f;
+        model.live.seqPattern = 1;
+        view.poll();
+        view.mouseMove({600.0f, 300.0f}, {});
+        renderer.save(view, dir / "36q-seq-overview-playing.png");
+        const bool playhead = renderer.pixel({std::round(head.x) + 0.5f, head.y - 6.0f}) != still;
+        model.live.seqPosition = -1.0f;
+        model.live.seqPattern = 0;
+        view.poll();
+        std::printf("      overview: B's notes %d pixels off C's\n", tileDrawn);
+        check(shot && tileDrawn > 20, "the patterns' overview draws each pattern's notes in its tile");
+        check(picked && undone, "a click on a pattern's tile shows that pattern, undoably");
+        check(dragShot && tileRinged && copiedC && emptyC,
+              "a pattern's tile carried onto another rings it, and let go of there copies the pattern, undoably");
+        check(nothing, "a tile let go of on its own place copies nothing");
+        check(playhead, "the pattern that plays shows the playhead in its tile");
+
+        // A tile's right-click menu: Copy Pattern, then Paste Pattern on an empty pattern writes it there at once.
+        auto entry = [&](const std::vector<MenuItem> &items, Str label) {
+            for (const MenuItem &item : items)
+                if (item.label == tr(label))
+                    return item.command;
+            return -1;
+        };
+        auto sameAs = [&](int pattern, int other) {
+            for (int slot = 0; slot < kSeqNotes; ++slot)
+                for (int f = 0; f < kSeqNoteParamCount; ++f)
+                    if (model.value(seqNoteIndex(pattern, slot, static_cast<SeqNoteParam>(f))) !=
+                        model.value(seqNoteIndex(other, slot, static_cast<SeqNoteParam>(f))))
+                        return false;
+            return true;
+        };
+        auto emptyPattern = [&](int pattern) {
+            for (int slot = 0; slot < kSeqNotes; ++slot)
+                if (model.value(seqNoteIndex(pattern, slot, SeqNoteParam::Length)) > 0.0)
+                    return false;
+            return true;
+        };
+        {
+            const std::vector<MenuItem> onA = view.contextMenu(seqTile(0).center());
+            const bool offered = entry(onA, Str::MenuSeqCopyPattern) >= 0 && entry(onA, Str::MenuSeqPastePattern) < 0 &&
+                                 entry(onA, Str::MenuSeqClearPattern) >= 0;
+            view.menuCommand(entry(onA, Str::MenuSeqCopyPattern));
+            const std::vector<MenuItem> onC = view.contextMenu(seqTile(2).center());
+            const bool pasteOffered = entry(onC, Str::MenuSeqPastePattern) >= 0 && entry(onC, Str::MenuSeqClearPattern) < 0;
+            view.menuCommand(entry(onC, Str::MenuSeqPastePattern));
+            const bool pasted = !view.dialogOpen() && sameAs(2, 0) && !emptyPattern(2);
+            check(offered && pasteOffered && pasted,
+                  "a tile's menu copies its pattern, and pastes it over an empty pattern without asking");
+
+            // Over a pattern holding other notes, it asks first ("Are you sure you want to overwrite this pattern?"):
+            // Escape keeps the pattern, Enter overwrites it, in one undo step.
+            model.set(seqNoteIndex(1, 100, SeqNoteParam::Start), 9.0);
+            model.set(seqNoteIndex(1, 100, SeqNoteParam::Length), 1.0);
+            model.set(seqNoteIndex(1, 100, SeqNoteParam::Pitch), 70.0);
+            view.poll();
+            view.menuCommand(entry(view.contextMenu(seqTile(1).center()), Str::MenuSeqPastePattern));
+            const bool asked = view.confirmShown();
+            view.mouseMove({600.0f, 300.0f}, {});
+            const bool askShot = renderer.save(view, dir / "36r-seq-overwrite.png");
+            const bool kept = view.dialogKey(View::Key::Escape) && !view.dialogOpen() &&
+                              model.value(seqNoteIndex(1, 100, SeqNoteParam::Length)) == 1.0;
+            view.menuCommand(entry(view.contextMenu(seqTile(1).center()), Str::MenuSeqPastePattern));
+            const bool overwritten = view.dialogKey(View::Key::Enter) && !view.dialogOpen() && sameAs(1, 0);
+            view.undo();
+            const bool noteUndone = model.value(seqNoteIndex(1, 100, SeqNoteParam::Length)) == 1.0;
+            check(asked && askShot && kept && overwritten && noteUndone,
+                  "pasting over a pattern holding notes asks first; Escape keeps it, Enter overwrites it, undoably");
+
+            // A tile dragged onto it asks the same.
+            drag(view, seqTile(0).center(), seqTile(1).center());
+            const bool dragAsked = view.confirmShown();
+            view.dialogKey(View::Key::Escape);
+            check(dragAsked && model.value(seqNoteIndex(1, 100, SeqNoteParam::Length)) == 1.0,
+                  "a tile dragged onto a pattern holding notes asks first too");
+            for (const SeqNoteParam f : {SeqNoteParam::Start, SeqNoteParam::Length, SeqNoteParam::Pitch})
+                model.set(seqNoteIndex(1, 100, f), paramTable()[seqNoteIndex(1, 100, f)].def);
+            view.poll();
+
+            // Clear Pattern asks as the bin does, and clears that pattern, undoably.
+            view.menuCommand(entry(view.contextMenu(seqTile(2).center()), Str::MenuSeqClearPattern));
+            const bool clearAsked = view.confirmShown();
+            const bool cleared = view.dialogKey(View::Key::Enter) && emptyPattern(2) && !emptyPattern(0);
+            view.undo();
+            const bool clearUndone = sameAs(2, 0);
+            view.undo(); // and the paste into C
+            check(clearAsked && cleared && clearUndone && emptyPattern(2),
+                  "a tile's menu clears its pattern, asking first, undoably");
+
+            // Ctrl+C over a tile copies its pattern, and Ctrl+V over another pastes it there.
+            view.mouseMove(seqTile(0).center(), {});
+            const bool copiedKey = view.seqKey(View::Key::Copy, false);
+            view.mouseMove(seqTile(3).center(), {});
+            const bool pastedKey = view.seqKey(View::Key::Paste, false) && sameAs(3, 0) && !emptyPattern(3);
+            view.undo();
+            check(copiedKey && pastedKey && emptyPattern(3),
+                  "Ctrl+C over a tile copies its pattern and Ctrl+V over another pastes it there");
+        }
+
+        // The rectangle of what the roll shows, dragged across in its tile, scrolls the roll: two steps' worth of the
+        // tile on, the roll shows from two steps on.
+        {
+            const Rect zoomIn{detail::kSeqBox.x + detail::kSeqBox.w - 6.0f - 60.0f - 22.0f,
+                              detail::kSeqLaneTabs.y + 2.0f, 18.0f, detail::kSeqLaneTabs.h - 4.0f};
+            click(view, rectCenter(zoomIn));
+            click(view, rectCenter(zoomIn));
+            auto shownFrom = [&] { // the step a double-click at the roll's left edge puts a note on
+                std::vector<int> before;
+                for (int slot = 0; slot < kSeqNotes; ++slot)
+                    if (field(slot, SeqNoteParam::Length) > 0.0)
+                        before.push_back(slot);
+                doubleClick(view, {kSeqGrid.x + 2.0f, at(0.0, 75).y}); // a row with no notes
+                double from = -1.0;
+                for (int slot = 0; slot < kSeqNotes; ++slot)
+                    if (field(slot, SeqNoteParam::Length) > 0.0 &&
+                        std::find(before.begin(), before.end(), slot) == before.end())
+                        from = field(slot, SeqNoteParam::Start);
+                view.undo();
+                return from;
+            };
+            const double shownBefore = shownFrom();
+            const Rect notes = seqTileNotes(seqTile(0));
+            const float stepW = notes.w / static_cast<float>(16.0 * longest);
+            const Point noteGrab{notes.x + static_cast<float>(shownBefore + 1.0) * stepW, notes.center().y};
+            view.mouseDown(noteGrab, {});
+            view.mouseMove({noteGrab.x + stepW, noteGrab.y}, {});
+            view.mouseMove({noteGrab.x + 2.0f * stepW, noteGrab.y}, {});
+            const bool rectShot = renderer.save(view, dir / "36q-seq-overview-view-drag.png");
+            view.mouseUp({noteGrab.x + 2.0f * stepW, noteGrab.y}, {});
+            const double after = shownFrom();
+            for (int i = 0; i < 4; ++i) // back to the whole pattern across
+                click(view, rectCenter({zoomIn.x - 20.0f, zoomIn.y, zoomIn.w, zoomIn.h}));
+            std::printf("      the overview's rectangle dragged two steps on: the roll from step %.0f to %.0f\n", shownBefore,
+                        after);
+            check(rectShot && shownBefore >= 0.0 && after == shownBefore + 2.0 && model.value(paramIndex(SeqParam::Pattern)) == 0.0,
+                  "the rectangle of what the roll shows, dragged in its tile, scrolls the roll");
+        }
+    }
+
+    // The bin asks (its title alone, a line shorter), then clears the pattern; undo brings it back.
     const Point bin{detail::kSeqTools.x + detail::kSeqTools.w - 13.0f, detail::kSeqTools.y + 12.0f};
-    const Rect confirm{420.0f, std::round((view.height() - 150.0f) * 0.5f), 360.0f, 150.0f};
     click(view, bin);
-    const bool asked = renderer.save(view, dir / "36f-seq-clear.png");
-    click(view, {confirm.right() - 64.0f, confirm.bottom() - 38.0f});
+    const bool asked = view.confirmShown() && renderer.save(view, dir / "36f-seq-clear.png");
+    click(view, rectCenter(detail::confirmButton(detail::confirmPanel(view.height(), true), 1)));
     bool empty = true;
     for (int slot = 0; slot < kSeqNotes; ++slot)
         empty = empty && field(slot, SeqNoteParam::Length) == 0.0;
@@ -7185,9 +10567,7 @@ void testFolding(const std::filesystem::path &dir, Renderer &renderer) {
     view.poll();
     click(view, kFxTab);
     const float cardTop = 179.5f; // an effect card's
-    auto fxFold = [&](int position) {
-        return Point{fxCardX(model, position) + fxCardW(model, position) - 53.0f, cardTop + 18.5f};
-    };
+    auto fxFold = [&](int position) { return detail::cardFold(fxCardRect(model, position)).center(); };
     // The power switch in its title row, as on a source card, switches the effect off and on; so does the icon.
     const Rect reverbCard{fxCardX(model, 1), cardTop, fxCardW(model, 1), 300.0f};
     click(view, detail::cardPower(reverbCard).center());
@@ -7230,15 +10610,16 @@ void testFolding(const std::filesystem::path &dir, Renderer &renderer) {
     view.mouseMove({600.0f, 328.0f}, {});
     renderer.save(view, dir / "28c-unfolded-handle.png");
     const std::vector<uint32_t> handleOpen = handlePixels();
-    click(view, {cardX(0) + kCardW - 53.0f, sourceTop + 17.5f}); // the LFO's chevron, left of its switch
+    click(view, detail::cardFold(detail::sourceCard(0.0f)).center()); // the LFO's chevron, left of its x and switch
     const bool sourceFolded = model.ui.sourcesFolded == 1u << 0;
     view.mouseMove({600.0f, 328.0f}, {});
     renderer.save(view, dir / "28d-folded-handle.png");
     const bool handleStays = handlePixels() == handleOpen;
-    const float envX = cardX(0) + 60.0f; // the envelope's card, closed up after the 48 px strip
-    click(view, {envX + kCardW - 34.0f, sourceTop + 17.5f}); // its switch
+    const float stripW = detail::sourceCard(0.0f, detail::kFoldedSource).w;
+    const float envX = cardX(0) + stripW + 12.0f; // the envelope's card, closed up after the strip
+    click(view, {envX + kCardW - 38.0f, sourceTop + 17.5f}); // its switch
     const bool envClosedUp = model.value(sourceEnabledIndex(1)) < 0.5;
-    const float lfoStrip = cardX(0) + 24.0f;
+    const float lfoStrip = cardX(0) + stripW * 0.5f;
     drag(view, {lfoStrip, sourceTop + 38.0f}, {lfoStrip + 300.0f, sourceTop + 38.0f}); // its grip, past the envelope
     const bool moved = shown(model) == std::vector<int>{1, 0} && model.ui.sourcesFolded == 1u << 0;
     view.mouseMove({600.0f, 328.0f}, {});
@@ -7256,7 +10637,7 @@ void testFolding(const std::filesystem::path &dir, Renderer &renderer) {
     auto inked = [&](int line) {
         const uint32_t card = renderer.pixel({randomStrip + 4.0f, sourceTop + 150.0f});
         for (float y = sourceTop + 104.0f + line * 13.0f + 1.0f; y < sourceTop + 104.0f + (line + 1) * 13.0f; y += 1.0f)
-            for (float x = randomStrip + 8.0f; x < randomStrip + 40.0f; x += 1.0f)
+            for (float x = randomStrip + 6.0f; x < randomStrip + stripW - 4.0f; x += 1.0f)
                 if (renderer.pixel({x, y}) != card)
                     return true;
         return false;
@@ -7412,9 +10793,20 @@ void testMacros(const std::filesystem::path &dir, Renderer &renderer) {
     view.undo();
     const bool undone = model.ui.macroNames[0].empty();
     view.redo();
+    // A name longer than the 24 bytes the state saves is cut between whole characters: one from a preset, 22 letters
+    // and an é (two bytes in UTF-8, the 23rd and 24th), with a letter typed before it keeps the 23 letters.
+    model.ui.macroNames[1] = "abcdefghijklmnopqrstuv\xC3\xA9";
+    doubleClick(view, {macroKnob(1).x, y + 26.0f});
+    view.typeKey(View::Key::Home);
+    type(view, "x");
+    view.typeKey(View::Key::Enter);
+    const bool wholeCharacters = model.ui.macroNames[1] == "xabcdefghijklmnopqrstuv";
+    view.undo();
+    model.ui.macroNames[1].clear();
     view.mouseMove({macroKnob(0).x - 32.0f, y}, {});
-    check(turned && mapped && renamed && undone && renderer.save(view, dir / "26-macros.png"),
-          "a macro's knob turns, its handle maps it, and a double-click renames it, undoably");
+    check(turned && mapped && renamed && undone && wholeCharacters && renderer.save(view, dir / "26-macros.png"),
+          "a macro's knob turns, its handle maps it, and a double-click renames it, undoably, cut between whole "
+          "characters");
     // A double-click on a macro's knob sets it back to 0, or a bipolar one's to its middle.
     const int macro2 = paramIndex(1, MacroParam::Value);
     model.set(macro2, 0.8);
@@ -7432,7 +10824,7 @@ void testMacros(const std::filesystem::path &dir, Renderer &renderer) {
     // cutoff here, and while a note plays its display names it (an A4 bent 30 cents up).
     const Point noteHandle{976.0f, y};
     click(view, kF1Tab);
-    drag(view, noteHandle, ins(918.0f, 242.0f));
+    drag(view, noteHandle, ins(918.0f, 334.0f));
     const bool noteMapped =
         slotTarget(model.value(slotTargetIndex(kNoteSource, 0))) == paramIndex(0, FilterParam::Cutoff);
     model.live.voices = 1;
@@ -7449,7 +10841,7 @@ void testMacros(const std::filesystem::path &dir, Renderer &renderer) {
           "a macro's and the note source's handles, and the note source's curve, are faint until they modulate "
           "something");
     std::string removal;
-    for (const MenuItem &item : view.contextMenu(ins(918.0f, 242.0f)))
+    for (const MenuItem &item : view.contextMenu(ins(918.0f, 334.0f)))
         if (item.label.find(tr(Str::SourceNameNote)) != std::string::npos)
             removal = item.label;
     check(noteMapped && shot && removal == trf(Str::MenuRemoveModulation, {tr(Str::SourceNameNote)}),
@@ -7505,7 +10897,7 @@ void testMacros(const std::filesystem::path &dir, Renderer &renderer) {
     // The bend wheel is the Pitch Bend param: dragged, it edits it in one gesture, which a host follows (as Bitwig
     // shows the param's automation), springing back to the middle as it is let go, and leaves nothing to undo.
     {
-        const Rect wheel = detail::bendWheel(detail::keyboardTop(false));
+        const Rect wheel = detail::bendWheel(detail::keyboardTop());
         const int bendParam = paramIndex(GlobalParam::PitchBend);
         const UndoStep *before = model.nextUndo();
         model.begun.clear();
@@ -7574,10 +10966,11 @@ void testMacros(const std::filesystem::path &dir, Renderer &renderer) {
               "the octave shift's buttons under the keys move them an octave up and back");
     }
 
-    // A key plays as hard as where it is clicked: velocity 1 at its top, 127 at its bottom, a black key's along its
-    // own height; and a drag across the keys strikes each key it enters as hard as where the mouse enters it.
+    // A key plays as hard as where it is clicked: velocity 1 at its top, rising evenly to 127 a tenth of its height above
+    // its bottom and 127 below that, a black key's along its own height (a white key's middle 71, a black key's quarter down 35); and a drag
+    // across the keys strikes each key it enters as hard as where the mouse enters it.
     {
-        const float top = detail::keyboardTop(model.ui.sourcesCollapsed) + detail::kKeys.y;
+        const float top = detail::keyboardTop() + detail::kKeys.y;
         const float bottom = top + detail::kKeys.h, blackBottom = top + detail::kBlackH;
         const float c1 = detail::kKeys.x + 4.0f, cSharp1 = detail::kKeys.x + detail::kWhiteW;
         const float d1 = detail::kKeys.x + 1.5f * detail::kWhiteW;
@@ -7595,9 +10988,9 @@ void testMacros(const std::filesystem::path &dir, Renderer &renderer) {
         view.mouseUp({d1, bottom - 1.0f}, {});
         std::printf("      key velocities: top %d, middle %d, bottom %d, black key's bottom %d and quarter %d, slid %d\n",
                     atTop.second, atMiddle.second, atBottom.second, black.second, blackTop.second, slid.second);
-        check(atTop == std::pair{24, 1} && atMiddle == std::pair{24, 64} && atBottom == std::pair{24, 127} &&
-                  black == std::pair{25, 127} && blackTop == std::pair{25, 32} && pressed == 1 &&
-                  slid.first == 26 && slid.second == 126,
+        check(atTop == std::pair{24, 1} && atMiddle == std::pair{24, 71} && atBottom == std::pair{24, 127} &&
+                  black == std::pair{25, 127} && blackTop == std::pair{25, 35} && pressed == 1 &&
+                  slid.first == 26 && slid.second == 127,
               "a key clicked plays at velocity 1 at its top and 127 at its bottom, a key slid onto as hard as where");
     }
 
@@ -7609,8 +11002,9 @@ void testMacros(const std::filesystem::path &dir, Renderer &renderer) {
         const float open = view.height();
         click(view, toggle);
         const bool shorter = model.ui.keysCollapsed && view.height() == open - (detail::kKeyboardH - detail::kKeyboardBarH);
-        drag(view, {87.0f, y + 21.0f}, ins(918.0f, 242.0f));
-        drag(view, {47.0f, y + 21.0f}, ins(918.0f, 242.0f));
+        const bool savedCollapsed = model.savedKeysCollapsed == 1;
+        drag(view, {87.0f, y + 21.0f}, ins(918.0f, 334.0f));
+        drag(view, {47.0f, y + 21.0f}, ins(918.0f, 334.0f));
         const bool wheelMapped =
             slotTarget(model.value(slotTargetIndex(kWheelSource, 1))) == paramIndex(0, FilterParam::Cutoff) &&
             slotTarget(model.value(slotTargetIndex(kBendSource, 1))) == paramIndex(0, FilterParam::Cutoff);
@@ -7619,6 +11013,8 @@ void testMacros(const std::filesystem::path &dir, Renderer &renderer) {
         click(view, title);
         check(shorter && wheelMapped && collapsedShot && !model.ui.keysCollapsed && view.height() == open,
               "the keyboard panel collapses to its top row, the wheels' handles staying in it, and opens again");
+        check(savedCollapsed && model.savedKeysCollapsed == 0,
+              "the keyboard panel collapsed and opened again is kept in the user's settings each time");
     }
 
     // Bend's knob, in the header after Pitch: the wheel turns it a semitone.
@@ -7634,26 +11030,27 @@ void testMacros(const std::filesystem::path &dir, Renderer &renderer) {
     click(view, {1026.0f, y});
     const int low = paramIndex(NoteParam::Low), high = paramIndex(NoteParam::High);
     const double lowFrom = model.value(low);
-    drag(view, {182.0f + kRoutingDx, 152.0f}, {182.0f + kRoutingDx, 52.0f}); // Low's knob, 100 px up: ten notes, landing on a whole one
+    constexpr float kStripDx = kEditorX - 16.0f; // the editor's x from the panels' row's left
+    drag(view, {kTitleList.x + 18.0f, 152.0f}, {kTitleList.x + 18.0f, 52.0f}); // Low's knob, 100 px up: ten notes, landing on a whole one
     const bool raised = model.value(low) == std::round(lowFrom) + 10.0;
-    view.doubleClick(noteCurveAt(0.5, 0.6), {});
+    view.doubleClick(stripCurveAt(0.5, 0.6), {});
     const bool pointAdded = model.value(paramIndex(NoteParam::Curve)) == 4.0;
     // Steps, under the plot left of the grid's controls, has a plain click draw a step here too; Points goes back.
-    click(view, {514.0f + kRoutingDx, 486.0f});
-    click(view, noteCurveAt(0.2, -0.5));
+    click(view, {514.0f + kStripDx, 486.0f});
+    click(view, stripCurveAt(0.2, -0.5));
     const bool stepped = model.layout().shapeSteps && model.value(paramIndex(NoteParam::Curve)) > 4.0;
     view.undo();
-    click(view, {446.0f + kRoutingDx, 486.0f});
-    click(view, noteCurveAt(0.2, -0.5));
+    click(view, {446.0f + kStripDx, 486.0f});
+    click(view, stripCurveAt(0.2, -0.5));
     const bool modes = stepped && !model.layout().shapeSteps && model.value(paramIndex(NoteParam::Curve)) == 4.0;
     model.live.notePitch = 72.0f;
     view.poll();
-    view.mouseMove(noteCurveAt(0.5, 0.6), {});
+    view.mouseMove(stripCurveAt(0.5, 0.6), {});
     const bool curveShot = renderer.save(view, dir / "26c-note-curve.png");
     click(view, kNoteCurveReset);
     const bool reset = model.value(low) == paramTable()[low].def && model.value(high) == paramTable()[high].def &&
                        model.value(paramIndex(NoteParam::Curve)) == 3.0;
-    click(view, kRoutingEditorDone);
+    click(view, kShapeDone);
     check(raised && pointAdded && modes && curveShot && reset,
           "the note source's display opens its curve, with its range's knobs, Points | Steps working there, and the "
           "reset button puts both back");
@@ -8151,13 +11548,13 @@ void testSourceShadow(const std::filesystem::path &dir, Renderer &renderer) {
     view.mouseMove({cardX(2) + 46.0f, 628.0f}, {});
     check(menuShot && lfo && closed && env && renderer.save(view, dir / "29-source-shadow.png"),
           "the dashed card after the sources opens the list of source types at the mouse, which adds the one picked");
-    // Left open while the panel collapses (as a state load or another editor can do), the list shuts with it, and
-    // doesn't come back when the panel opens again: a click where its LFO entry was opens it afresh instead.
+    // Left open while the SEQ view comes over the panel (as a state load or another editor can show it), the list shuts
+    // with it, and doesn't come back when the panel shows again: a click where its LFO entry was opens it afresh instead.
     const Point third{cardX(2) + 46.0f, 628.0f};
     click(view, third);
-    model.ui.sourcesCollapsed = true;
+    model.ui.view = RoutingView::Seq;
     view.poll();
-    model.ui.sourcesCollapsed = false;
+    model.ui.view = RoutingView::Graph;
     view.poll();
     click(view, entry(third, SourceType::Lfo));
     check(shown(model) == std::vector<int>{0, 1}, "the list of source types shuts when its dashed card goes");
@@ -8210,9 +11607,9 @@ void testVelocity(const std::filesystem::path &dir, Renderer &renderer) {
     // and the reset button takes it back to the line.
     const int curve = paramIndex(VelocityParam::Curve);
     click(view, display);
-    view.doubleClick(noteCurveAt(0.5, 0.6), {});
+    view.doubleClick(stripCurveAt(0.5, 0.6), {});
     const bool pointAdded = model.value(curve) == 3.0;
-    view.mouseMove(noteCurveAt(0.5, 0.6), {});
+    view.mouseMove(stripCurveAt(0.5, 0.6), {});
     const bool curveShot = renderer.save(view, dir / "26m-velocity-curve.png");
     click(view, kNoteCurveReset);
     const bool reset = model.value(curve) == 2.0 && model.value(shapeFieldIndex(curve, 1, PointField::Y)) == 1.0;
@@ -8419,15 +11816,15 @@ void testWireBend(const std::filesystem::path &dir, Renderer &renderer) {
 // the left (a click opens the list of modes, the wheel steps them) and an x on the right that removes the route, as an
 // OUT label's does; resting, a label shows a mode other than Phase inside it. The mode is also picked from the
 // right-click menus of its label and its matrix cell (whose corner shows the glyph), and from the operator page's
-// INPUTS tab; each pick an undo step. Moved onto another operator by its arrowhead, a route keeps its mode;
+// I/O tab, among its inputs and its outputs; each pick an undo step. Moved onto another operator by its arrowhead, a route keeps its mode;
 // disconnected, it starts as Phase.
-// The INPUTS tab's rows 30 px apart: a modulated depth showing its handles under it and its ranges just above it,
-// its number left as it was (read off the rendered pixels); past the six rows the tab holds, the wheel scrolls the
-// rows and its scrollbar's thumb dragged brings them back.
+// The I/O tab's rows 30 px apart, under its INPUTS heading: a modulated depth showing its handles under it and its
+// ranges just above it, its number left as it was (read off the rendered pixels); past the rows the tab holds, the
+// wheel scrolls the rows and its scrollbar's thumb dragged brings them back.
 void testInputsScroll(const std::filesystem::path &dir, Renderer &renderer) {
     FakeController model;
     View view(model);
-    // B..F, F1, F2, S1 and S2 into A, and A's feedback: ten rows.
+    // B..F, F1 and F2 into A, and A's feedback: eight rows.
     for (int op = 1; op < kOps; ++op) {
         model.set(paramIndex(op, OpParam::Enabled), 1.0);
         model.set(detail::routeParam(op, 0), 0.5);
@@ -8436,17 +11833,14 @@ void testInputsScroll(const std::filesystem::path &dir, Renderer &renderer) {
         model.set(paramIndex(filter, FilterParam::Enabled), 1.0);
         model.set(detail::routeParam(kOps + filter, 0), 0.5);
     }
-    for (int shaper = 0; shaper < kShapers; ++shaper) {
-        model.set(paramIndex(shaper, ShaperParam::Enabled), 1.0);
-        model.set(detail::routeParam(kOps + kFilters + shaper, 0), 0.5);
-    }
     model.set(detail::routeParam(0, 0), 0.3);
     model.ui.selectedNode = 0;
     view.poll();
     click(view, opTabPoint(InspectorTab::Inputs));
     view.mouseMove({600.0f, 468.0f}, {});
-    // The first row's depth, 48 px wide at the well's right, and the rows' place in it.
-    const Rect depth = detail::inputsDepth(detail::kInputsTop);
+    // The first row's depth, 48 px wide at the well's right, under the INPUTS heading, and the rows' place in it.
+    const float firstRow = detail::kInputsTop + detail::kIoHeadH;
+    const Rect depth = detail::inputsDepth(firstRow);
     auto pixels = [&](float top, float bottom) {
         std::vector<uint32_t> found;
         for (float y = top; y < bottom; y += 1.0f)
@@ -8465,17 +11859,17 @@ void testInputsScroll(const std::filesystem::path &dir, Renderer &renderer) {
     const bool modShot = renderer.save(view, dir / "5m-op-inputs-modulated.png");
     check(modShot && pixels(depth.y + 4.0f, depth.bottom() - 4.0f) == number &&
               pixels(depth.bottom() + 1.0f, depth.bottom() + 9.0f) != under && pixels(depth.y - 5.0f, depth.y - 2.0f) != top,
-          "an INPUTS row's modulated depth has its handles under it and its ranges just above it, its number as it was");
+          "an I/O row's modulated depth has its handles under it and its ranges just above it, its number as it was");
 
-    // The fifth row's depth is F1's; three notches down over the names, the eighth's, S1's, is there.
-    const int s1 = detail::routeParam(kOps + kFilters, 0), f2 = detail::routeParam(kOps + 1, 0);
-    const Point sixth{depth.center().x, depth.center().y + 4.0f * 30.0f};
-    const float names = detail::inputsName(detail::kInputsTop).center().x;
-    view.wheel({names, detail::kInputsTop + 18.0f}, -3.0f, {});
+    // The fifth row's depth is F; three notches down over the names (between two rows), the eighth's, the feedback's,
+    // is there.
+    const Point fifth{depth.center().x, depth.center().y + 4.0f * 30.0f};
+    const float names = detail::inputsName(firstRow).center().x;
+    view.wheel({names, firstRow + 24.0f}, -3.0f, {});
     view.poll();
     const bool scrolledShot = renderer.save(view, dir / "5n-op-inputs-scrolled.png");
-    drag(view, sixth, {sixth.x, sixth.y - 20.0f});
-    const bool shaper = model.value(s1) > 0.5 && model.value(f2) == 0.5;
+    drag(view, fifth, {fifth.x, fifth.y - 20.0f});
+    const bool feedback = model.value(detail::routeParam(0, 0)) > 0.3 && model.value(detail::routeParam(kOps, 0)) == 0.5;
     view.undo();
     // The thumb, at the bar's foot now, dragged up to its top: the first row is B's again.
     const Point thumb{detail::inputsScrollTrack().center().x, detail::kInputsBottom - 12.0f};
@@ -8484,14 +11878,14 @@ void testInputsScroll(const std::filesystem::path &dir, Renderer &renderer) {
     drag(view, depth.center(), {depth.center().x, depth.center().y - 20.0f});
     const bool back = model.value(detail::routeParam(1, 0)) > 0.5;
     view.undo();
-    // Dragged up 90 px with the middle button over the names, the rows follow: S1's is the fifth again.
-    view.middleDown({names, detail::kInputsTop + 108.0f});
-    view.mouseMove({names, detail::kInputsTop + 18.0f}, {});
-    view.middleUp({names, detail::kInputsTop + 18.0f});
-    drag(view, sixth, {sixth.x, sixth.y - 20.0f});
-    const bool panned = model.value(s1) > 0.5 && model.value(f2) == 0.5;
-    check(scrolledShot && shaper && back && panned,
-          "the INPUTS tab's rows scroll under the wheel, the middle button and their scrollbar's thumb");
+    // Dragged up 90 px with the middle button over the names, the rows follow: the feedback's is the fifth again.
+    view.middleDown({names, firstRow + 114.0f});
+    view.mouseMove({names, firstRow + 24.0f}, {});
+    view.middleUp({names, firstRow + 24.0f});
+    drag(view, fifth, {fifth.x, fifth.y - 20.0f});
+    const bool panned = model.value(detail::routeParam(0, 0)) > 0.3 && model.value(detail::routeParam(kOps, 0)) == 0.5;
+    check(scrolledShot && feedback && back && panned,
+          "the I/O tab's rows scroll under the wheel, the middle button and their scrollbar's thumb");
 }
 
 void testRouteModes(const std::filesystem::path &dir, Renderer &renderer) {
@@ -8518,10 +11912,13 @@ void testRouteModes(const std::filesystem::path &dir, Renderer &renderer) {
     const Point start = toward(b, 24.0f), end = toward(a, 32.0f);
     const Point label{0.25f * start.x + 0.5f * control.x + 0.25f * end.x,
                       0.25f * start.y + 0.5f * control.y + 0.25f * end.y};
-    // The pill's mode part, left of the label (38 px across) and 28 px across; its x, 20 px across, right of it; and
-    // where a resting label shows a mode other than Phase, at its left.
-    const Point modePart{label.x - 19.0f - 14.0f, label.y}, removePart{label.x + 19.0f + 10.0f, label.y};
-    const Point glyph{label.x - 24.0f, label.y};
+    // The pill's mode part, left of the label (kWireLabelW across) and kLabelModeW across; its x right of it, past where
+    // a glyph moves it to; and where a resting label shows a mode other than Phase, at its left.
+    const float half = 0.5f * detail::kWireLabelW;
+    const Point modePart{label.x - half - 0.5f * detail::kLabelModeW, label.y};
+    const Point removePart{label.x + half + 0.5f * detail::kLabelGlyphW + 5.0f, label.y};
+    const Point glyph{label.x - half - 0.5f * detail::kLabelGlyphW + 16.0f, label.y};
+    const float listTop = label.y + 0.5f * detail::kWireLabelH + 4.0f; // the list of modes, under the pill
     auto pixelsAround = [&](Point at) {
         std::vector<uint32_t> pixels;
         for (float y = at.y - 5.0f; y <= at.y + 5.0f; y += 1.0f)
@@ -8540,7 +11937,7 @@ void testRouteModes(const std::filesystem::path &dir, Renderer &renderer) {
     const bool opens = pixelsAround(removePart) != removeAway;
     view.mouseMove(modePart, {});
     click(view, modePart);
-    const Point ringItem{modePart.x - 14.0f + 56.0f, label.y + 9.0f + 4.0f + 4.0f + 3 * 22.0f + 11.0f};
+    const Point ringItem{modePart.x - 0.5f * detail::kLabelModeW + 56.0f, listTop + 4.0f + 3 * 22.0f + 11.0f};
     view.mouseMove(ringItem, {});
     const bool listShot = renderer.save(view, dir / "2l-route-mode-list.png");
     click(view, ringItem);
@@ -8603,14 +12000,15 @@ void testRouteModes(const std::filesystem::path &dir, Renderer &renderer) {
     check(matrixShot && linear && cornerPixels() != expCorner,
           "a matrix cell shows its route's mode in its corner, and its menu picks one");
 
-    // The INPUTS tab: a row per route into A, B's and its feedback's; B's buttons pick its mode, its label its depth.
+    // The I/O tab: under INPUTS a row per route into A, B's and its feedback's; B's buttons pick its mode, its label
+    // its depth.
     model.ui.view = RoutingView::Graph;
     model.set(matrixIndex(0, 0), 0.25);
     model.ui.keptRoutes.push_back(matrixIndex(0, 0));
     view.poll();
     click(view, opTabPoint(InspectorTab::Inputs));
     const bool tab = layout.opTab == InspectorTab::Inputs;
-    const float row = detail::kInputsTop;
+    const float row = detail::kInputsTop + detail::kIoHeadH;
     auto modeButton = [&](RouteMode m) { return detail::inputsMode(row, static_cast<int>(m)).center(); };
     click(view, modeButton(RouteMode::Ring));
     const bool ringPicked = model.value(mode) == static_cast<double>(RouteMode::Ring);
@@ -8624,7 +12022,67 @@ void testRouteModes(const std::filesystem::path &dir, Renderer &renderer) {
     const bool undoneTwice = model.value(matrixIndex(1, 0)) == 0.5 && model.value(mode) == 0.0;
     view.redo();
     check(tab && ringPicked && inputsShot && deeper && undoneTwice && model.value(mode) == 3.0,
-          "the INPUTS tab lists the routes into an operator, its buttons picking a route's mode and its label the depth");
+          "the I/O tab lists the routes into an operator, its buttons picking a route's mode and its label the depth");
+
+    // A's feedback's row, after B's: its two buttons pick the feedback's mode (FeedbackMode), undoably, its Classic
+    // button's glyph lit once picked (read off the rendered pixels).
+    {
+        const float fbRow = row + detail::kInputsStep;
+        const int fbMode = feedbackModeIndex(0);
+        const Rect classic = detail::inputsMode(fbRow, static_cast<int>(FeedbackMode::Dx7));
+        auto buttonPixels = [&] {
+            std::vector<uint32_t> pixels;
+            for (float y = classic.y + 2.0f; y < classic.bottom() - 2.0f; y += 1.0f)
+                for (float x = classic.x + 2.0f; x < classic.right() - 2.0f; x += 1.0f)
+                    pixels.push_back(renderer.pixel({x, y}));
+            return pixels;
+        };
+        view.mouseMove({600.0f, 468.0f}, {});
+        renderer.save(view, dir / "5k-op-inputs-feedback-smooth.png");
+        const std::vector<uint32_t> unlit = buttonPixels();
+        click(view, classic.center());
+        const bool fbPicked = model.value(fbMode) == static_cast<double>(FeedbackMode::Dx7);
+        view.mouseMove({600.0f, 468.0f}, {});
+        const bool fbShot = renderer.save(view, dir / "5k-op-inputs-feedback-classic.png");
+        const bool lit = buttonPixels() != unlit;
+        click(view, detail::inputsMode(fbRow, static_cast<int>(FeedbackMode::Smooth)).center());
+        const bool smoothAgain = model.value(fbMode) == static_cast<double>(FeedbackMode::Smooth);
+        view.undo();
+        const bool fbUndone = model.value(fbMode) == static_cast<double>(FeedbackMode::Dx7);
+        view.undo();
+        std::printf("      I/O tab's feedback row: Classic picked %d, lit %d, Smooth picked %d, undone %d and %d\n",
+                    fbPicked, lit, smoothAgain, fbUndone, model.value(fbMode) == 0.0);
+        check(fbPicked && fbShot && lit && smoothAgain && fbUndone &&
+                  model.value(fbMode) == static_cast<double>(FeedbackMode::Smooth) && model.value(mode) == 3.0,
+              "the I/O tab's feedback row picks an operator's feedback mode, undoably");
+    }
+
+    // Under OUTPUTS, past B's and the feedback's rows, A's line to OUT, its label setting A's output. B's tab, shown by
+    // a click on B's name, says nothing goes into B and lists B -> A as an output, its buttons picking its mode and
+    // its label its depth, each undoably; A's name there shows A again.
+    const float outputs = row + 2.0f * detail::kInputsStep + detail::kIoGap + detail::kIoHeadH;
+    const int aOut = paramIndex(0, OpParam::Out);
+    const double aOutWas = model.value(aOut);
+    drag(view, detail::inputsDepth(outputs).center(), {detail::inputsDepth(outputs).center().x, outputs + 40.0f});
+    const bool outSet = model.value(aOut) != aOutWas;
+    view.undo();
+    const bool outBack = model.value(aOut) == aOutWas;
+    click(view, detail::inputsName(row).center());
+    const bool showsB = layout.selectedNode == 1;
+    const float bOut = detail::kInputsTop + detail::kIoHeadH + detail::kIoNoneH + detail::kIoGap + detail::kIoHeadH;
+    click(view, detail::inputsMode(bOut, static_cast<int>(RouteMode::ExpFm)).center());
+    const bool expPicked = model.value(mode) == static_cast<double>(RouteMode::ExpFm);
+    view.mouseMove({600.0f, 468.0f}, {});
+    const bool outputsShot = renderer.save(view, dir / "5o-op-io-outputs.png");
+    const Point bDepth = detail::inputsDepth(bOut).center();
+    drag(view, bDepth, {bDepth.x, bDepth.y - 20.0f});
+    const bool bDeeper = model.value(matrixIndex(1, 0)) > 0.5;
+    view.undo();
+    view.undo();
+    const bool bUndone = model.value(matrixIndex(1, 0)) == 0.5 && model.value(mode) == 3.0;
+    click(view, detail::inputsName(bOut).center());
+    check(outSet && outBack && showsB && expPicked && outputsShot && bDeeper && bUndone && layout.selectedNode == 0,
+          "the I/O tab lists the routes out of an operator and its line to OUT, their buttons and labels setting them");
 
     // B -> A's arrowhead dragged onto C: B -> C keeps its amount and Ring, and B -> A is Phase again.
     model.set(matrixIndex(0, 0), 0.0);
@@ -8647,8 +12105,9 @@ void testRouteModes(const std::filesystem::path &dir, Renderer &renderer) {
     const bool back = model.value(matrixIndex(1, 0)) == 0.5 && model.value(mode) == 2.0;
     const Point out = outLabelOf(layout, 0);
     view.mouseMove(out, {});
-    view.mouseMove({out.x + 30.0f, out.y}, {});
-    click(view, {out.x + 30.0f, out.y});
+    const float outX = 0.5f * (detail::kOutLabelW + detail::kLabelRemoveW); // the middle of its x
+    view.mouseMove({out.x + outX, out.y}, {});
+    click(view, {out.x + outX, out.y});
     check(moved && removeShot && removed && back && model.value(paramIndex(0, OpParam::Out)) == 0.0,
           "a route moved onto another operator keeps its mode; a label's x removes its route (back as Phase) and an "
           "OUT label's its node's output");
@@ -8674,8 +12133,9 @@ void testPillOnTop(const std::filesystem::path &dir, Renderer &renderer) {
     place(1, b);
     const Point label = detail::wireBetween(1, b, 0, a, kDefaultWireBend).label;
     // The pill's parts around the label (see testRouteModes()), a node over each, its wire running down past the pill.
-    const Rect modeRect{label.x - 19.0f - 28.0f, label.y - 9.0f, 28.0f, 18.0f};
-    const Rect removeRect{label.x + 19.0f, label.y - 9.0f, 20.0f, 18.0f};
+    const float half = 0.5f * detail::kWireLabelW, halfH = 0.5f * detail::kWireLabelH;
+    const Rect modeRect{label.x - half - detail::kLabelModeW, label.y - halfH, detail::kLabelModeW, detail::kWireLabelH};
+    const Rect removeRect{label.x + half, label.y - halfH, detail::kLabelRemoveW, detail::kWireLabelH};
     const Point d{modeRect.center().x, label.y - 43.0f}, e{d.x, label.y + 120.0f};
     const Point c{removeRect.center().x, d.y}, f{c.x, e.y};
     place(3, d);
@@ -8703,8 +12163,8 @@ void testPillOnTop(const std::filesystem::path &dir, Renderer &renderer) {
     view.mouseMove(onMode, {});
     const bool shot = renderer.save(view, dir / "2n2-route-pill-on-top.png");
     click(view, onMode);
-    view.mouseMove({modeRect.x + 56.0f, label.y + 9.0f + 4.0f + 4.0f + 3 * 22.0f + 11.0f}, {});
-    click(view, {modeRect.x + 56.0f, label.y + 9.0f + 4.0f + 4.0f + 3 * 22.0f + 11.0f});
+    view.mouseMove({modeRect.x + 56.0f, label.y + halfH + 4.0f + 4.0f + 3 * 22.0f + 11.0f}, {});
+    click(view, {modeRect.x + 56.0f, label.y + halfH + 4.0f + 4.0f + 3 * 22.0f + 11.0f});
     const bool picked = model.value(mode) == static_cast<double>(RouteMode::Ring);
     view.undo();
     view.mouseMove(label, {});
@@ -8775,10 +12235,21 @@ void testOutBend(const std::filesystem::path &dir, Renderer &renderer) {
     view.undo();
     const bool undone = bendOf() == 0.0f;
     view.redo();
+    // Its right-click menu's Reset Bend straightens it too, and is then no longer offered.
+    auto resetBend = [&] {
+        for (const MenuItem &item : view.contextMenu(along(bent, 0.3f)))
+            if (item.label == tr(Str::MenuResetBend))
+                return item.command;
+        return -1;
+    };
+    const int reset = resetBend();
+    view.menuCommand(reset);
+    const bool resetStraight = reset >= 0 && bendOf() == 0.0f && resetBend() < 0;
+    view.undo();
     doubleClick(view, along(bent, 0.3f));
     std::printf("      A's line to OUT bent to %.3f\n", bent);
-    check(shot && bent != 0.0f && undone && bendOf() == 0.0f && model.value(out) == 1.0,
-          "a node's line to OUT bends when dragged sideways, undoably, and a double-click straightens it");
+    check(shot && bent != 0.0f && undone && bendOf() == 0.0f && model.value(out) == 1.0 && resetStraight,
+          "a node's line to OUT bends when dragged sideways, undoably, and a double-click or Reset Bend straightens it");
 }
 
 // The routing graph's glow: a bloom from OUT, dithered rather than stepped (along a stretch of the panel's bottom, under
@@ -8937,6 +12408,179 @@ void testSelectedNode(const std::filesystem::path &dir, Renderer &renderer) {
     }
 }
 
+// An operator switched off that is still wired shows dim in its place, with its wires, rather than docked as a ghost
+// under OUT: fainter than on, though still drawn (read off the rendered pixels), its menu offering Switch On and Hide.
+// Hide docks it as a ghost, as an undo step; switched on by its ghost and off again, it shows dim again. One off with
+// no routes stays a ghost, and two off wired only to each other both show dim.
+void testDimNode(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    model.set(paramIndex(1, OpParam::Enabled), 1.0);
+    model.set(matrixIndex(1, 0), 0.5); // B into A, which goes out
+    model.ui.selectedNode = 0;
+    view.poll();
+    const UiLayout &layout = model.layout();
+    const Point b = nodeCenter(layout, 1);
+    auto menuHas = [&](Point at, const std::string &label) {
+        for (const MenuItem &item : view.contextMenu(at))
+            if (item.label == label)
+                return item.command;
+        return -1;
+    };
+    // B's outline over its top, by its brightest channel, the mouse away.
+    auto outline = [&](const char *name) {
+        view.mouseMove({600.0f, 600.0f}, {});
+        renderer.save(view, dir / name);
+        const uint32_t p = renderer.pixel({b.x, b.y - detail::kNodeRadius});
+        return std::max({p >> 16 & 255, p >> 8 & 255, p & 255});
+    };
+    const unsigned on = outline("1q-dim-node-on.png");
+    const std::string bName = detail::nodeTitle(1);
+    view.menuCommand(menuHas(b, trf(Str::MenuSwitchOff, {bName})));
+    const bool off = model.value(paramIndex(1, OpParam::Enabled)) < 0.5;
+    const unsigned dim = outline("1q-dim-node.png");
+    const bool offered =
+        menuHas(b, trf(Str::MenuSwitchOn, {bName})) >= 0 && menuHas(b, trf(Str::MenuHideNode, {bName})) >= 0;
+    view.menuCommand(menuHas(b, trf(Str::MenuHideNode, {bName})));
+    const unsigned hidden = outline("1q-dim-node-hidden.png");
+    const bool docked = (layout.hiddenNodes >> 1 & 1u) && menuHas(b, trf(Str::MenuSwitchOn, {bName})) < 0;
+    std::printf("      B's outline: %u on, %u dim, %u hidden\n", on, dim, hidden);
+    check(off && on > dim + 30 && dim > hidden + 20 && offered,
+          "an operator switched off that is still wired shows dim in its place, its menu offering Switch On and Hide "
+          "(read off the rendered pixels)");
+    view.undo();
+    const bool undone = layout.hiddenNodes == 0 && menuHas(b, trf(Str::MenuHideNode, {bName})) >= 0;
+    view.redo();
+    check(docked && undone && layout.hiddenNodes == 1u << 1,
+          "Hide docks a dim operator as a ghost under OUT, undoably");
+    click(view, ghostOf(model, 1)); // its ghost switches it on, where it was
+    const bool back = model.value(paramIndex(1, OpParam::Enabled)) >= 0.5 && layout.hiddenNodes == 0;
+    view.menuCommand(menuHas(b, trf(Str::MenuSwitchOff, {bName})));
+    const bool dimAgain = menuHas(b, trf(Str::MenuHideNode, {bName})) >= 0;
+    view.menuCommand(menuHas(b, trf(Str::MenuSwitchOn, {bName})));
+    const bool onAgain = model.value(paramIndex(1, OpParam::Enabled)) >= 0.5;
+    check(back && dimAgain && onAgain,
+          "a hidden operator's ghost switches it on, and switched off again it shows dim, its menu switching it on");
+    // C, off with no routes, stays a ghost; C and D off, wired only to each other, both show dim.
+    const Point c = nodeCenter(layout, 2), d = nodeCenter(layout, 3);
+    const bool ghost = menuHas(c, trf(Str::MenuSwitchOn, {detail::nodeTitle(2)})) < 0;
+    model.set(matrixIndex(2, 3), 0.4);
+    view.poll();
+    const bool pair = menuHas(c, trf(Str::MenuSwitchOn, {detail::nodeTitle(2)})) >= 0 &&
+                      menuHas(d, trf(Str::MenuSwitchOn, {detail::nodeTitle(3)})) >= 0;
+    renderer.save(view, dir / "1q-dim-pair.png");
+    check(ghost && pair, "an operator off with no routes stays a ghost, and two off wired to each other both show dim");
+    // A dim operator's tab, and its name in the matrix, show it and leave it off; a click on the name of the one shown
+    // switches it on, as its tab does.
+    auto offNode = [&](int node) { return model.value(paramIndex(node, OpParam::Enabled)) < 0.5; };
+    click(view, nodeTab(2));
+    const bool tabShows = layout.selectedNode == 2 && offNode(2);
+    click(view, kMatrixTab);
+    const Rect dRow = detail::gridCell(3, 0);
+    const Point dName{dRow.x - 18.0f, dRow.center().y};
+    click(view, dName);
+    const bool nameShows = layout.view == RoutingView::Matrix && layout.selectedNode == 3 && offNode(3);
+    click(view, dName);
+    const bool nameSwitches = !offNode(3);
+    click(view, kRoutingTab);
+    check(tabShows && nameShows && nameSwitches,
+          "a dim operator's tab and its name in the matrix show it, left off, and a click on the shown one's name "
+          "switches it on");
+    // C, still dim into D (now on): its wire disconnected from its menu, a third of the way along clear of its label,
+    // hides C, undoably, and the route set again by a host leaves it hidden.
+    const detail::Wire cd = detail::wireBetween(2, c, 3, d, kDefaultWireBend);
+    const Point onWire{0.49f * cd.start.x + 0.42f * cd.control.x + 0.09f * cd.end.x,
+                       0.49f * cd.start.y + 0.42f * cd.control.y + 0.09f * cd.end.y}; // t = 0.3
+    const std::string cName = detail::nodeTitle(2);
+    const bool dimC = menuHas(c, trf(Str::MenuHideNode, {cName})) >= 0;
+    view.menuCommand(menuHas(onWire, tr(Str::MenuDisconnect)));
+    const bool hiddenC = model.value(matrixIndex(2, 3)) == 0.0 && (layout.hiddenNodes >> 2 & 1u) &&
+                         menuHas(c, trf(Str::MenuSwitchOn, {cName})) < 0;
+    view.undo();
+    const bool undoneC = !(layout.hiddenNodes >> 2 & 1u) && menuHas(c, trf(Str::MenuHideNode, {cName})) >= 0;
+    view.redo();
+    model.set(matrixIndex(2, 3), 0.4);
+    view.poll();
+    const bool staysHidden = menuHas(c, trf(Str::MenuSwitchOn, {cName})) < 0;
+    check(dimC && hiddenC && undoneC && staysHidden,
+          "a dim operator's last connection disconnected hides it, undoably, and a route set again by the host leaves "
+          "it hidden");
+    // A filter and a shaper alike: A sent into F1, which goes out, and into S1; each switched off from its menu shows
+    // dim, its menu offering Switch On and Hide, and Hide docks it; one off with no routes (F2) stays a ghost.
+    model.set(paramIndex(0, FilterParam::Enabled), 1.0);
+    model.set(paramIndex(0, ShaperParam::Enabled), 1.0);
+    model.set(sendIndex(0, 0), 1.0);
+    model.set(detail::outParam(kOps), 1.0);
+    model.set(shaperSendIndex(0, 0), 0.5);
+    view.poll();
+    const int s1 = kOps + kFilters;
+    auto boxDims = [&](int node, int enabled) {
+        const Point at = nodeCenter(layout, node);
+        const std::string name = detail::nodeTitle(node);
+        view.menuCommand(menuHas(at, trf(Str::MenuSwitchOff, {name})));
+        const bool dims = model.value(enabled) == 0.0 && menuHas(at, trf(Str::MenuSwitchOn, {name})) >= 0 &&
+                          menuHas(at, trf(Str::MenuHideNode, {name})) >= 0;
+        return dims;
+    };
+    const bool filterDims = boxDims(kOps, paramIndex(0, FilterParam::Enabled));
+    const bool shaperDims = boxDims(s1, paramIndex(0, ShaperParam::Enabled));
+    renderer.save(view, dir / "1q-dim-boxes.png");
+    view.menuCommand(menuHas(nodeCenter(layout, kOps), trf(Str::MenuHideNode, {detail::nodeTitle(kOps)})));
+    const bool filterHidden = (layout.hiddenNodes >> kOps & 1u) &&
+                              menuHas(nodeCenter(layout, kOps), trf(Str::MenuSwitchOn, {detail::nodeTitle(kOps)})) < 0;
+    const bool f2Ghost =
+        menuHas(nodeCenter(layout, kOps + 1), trf(Str::MenuSwitchOn, {detail::nodeTitle(kOps + 1)})) < 0;
+    check(filterDims && shaperDims && filterHidden && f2Ghost,
+          "a filter and a shaper switched off that are still wired show dim, their menus offering Switch On and Hide, "
+          "Hide docking them, and one off with no routes stays a ghost");
+    // E, off and wired into A, shows dim, and F, off and wired only into E, with it. Hide docks E, and F with it, as
+    // disconnecting E's route would; a host switching E on clears its mark, so switched off again it shows dim.
+    const int e = 4, f = 5;
+    model.set(paramIndex(e, OpParam::Enabled), 0.0);
+    model.set(paramIndex(f, OpParam::Enabled), 0.0);
+    model.set(matrixIndex(e, 0), 0.5);
+    model.set(matrixIndex(f, e), 0.4);
+    view.poll();
+    const std::string eName = detail::nodeTitle(e), fName = detail::nodeTitle(f);
+    const bool eDim = menuHas(nodeCenter(layout, e), trf(Str::MenuHideNode, {eName})) >= 0;
+    const bool fDim = menuHas(nodeCenter(layout, f), trf(Str::MenuSwitchOn, {fName})) >= 0;
+    view.menuCommand(menuHas(nodeCenter(layout, e), trf(Str::MenuHideNode, {eName})));
+    const bool cascade = (layout.hiddenNodes >> e & 1u) && (layout.hiddenNodes >> f & 1u);
+    model.set(paramIndex(e, OpParam::Enabled), 1.0); // a host's automation switches E on
+    view.poll();
+    const bool cleared = !(layout.hiddenNodes >> e & 1u);
+    model.set(paramIndex(e, OpParam::Enabled), 0.0); // and off again: E shows dim, as a node never hidden does
+    view.poll();
+    const bool eDimAgain = menuHas(nodeCenter(layout, e), trf(Str::MenuHideNode, {eName})) >= 0;
+    check(eDim && fDim && cascade && cleared && eDimAgain,
+          "Hide docks a dim operator and the one shown only through it, and a host switching a hidden operator on "
+          "clears its mark, so switched off again it shows dim");
+}
+
+// With an LFO in every place, a MODS row's source menu lists them in two columns of 16 beside LFOs (the level 22 px a
+// row from y 198, under the first row's source at y 182), inside the editor: the last place's LFO, at the second
+// column's foot, takes the row's modulation.
+void testModsManyLfos(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    for (int place = 0; place < kMaxSources; ++place)
+        model.set(paramIndex(place, SourceParam::Type), static_cast<double>(SourceType::Lfo));
+    model.set(slotTargetIndex(0, 0), slotTargetValue(paramIndex(0, OpParam::Ratio)));
+    model.set(slotAmountIndex(0, 0), 0.4);
+    view.poll();
+    click(view, {382.0f, 116.0f}); // MODS
+    click(view, {90.0f, 182.0f});  // the row's source
+    view.mouseMove({80.0f, 198.0f + 4.0f + 11.0f}, {}); // LFOs
+    const Point last{380.0f, 198.0f + 4.0f + 15.0f * 22.0f + 11.0f};
+    view.mouseMove(last, {});
+    const bool shot = renderer.save(view, dir / "35p-mods-source-menu-columns.png");
+    click(view, last);
+    const bool moved = slotTarget(model.value(slotTargetIndex(0, 0))) < 0 &&
+                       slotTarget(model.value(slotTargetIndex(kMaxSources - 1, 0))) == paramIndex(0, OpParam::Ratio);
+    check(shot && moved && 198.0f + 8.0f + 16.0f * 22.0f < view.height(),
+          "a source menu lists 32 LFOs in two columns inside the editor, the last at the second's foot");
+}
+
 // The MODS tab: every modulation as a row (LFO 1's eleven, Env 1's and Macro 1's, more than fit, so a bar scrolls
 // them). A row's Amount bar, aux and its menu, target and source change it from the table, and the switch after a
 // source's name its polarity; the menus cascade by category; and a source's handle dropped on a depth handle makes it
@@ -8967,6 +12611,10 @@ void testMods(const std::filesystem::path &dir, Renderer &renderer) {
     view.mouseMove({600.0f, 468.0f}, {});
     const bool shot = renderer.save(view, dir / "35-mods.png");
     check(model.ui.view == RoutingView::Mods && shot, "the MODS tab shows every modulation as a row");
+    // A row after a source's first, under the mouse, names its source dimly with the chevron of the menu it opens.
+    view.mouseMove({100.0f, 212.0f}, {});
+    renderer.save(view, dir / "35-mods-row-source-hover.png");
+    view.mouseMove({600.0f, 468.0f}, {});
     const float y = 182.0f;
     auto slotIs = [&](int source, int slot, int target) {
         return slotTarget(model.value(slotTargetIndex(source, slot))) == target;
@@ -9303,9 +12951,10 @@ void testModsLive(const std::filesystem::path &dir, Renderer &renderer) {
           "a MODS row's depth bar marks where a macro takes its target, with no note playing");
 }
 
-// The mouse over a node of the routing graph shows an x in a circle at its upper right (read off the rendered pixels:
-// none there before), whose click switches it off, undoably; a filter's box has one at its corner.
-void testNodeDelete(const std::filesystem::path &dir, Renderer &renderer) {
+// The mouse over a node of the routing graph shows a power symbol in a circle at its upper right (read off the rendered
+// pixels: none there before), whose click switches it off, undoably; a filter's box has one at its corner. On an
+// operator shown dim, being off but wired, it shows too, without its color, and switches it on.
+void testNodePower(const std::filesystem::path &dir, Renderer &renderer) {
     FakeController model;
     View view(model);
     UiLayout &layout = model.ui;
@@ -9313,29 +12962,50 @@ void testNodeDelete(const std::filesystem::path &dir, Renderer &renderer) {
     model.set(paramIndex(0, FilterParam::Enabled), 1.0);
     view.poll();
     const Point away{600.0f, 468.0f};
-    auto removes = [&](int node, int enabled, Point x, const char *plainShot, const char *xShot) {
+    // The power switch's circle, and its symbol's foot, by how far its channels are apart: in the node's color while
+    // it is on, the text's grey under the mouse while it is off.
+    auto at = [&](Point p) { return renderer.pixel(p); };
+    auto colored = [&](Point p) {
+        const uint32_t v = renderer.pixel(p);
+        return std::max({v >> 16 & 255, v >> 8 & 255, v & 255}) - std::min({v >> 16 & 255, v >> 8 & 255, v & 255});
+    };
+    auto switches = [&](int node, int enabled, Point x, const char *plainShot, const char *powerShot, double to,
+                        unsigned *symbol = nullptr) {
         view.mouseMove(away, {});
         renderer.save(view, dir / plainShot);
-        const uint32_t plain = renderer.pixel({x.x + 7.5f, x.y});
+        const uint32_t plain = at({x.x + 7.5f, x.y});
         view.mouseMove(nodeCenter(layout, node), {});
         view.mouseMove(x, {});
-        const bool shot = renderer.save(view, dir / xShot);
-        const bool drawn = renderer.pixel({x.x + 7.5f, x.y}) != plain;
+        const bool shot = renderer.save(view, dir / powerShot);
+        const bool drawn = at({x.x + 7.5f, x.y}) != plain;
+        if (symbol)
+            *symbol = colored({x.x, x.y + 3.2f});
         click(view, x);
-        const bool off = model.value(enabled) == 0.0;
+        const bool switched = model.value(enabled) == to;
         view.undo();
         view.mouseMove(away, {});
         view.poll();
-        return shot && drawn && off && model.value(enabled) == 1.0;
+        return shot && drawn && switched && model.value(enabled) == 1.0 - to;
     };
     const Point b = nodeCenter(layout, 1);
-    check(removes(1, paramIndex(1, OpParam::Enabled), {b.x + 0.72f * 24.0f, b.y - 0.72f * 24.0f}, "1k-node-plain.png",
-                  "1k-node-x.png"),
-          "an operator under the mouse shows an x at its upper right, which switches it off, undoably");
+    const Point bPower{b.x + 0.72f * 24.0f, b.y - 0.72f * 24.0f};
+    const int bOn = paramIndex(1, OpParam::Enabled);
+    unsigned lit = 0, unlit = 0;
+    check(switches(1, bOn, bPower, "1k-node-plain.png", "1k-node-power.png", 0.0, &lit),
+          "an operator under the mouse shows a power switch at its upper right, which switches it off, undoably");
     const Point f = nodeCenter(layout, kOps);
-    check(removes(kOps, paramIndex(0, FilterParam::Enabled), {f.x + 33.0f - 2.0f, f.y - 17.0f + 2.0f},
-                  "1l-filter-plain.png", "1l-filter-x.png"),
-          "a filter under the mouse shows an x at its box's corner, which switches it off, undoably");
+    check(switches(kOps, paramIndex(0, FilterParam::Enabled), {f.x + 33.0f - 2.0f, f.y - 17.0f + 2.0f},
+                   "1l-filter-plain.png", "1l-filter-power.png", 0.0),
+          "a filter under the mouse shows a power switch at its box's corner, which switches it off, undoably");
+    // B into A, B off: dim, its power switch switching it on.
+    model.set(matrixIndex(1, 0), 0.5);
+    model.set(bOn, 0.0);
+    view.poll();
+    const bool dimOn = switches(1, bOn, bPower, "1k-dim-node-plain.png", "1k-dim-node-power.png", 1.0, &unlit);
+    std::printf("      the power symbol's foot, its channels apart: %u on, %u on a dim operator\n", lit, unlit);
+    check(dimOn && lit > unlit + 20,
+          "a dim operator under the mouse shows its power switch, unlit, which switches it on, undoably (read off the "
+          "rendered pixels)");
 }
 
 // A wire's label slides along its wire, off a node sitting at the wire's middle: A modulates B across the panel, C
@@ -9372,6 +13042,50 @@ void testLabelClearOfNode(const std::filesystem::path &dir, Renderer &renderer) 
     const bool shot = renderer.save(view, dir / "1m-label-clear-of-node.png");
     view.wheel(middle, 1.0f, {});
     check(shot && model.value(route) == 0.5, "a wire's label slides along its wire, clear of a node at its middle");
+}
+
+// A label beside its wire, where nowhere along it is clear: A on OUT's row, close to it, B sitting across the middle of
+// A's short line to OUT. Its label goes just above or below the line, off B (whose menu a right-click on it then
+// opens, where the label, drawn over the nodes, would open its own), and not over OUT. Where a label is is read off
+// the right-click menu: a label's offers Edit value.
+void testLabelBesideWire(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    UiLayout &layout = model.ui;
+    model.set(paramIndex(1, OpParam::Enabled), 1.0);
+    model.set(detail::outParam(0), 1.0);
+    const Point aAt{detail::kOutCore.x - 190.0f, detail::kOutCore.y};
+    const Point bAt{detail::kOutCore.x - 101.0f, detail::kOutCore.y};
+    layout.nodeX[0] = (aAt.x - detail::kGraph.x) / detail::kGraph.w;
+    layout.nodeY[0] = (aAt.y - detail::kGraph.y) / detail::kGraph.h;
+    layout.nodeX[1] = (bAt.x - detail::kGraph.x) / detail::kGraph.w;
+    layout.nodeY[1] = (bAt.y - detail::kGraph.y) / detail::kGraph.h;
+    view.poll();
+    view.mouseMove({600.0f, 600.0f}, {});
+    const bool shot = renderer.save(view, dir / "1m-label-beside-wire.png");
+    auto labelAt = [&](Point p) {
+        for (const MenuItem &item : view.contextMenu(p))
+            if (item.label == tr(Str::MenuEditValue))
+                return true;
+        return false;
+    };
+    // Where the label is, around B and along the line's ends: off the line's row, B and OUT.
+    bool seen = false, onLine = false, overOut = false;
+    float nearest = 1e9f;
+    for (float dx = -80.0f; dx <= 70.0f; dx += 4.0f)
+        for (float dy = -72.0f; dy <= 72.0f; dy += 4.0f) {
+            const Point p{bAt.x + dx, bAt.y + dy};
+            if (!labelAt(p))
+                continue;
+            seen = true;
+            onLine = onLine || dy == 0.0f;
+            nearest = std::min(nearest, std::abs(dy));
+            overOut = overOut || std::hypot(p.x - detail::kOutCore.x, p.y - detail::kOutCore.y) < detail::kOutCoreRadius;
+        }
+    const bool offB = !labelAt(bAt) && !labelAt({bAt.x, bAt.y - 10.0f}) && !labelAt({bAt.x, bAt.y + 10.0f});
+    std::printf("      the label's nearest row to the line: %.0f px off it\n", nearest);
+    check(shot && seen && !onLine && offB && !overOut,
+          "a label goes beside its wire where a node sits across all of it, clear of the node and of OUT");
 }
 
 // Labels clear of each other: A -> B across the panel and C -> D down it, both straight, crossing at their middles.
@@ -9421,6 +13135,86 @@ void testLabelsClearOfEachOther(const std::filesystem::path &dir, Renderer &rend
     }
     check(shot && crossing && slid && its,
           "wire labels that would overlap slide apart along their wires, the first placed staying at its middle");
+}
+
+// A feedback's mode (FeedbackMode): its loop's label, under the mouse, opens into a pill whose mode part lists Smooth
+// and DX7 and nothing after them (a click where a third would be picking nothing), a pick an undo step, and resting, a
+// label in DX7 shows its glyph (read off the rendered pixels); its right-click menu offering the two alone. The label
+// is found by its right-click menu, as below.
+void testFeedbackMode(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    UiLayout &layout = model.ui;
+    model.set(paramIndex(1, OpParam::Enabled), 1.0);
+    const int feedback = matrixIndex(1, 1), mode = feedbackModeIndex(1);
+    model.set(feedback, 0.4);
+    layout.nodeX[1] = 0.5f;
+    layout.nodeY[1] = 0.6f;
+    view.poll();
+    const Point b = nodeCenter(layout, 1);
+    // Where the loop's label is: the points around B's loop whose right-click menu offers Reset to Default, the middle
+    // of their span across.
+    float leftmost = 1e9f, rightmost = -1e9f, row = 0.0f;
+    for (float y = b.y - 70.0f; y <= b.y - 10.0f; y += 2.0f)
+        for (float x = b.x - 90.0f; x <= b.x + 90.0f; x += 1.0f) {
+            bool label = false;
+            for (const MenuItem &item : view.contextMenu({x, y}))
+                label = label || item.label == tr(Str::MenuResetDefault);
+            if (label && (row == 0.0f || std::abs(y - row) < 0.5f)) {
+                row = y;
+                leftmost = std::min(leftmost, x);
+                rightmost = std::max(rightmost, x);
+            }
+        }
+    const Point label{0.5f * (leftmost + rightmost), row};
+    const Point modePart{label.x - 0.5f * detail::kWireLabelW - 0.5f * detail::kLabelModeW, label.y};
+    const Point glyph{label.x - 0.5f * detail::kWireLabelW - 0.5f * detail::kLabelGlyphW + 16.0f, label.y};
+    auto pixelsAround = [&](Point at) {
+        std::vector<uint32_t> pixels;
+        for (float y = at.y - 5.0f; y <= at.y + 5.0f; y += 1.0f)
+            for (float x = at.x - 5.0f; x <= at.x + 5.0f; x += 1.0f)
+                pixels.push_back(renderer.pixel({x, y}));
+        return pixels;
+    };
+    view.mouseMove({600.0f, 468.0f}, {});
+    renderer.save(view, dir / "2k3-feedback-smooth.png");
+    const std::vector<uint32_t> smooth = pixelsAround(glyph);
+    view.mouseMove(label, {});
+    view.mouseMove(modePart, {});
+    click(view, modePart);
+    const float listTop = label.y + 0.5f * detail::kWireLabelH + 4.0f;
+    const Point dx7Item{modePart.x - 0.5f * detail::kLabelModeW + 56.0f, listTop + 4.0f + 22.0f + 11.0f};
+    view.mouseMove(dx7Item, {});
+    const bool listShot = renderer.save(view, dir / "2k3-feedback-mode-list.png");
+    click(view, dx7Item);
+    const bool picked = model.value(mode) == static_cast<double>(FeedbackMode::Dx7);
+    view.mouseMove({600.0f, 468.0f}, {});
+    const bool restShot = renderer.save(view, dir / "2k3-feedback-dx7.png");
+    const bool shows = pixelsAround(glyph) != smooth;
+    view.undo();
+    const bool undone = model.value(mode) == static_cast<double>(FeedbackMode::Smooth);
+    // Its right-click menu offers the two alone, Smooth checked.
+    int modes = 0, smoothes = 0;
+    for (const MenuItem &item : view.contextMenu(label)) {
+        modes += item.label == feedbackModeName(FeedbackMode::Smooth) ||
+                 item.label == feedbackModeName(FeedbackMode::Dx7) || item.label == routeModeName(RouteMode::Ring);
+        smoothes += item.label == feedbackModeName(FeedbackMode::Smooth) && item.checked;
+    }
+    // The list open again, a click where a third mode would be picks none (the list closing).
+    view.mouseMove({600.0f, 468.0f}, {});
+    view.mouseMove(label, {});
+    view.mouseMove(modePart, {});
+    click(view, modePart);
+    view.mouseMove({dx7Item.x, dx7Item.y + 22.0f}, {});
+    click(view, {dx7Item.x, dx7Item.y + 22.0f});
+    const bool none = model.value(mode) == static_cast<double>(FeedbackMode::Smooth);
+    std::printf("      feedback's label at (%.0f, %.0f): Classic picked %d, its glyph shown %d, undone %d, %d modes in its "
+                "menu (Smooth checked %d), no third in its list %d\n",
+                label.x, label.y, picked, shows, undone, modes, smoothes, none);
+    check(row > 0.0f && listShot && picked && restShot && shows && undone && modes == 2 && smoothes == 1 && none &&
+              model.value(feedback) == 0.4,
+          "a feedback's pill and menu offer Smooth and Classic alone, a pick its mode, and resting in Classic its "
+          "glyph (read off the rendered pixels)");
 }
 
 // A feedback loop's label moves off a wire's label: B feeds itself back, and A -> C runs straight above B, its label
@@ -9607,34 +13401,38 @@ void testNewSources(const std::filesystem::path &dir, Renderer &renderer) {
               onPressure && onSlide && model.value(paramIndex(2, SourceParam::CcNumber)) == 1.0,
           "+ SOURCE's list adds Random and MIDI sources, a MIDI card's list picking pressure or slide over a controller");
 
-    // A Random card's Unipolar | Bipolar, where an LFO's shape list is (from x 16 of the card, 122 px wide, at y 564 +
-    // 42, 22 px high), each half of it: bipolar to begin with, Unipolar lit by a click (read off the rendered pixels,
-    // clear of its icon), Bipolar again by the other; each an undo step.
+    // A Random card's Unipolar switch, under its clock list beside its sync, as a Curve card's: bipolar to begin with,
+    // a click making it unipolar and lighting the switch (read off the rendered pixels, clear of its icon), another
+    // bipolar again; each an undo step.
     {
-        auto polarity = [](int bipolar) {
-            return Point{cardX(0) + 16.0f + 61.0f * (static_cast<float>(bipolar) + 0.5f), 564.0f + 42.0f + 11.0f};
-        };
+        const Rect polarity = detail::curveUnipolarSwitch(0.0f);
         const int bipolarParam = paramIndex(0, SourceParam::Bipolar);
-        const Point clearOfIcon{polarity(0).x - 20.0f, polarity(0).y + 6.0f};
+        const Point clearOfIcon{polarity.x + 3.0f, polarity.y + 3.0f};
         const bool startsBipolar = model.value(bipolarParam) == 1.0;
         view.mouseMove({600.0f, 328.0f}, {});
         renderer.save(view, dir / "11j-random-bipolar.png");
         const uint32_t unlit = renderer.pixel(clearOfIcon);
-        click(view, polarity(0));
+        click(view, polarity.center());
         const bool unipolar = model.value(bipolarParam) == 0.0;
         view.mouseMove({600.0f, 328.0f}, {});
         const bool polarShot = renderer.save(view, dir / "11j-random-unipolar.png");
         const bool lit = renderer.pixel(clearOfIcon) != unlit;
-        click(view, polarity(1));
+        click(view, polarity.center());
         const bool bipolar = model.value(bipolarParam) == 1.0;
         view.undo();
         check(startsBipolar && unipolar && polarShot && lit && bipolar && model.value(bipolarParam) == 0.0,
-              "a Random card's Unipolar | Bipolar switch sets its polarity, undoably");
+              "a Random card's Unipolar switch sets its polarity, lit while it is unipolar, undoably");
+        // The wheel turns it on upward and off downward, as it shows: down bipolar, up unipolar (lit) again.
+        view.wheel(polarity.center(), -1.0f, {});
+        const bool wheelOff = model.value(bipolarParam) == 1.0;
+        view.wheel(polarity.center(), 1.0f, {});
+        const bool wheelOn = model.value(bipolarParam) == 0.0;
+        check(wheelOff && wheelOn, "the wheel over a Random card's Unipolar switch turns it on upward, as it shows");
     }
 
     // A Curve source, an LFO of a drawn shape, from the list (second, after LFO): unipolar to begin with, its card
-    // widened to draw its shape there (its power switch where a widened card's is), and its Unipolar | Bipolar where an
-    // LFO's shape list is, setting its Unipolar, undoably.
+    // widened to draw its shape there (its power switch where a widened card's is), and its Unipolar switch under the
+    // sync button, as an LFO's, undoably.
     {
         FakeController fresh;
         View curveView(fresh);
@@ -9652,21 +13450,22 @@ void testNewSources(const std::filesystem::path &dir, Renderer &renderer) {
         click(curveView, widePower);
         curveView.mouseMove({600.0f, 328.0f}, {});
         const bool curveShot = renderer.save(curveView, dir / "11l-curve-source.png");
-        click(curveView, {cardX(0) + 16.0f + 61.0f * 1.5f, 564.0f + 42.0f + 11.0f}); // Bipolar
+        click(curveView, curveUnipolarToggle(0)); // off: bipolar
         const bool bipolar = fresh.value(unipolarParam) == 0.0;
         curveView.undo();
         check(curveListShot && curveAdded && wide && curveShot && bipolar && fresh.value(unipolarParam) == 1.0,
               "+ SOURCE adds a Curve source, unipolar and widened to draw its shape, its polarity set by its switch");
         // Folded, its name down the strip is CRV and its number, four lines and nothing after them (read off the
         // rendered pixels), as a Random card's RND.
-        click(curveView, detail::cardFold(detail::sourceCard(0, detail::kWideSource)).center());
+        click(curveView, detail::cardFold(detail::sourceCard(0, detail::kWideSource), true, detail::kWideSourceTools).center());
         curveView.mouseMove({600.0f, 328.0f}, {});
         const bool foldShot = renderer.save(curveView, dir / "11m-curve-folded.png");
         const float strip = cardX(0), top = 564.0f;
         auto inked = [&](int line) {
             const uint32_t card = renderer.pixel({strip + 4.0f, top + 150.0f});
             for (float y = top + 104.0f + line * 13.0f + 1.0f; y < top + 104.0f + (line + 1) * 13.0f; y += 1.0f)
-                for (float x = strip + 8.0f; x < strip + 40.0f; x += 1.0f)
+                for (float x = strip + 6.0f; x < strip + detail::sourceCard(0.0f, detail::kFoldedSource).w - 4.0f;
+                     x += 1.0f)
                     if (renderer.pixel({x, y}) != card)
                         return true;
             return false;
@@ -10088,6 +13887,107 @@ void testModsSearch(const std::filesystem::path &dir, Renderer &renderer) {
           "the target menu's search lights the first match that can be picked, which Enter takes");
 }
 
+// The MODS view's target menu offers every param a modulation can take (isModTarget()) in the routing's sections, the
+// macros' knobs and the sequencer's, but for the played wheels: an operator's envelope fields as its mode plays them
+// (the AHDSR's, the drawn envelope's or the Rate/Level envelope's), a Wavetable's and a Sample's fields while it plays
+// that wave, a filter's Vowel and Morph while it is a Formant or a Morph (see fieldInUse()), and the row's own target
+// whatever the patch uses; over the passes, every one of them. The
+// renders show an operator in each envelope mode, and a Formant and a Morph filter, under the menu's levels.
+void testModsTargets(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    model.set(paramIndex(0, SourceParam::Type), static_cast<double>(SourceType::Lfo));
+    model.set(slotTargetIndex(0, 0), slotTargetValue(paramIndex(0, OpParam::Ratio)));
+    model.set(slotAmountIndex(0, 0), 0.3);
+    view.poll();
+    click(view, {382.0f, 116.0f}); // the MODS tab
+    const Point row{300.0f, 182.0f};
+    auto get = [&](int index) { return model.value(index); };
+    auto listed = [](int index) { // what the routing's sections, the macros' and the sequencer's hold
+        return (index >= 0 && index < kSourceBase && !isPlayed(index)) || isMacroKnob(index) || isSeqFeel(index);
+    };
+    std::vector<bool> ever(kParamCount, false);
+    auto offersRight = [&](int target) {
+        click(view, row);
+        const std::vector<int> picks = view.cascadeOffers();
+        view.typeKey(View::Key::Escape);
+        std::vector<bool> offered(kParamCount, false);
+        for (int pick : picks)
+            if (pick >= 0 && pick < kParamCount)
+                offered[pick] = ever[pick] = true;
+        bool right = !picks.empty();
+        for (int index = 0; index < kParamCount; ++index) {
+            if (!listed(index) || !isModTarget(index))
+                continue;
+            const bool expected = fieldInUse(get, index) || index == target;
+            if (offered[index] != expected) {
+                std::printf("      %s %s\n", expected ? "missing:" : "unused, but offered:",
+                            paramTable()[index].name.c_str());
+                right = false;
+            }
+        }
+        return right;
+    };
+    const OpEnvMode modes[] = {OpEnvMode::Adsr, OpEnvMode::Curve, OpEnvMode::Rates};
+    const FilterType types[][kFilters] = {{FilterType::Formant, FilterType::Morph},
+                                          {FilterType::Morph, FilterType::Formant},
+                                          {FilterType::LowPass, FilterType::LowPass}};
+    bool passes = true;
+    for (int pass = 0; pass < 3; ++pass) {
+        for (int op = 0; op < kOps; ++op) {
+            model.set(paramIndex(op, OpParam::EnvMode), static_cast<double>(modes[(op + pass) % 3]));
+            // A Wavetable and a Sample in turn, then a plain wave: each operator's fields of theirs over the passes.
+            const OpWave wave = pass == 2 ? OpWave::Sine : (op + pass) % 2 == 0 ? OpWave::Wavetable : OpWave::Sample;
+            model.set(paramIndex(op, OpParam::Wave), static_cast<double>(wave));
+        }
+        for (int filter = 0; filter < kFilters; ++filter)
+            model.set(paramIndex(filter, FilterParam::Type), static_cast<double>(types[pass][filter]));
+        view.poll();
+        passes = offersRight(paramIndex(0, OpParam::Ratio)) && passes;
+    }
+    // Op A in ADSR, its Rate 1 modulated: listed still, beside the AHDSR's.
+    model.set(paramIndex(0, OpParam::EnvMode), static_cast<double>(OpEnvMode::Adsr));
+    model.set(slotTargetIndex(0, 0), slotTargetValue(paramIndex(0, OpParam::EnvRate1)));
+    view.poll();
+    const bool keepsTarget = offersRight(paramIndex(0, OpParam::EnvRate1));
+    bool everyOne = true;
+    for (int index = 0; index < kParamCount; ++index)
+        if (listed(index) && isModTarget(index) && !ever[index]) {
+            std::printf("      never offered: %s\n", paramTable()[index].name.c_str());
+            everyOne = false;
+        }
+    check(passes && keepsTarget && everyOne,
+          "the target menu offers every modulation target the patch uses, and the row's own target whatever it uses");
+    model.set(slotTargetIndex(0, 0), slotTargetValue(paramIndex(0, OpParam::Ratio)));
+
+    // The renders: Operators, then A (its envelope in each mode); Filters, then Filter 1 (a Formant, then a Morph).
+    auto render = [&](int category, const char *name) {
+        click(view, row);
+        view.mouseMove({300.0f, 228.0f + 4.0f + 22.0f * static_cast<float>(category) + 11.0f}, {});
+        view.mouseMove({530.0f, 228.0f + 22.0f * static_cast<float>(category) + 4.0f + 11.0f}, {});
+        const bool saved = renderer.save(view, dir / name);
+        view.typeKey(View::Key::Escape);
+        return saved;
+    };
+    bool shots = true;
+    const std::pair<OpEnvMode, const char *> opShots[] = {{OpEnvMode::Adsr, "mods-targets-op-adsr.png"},
+                                                          {OpEnvMode::Curve, "mods-targets-op-curve.png"},
+                                                          {OpEnvMode::Rates, "mods-targets-op-rates.png"}};
+    for (const auto &[mode, name] : opShots) {
+        model.set(paramIndex(0, OpParam::EnvMode), static_cast<double>(mode));
+        view.poll();
+        shots = render(1, name) && shots;
+    }
+    const std::pair<FilterType, const char *> filterShots[] = {{FilterType::Formant, "mods-targets-filter-formant.png"},
+                                                               {FilterType::Morph, "mods-targets-filter-morph.png"}};
+    for (const auto &[type, name] : filterShots) {
+        model.set(paramIndex(0, FilterParam::Type), static_cast<double>(type));
+        view.poll();
+        shots = render(3, name) && shots;
+    }
+    check(shots, "the target menu rendered with an operator in each envelope mode, and a Formant and a Morph filter");
+}
+
 // Eight LFOs on Op A's Pitch: under the knob, a depth handle and a "+7" pill, nothing drawn outside the knob's
 // column (read off the rendered pixels). The pill opens the list of all eight, whose rows bypass, set the depth of
 // and remove their modulation as a card's rows do; a click elsewhere closes it. A macro's handle held over the pill
@@ -10161,8 +14061,24 @@ void testModPill(const std::filesystem::path &dir, Renderer &renderer) {
           "a pill's list shows six rows, scrolls by the wheel and the middle button, bypasses, sets the depth of and "
           "removes its modulations, and closes at a click elsewhere");
 
-    // Macro 2's handle held over the pill opens the list; let go of on LFO 4's row, Macro 2 becomes its aux.
+    // Macro 2's handle held over the pill opens the list; let go of on the list's scrollbar (right of the rows, 6 px
+    // in from the list's right edge, 136.5 px right of the pill's middle), it changes nothing.
     const float strip = view.height() - 179.0f;
+    {
+        const ParamValues before = model.values;
+        view.mouseDown({252.0f, strip}, {});
+        view.mouseMove({600.0f, strip - 100.0f}, {});
+        view.mouseMove(pill, {});
+        const Point scrollbar{pill.x + 136.5f - 8.0f, row(2, 0.0f).y};
+        view.mouseMove(scrollbar, {});
+        view.mouseUp(scrollbar, {});
+        const bool unchanged = model.values == before;
+        view.mouseMove({600.0f, 328.0f}, {});
+        click(view, {600.0f, 328.0f});
+        check(unchanged, "a source's handle let go of on a pill's list's scrollbar edits nothing");
+    }
+
+    // Macro 2's handle held over the pill opens the list; let go of on LFO 4's row, Macro 2 becomes its aux.
     view.mouseDown({252.0f, strip}, {});
     view.mouseMove({600.0f, strip - 100.0f}, {});
     view.mouseMove(pill, {});
@@ -10178,12 +14094,16 @@ void testModPill(const std::filesystem::path &dir, Renderer &renderer) {
     // Held over the pill and let go of elsewhere, the list closes again and nothing changes.
     view.mouseDown({252.0f, strip}, {});
     view.mouseMove(pill, {});
+    // Its list open under the held handle, Escape is left to the host (the editor neither takes nor drops it).
+    const bool escapeLeft =
+        view.popupOpen() && !view.popupTakesEscape() && !view.dialogKey(View::Key::Escape) && view.popupOpen();
     view.mouseMove({600.0f, 328.0f}, {});
     view.mouseUp({600.0f, 328.0f}, {});
     renderer.save(view, dir / "40g-pill-sprung.png");
     check(dropShot && aux && stays && renderer.pixel(row(5, 60.0f)) == closed &&
               slotTarget(model.value(slotTargetIndex(kMaxSources + 1, 0))) < 0,
           "a handle held over a pill opens its list, a row takes it as an aux, and elsewhere the list closes");
+    check(escapeLeft, "Escape during a drag with a list open is left to the host, as the window is told");
 
     // With LFO 4's aux, the list opens 126 px wider, an aux column after the names: LFO 4's row shows Macro 2's chip
     // (its dot read off the rendered pixels, where LFO 3's row has none), and the chip's x takes the aux away, the
@@ -10217,9 +14137,17 @@ void testModPill(const std::filesystem::path &dir, Renderer &renderer) {
                 pixels.push_back(renderer.pixel({x, y}));
         return pixels;
     };
+    const Point below = gridCellCenter(2, 2);
+    auto belowTop = [&] { // the top half of the cell under it, where its ranges go
+        std::vector<uint32_t> pixels;
+        for (float y = below.y - 14.0f; y < below.y; y += 1.0f)
+            for (float x = below.x - 20.0f; x < below.x + 20.0f; x += 1.0f)
+                pixels.push_back(renderer.pixel({x, y}));
+        return pixels;
+    };
     view.mouseMove({600.0f, 468.0f}, {});
     renderer.save(view, dir / "40i-cell-none.png");
-    const std::vector<uint32_t> plain = corner();
+    const std::vector<uint32_t> plain = corner(), plainBelow = belowTop();
     const int route = matrixIndex(1, 2);
     for (int s = 8; s < 14; ++s) {
         model.set(paramIndex(s, SourceParam::Type), static_cast<double>(SourceType::Lfo));
@@ -10251,6 +14179,17 @@ void testModPill(const std::filesystem::path &dir, Renderer &renderer) {
     check(mediumShot && largeShot && mediumHandles != smallHandles && largeHandles != mediumHandles &&
               handles() == smallHandles,
           "the depth handles and pills are drawn in the size picked, Small as before");
+
+    // Large, each with an aux and the route at 75 %: the handles sit low under the number, their aux rings clear of
+    // the cell below (read off the rendered pixels).
+    model.handles = 2;
+    model.set(route, 0.75);
+    for (int s = 8; s < 14; ++s)
+        model.set(slotAuxIndex(s, 0), slotAuxValue(kMaxSources + 1)); // Macro 2
+    view.poll();
+    const bool auxShot = renderer.save(view, dir / "40n-cell-aux-large.png");
+    check(auxShot && belowTop() == plainBelow, "a matrix cell's large handles with an aux stay clear of the cell below");
+    model.handles = 0;
 }
 
 // A delay's time knobs are named under them whether they set times or, synced, note values (Time L and Time R, Rate L
@@ -10262,7 +14201,7 @@ void testDelayTimeLabels(const std::filesystem::path &dir, Renderer &renderer) {
     click(view, kFxTab);
     addFx(view, FxType::Delay);
     const int slot = fxChain(model).front();
-    const Point left = fxKnob(model, 0, 0, 3, 206.0f), right = fxKnob(model, 0, 1, 3, 206.0f);
+    const Point left = fxKnob(model, 0, 0, 3, 211.0f), right = fxKnob(model, 0, 1, 3, 211.0f);
     const Point away{600.0f, 700.0f};
     auto label = [&](Point knob) { // the name or value under a knob, 30 px across
         std::vector<uint32_t> pixels;
@@ -10444,14 +14383,14 @@ void testWavetables(const std::filesystem::path &dir, Renderer &renderer) {
               detail::kOpSourceButton.bottom() <= detail::kInspectorPage.y &&
               detail::opSourceMenu().bottom() <= lens.bottom() &&
               detail::opKnobCenter(0).y == lens.y + 108.0f && detail::kOpTabsY == lens.y + 150.0f &&
-              detail::kOpDisplay.y == lens.y + 172.0f && detail::kOpControlsY == lens.y + 315.0f &&
+              detail::kOpDisplay.y == lens.y + 172.0f && detail::kOpControlsY == lens.y + 313.0f &&
               detail::kOpControlsY + 0.5f * detail::kOpKnobD + 18.0f <= lens.bottom() - 10.0f &&
               detail::kOpWellTall.bottom() <= lens.bottom() &&
               detail::opTab(static_cast<int>(InspectorTab::Inputs), detail::OpTabs::Table).right() <= detail::kOpWell.right() + 0.5f &&
               detail::opTab(static_cast<int>(InspectorTab::Warp), detail::OpTabs::Table).x ==
                   detail::opTab(static_cast<int>(InspectorTab::Source), detail::OpTabs::Table).x,
           "the operator's source list takes its title row, its well and controls inside the lens; a Wavetable "
-          "operator's four tabs fit, its TABLE tab in WARP's place");
+          "operator's five tabs fit, its Table tab in Warp's place");
     renderer.save(view, dir / "wt-0-saw.png");
     const uint32_t below = renderer.pixel({lens.center().x, lens.bottom() + 3.0f});
 
@@ -11486,7 +15425,7 @@ void testSamples(const std::filesystem::path &dir, Renderer &renderer) {
     }
 }
 
-// The preset library's info, browser and Save dialog: a library of factory presets and the user's, in folders, with
+// The preset library's info, browser and Save sheet: a library of factory presets and the user's, in folders, with
 // their info.
 FakeController &libraryModel(FakeController &model) {
     auto info = [](const char *author, const char *category, const char *description) {
@@ -11519,6 +15458,23 @@ int libraryIndex(const FakeController &model, const char *name) {
         if (model.library[i].name == name)
             return static_cast<int>(i);
     return -1;
+}
+
+// Where the Save sheet puts its parts (see PresetBrowser::saveLayout()), under the preset bar, for its rows of
+// category chips (five a row: the built-in ones, the user's own, None and + New).
+struct SaveSheetAt {
+    float x, y;
+    int rows;
+    Rect name() const { return {x + 24.0f, y + 88.0f, 310.0f, 30.0f}; }
+    Point chip(int i) const { return {x + 24.0f + (i % 5) * 97.0f + 45.0f, y + 150.0f + (i / 5) * 36.0f + 14.0f}; }
+    Rect folder() const { return {x + 24.0f, y + 150.0f + rows * 36.0f - 8.0f + 94.0f, 492.0f, 30.0f}; }
+    // Its list of folders, opened under the folder's button: a row (0 Factory's, 1 User's, then the folders'), and New
+    // Folder under as many rows as it shows.
+    Point listRow(int row) const { return {x + 24.0f + 150.0f, folder().bottom() + 8.0f + row * 26.0f + 13.0f}; }
+    Point listNew(int shown) const { return {x + 24.0f + 150.0f, folder().bottom() + 8.0f + shown * 26.0f + 9.0f + 12.0f}; }
+};
+SaveSheetAt saveSheet(int chipRows) {
+    return {std::round(detail::kPresetName.center().x - 270.0f), detail::kTitleBarH + 6.0f, chipRows};
 }
 
 void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
@@ -11559,8 +15515,9 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
         pill = pill || amber(renderer.pixel({x, nameY}));
     for (float x = to + 10.0f; x <= bar.right() - 52.0f; x += 0.5f)
         author = author || renderer.pixel({x, nameY}) != face;
-    check(centered && pill && author, "the preset bar shows the category's dot at its left, the name in its middle and "
-                                      "the author at its right (read off the rendered pixels)");
+    checkFont(centered && pill && author,
+              "the preset bar shows the category's dot at its left, the name in its middle and "
+              "the author at its right (read off the rendered pixels)");
     const Point infoButton{detail::kPresetName.right() - 38.0f, detail::kPresetName.center().y};
     view.mouseMove(detail::kPresetName.center(), {});
     check(renderer.save(view, dir / "23b-preset-bar-tip.png"), "render the preset bar's tooltip");
@@ -11628,11 +15585,12 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
           "the categories it shows, picks "
           "with a click and loads with a double-click, closing");
     {
-        // Where it was left, as the user's settings keep it: a new editor's browser opens on Live Set again; with
-        // nothing kept, on Factory.
+        // A new editor's browser opens on the preset's folder, Live Set/Act 1 (Hook Lead, loaded, and Opener), the
+        // preset picked; with no preset loaded, on Factory.
         View again(model);
         click(again, detail::kPresetName.center());
-        const bool kept = model.browserPlace.starts_with("folder:") && again.browserListed().size() == 4;
+        const bool kept = again.browserListed() == std::vector<int>{index("Hook Lead"), index("Opener")} &&
+                          again.browserPicked() == index("Hook Lead");
         FakeController fresh;
         fresh.library = model.library;
         View newView(fresh);
@@ -11643,53 +15601,121 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
         // Close, where Load was, closing it, nothing loaded.
         click(newView, load);
         const bool nothingLoaded = fresh.presetIndex() < 0 && !newView.browserShown();
-        check(kept && onFactory &&
-                  fresh.browserPlace.empty() && nothingLoaded,
-              "the browser opens where it was left, kept in the user's settings, and on Factory to begin with, its Close "
+        check(kept && onFactory && nothingLoaded,
+              "a new editor's browser opens on the preset's folder, and on Factory with no preset loaded, its Close "
               "closing it");
     }
     {
         // Save Here, beside Close: none on Factory or All, where nothing can be saved; greyed out on an unchanged Init,
-        // as Save As is; and on a folder of the user's opening the Save dialog on it, its row scrolled into sight among
-        // more folders than the dialog's tree shows at once.
+        // as Save As is; and on a folder of the user's opening the Save sheet on it, saving the patch there.
         FakeController saving;
         saving.library = {{"Grain", "", false, {}}, {"Bell", "", true, {}}};
         for (char c = '0'; c <= '9'; ++c)
             saving.folders.push_back(std::string("F") + c);
         View savingView(saving);
-        auto faceAt = [&] { // the button's left end, clear of its label
+        // Its left end, clear of its label (a face there or none), and the brightest ink across its label (greyed out
+        // or not).
+        auto faceAt = [&] {
             savingView.mouseMove(away, {});
             renderer.save(savingView, dir / "23e-browser-save-here.png");
-            return renderer.pixel({saveHere.x - 42.0f, saveHere.y});
+            uint32_t brightest = 0;
+            for (float x = saveHere.x - 30.0f; x <= saveHere.x + 30.0f; x += 0.5f) {
+                const uint32_t px = renderer.pixel({x, saveHere.y});
+                if ((px & 0xFF) + (px >> 8 & 0xFF) + (px >> 16 & 0xFF) >
+                    (brightest & 0xFF) + (brightest >> 8 & 0xFF) + (brightest >> 16 & 0xFF))
+                    brightest = px;
+            }
+            return std::pair{renderer.pixel({saveHere.x - 42.0f, saveHere.y}), brightest};
         };
         click(savingView, detail::kPresetName.center());
-        const uint32_t onFactory = faceAt();
+        const auto onFactory = faceAt();
         click(savingView, saveHere);
         const bool factoryNone = savingView.browserShown() && !savingView.saveShown();
         click(savingView, {300.0f, 115.0f}); // All
-        const uint32_t onAll = faceAt();
+        const auto onAll = faceAt();
         click(savingView, saveHere);
         const bool allNone = savingView.browserShown() && !savingView.saveShown();
         click(savingView, treeRow(1)); // User, which opens it in the tree
         click(savingView, treeRow(11)); // F9
-        const uint32_t greyed = faceAt();
+        const auto greyed = faceAt();
         click(savingView, saveHere);
         const bool greyedNone = savingView.browserShown() && !savingView.saveShown();
-        saving.loadPresetAt(0);
-        const uint32_t lit = faceAt();
+        saving.loadPresetAt(0); // Grain, in User
+        const auto lit = faceAt();
         click(savingView, saveHere);
         const bool opened = savingView.saveShown() && !savingView.browserShown();
-        // The tree's last row, at the bottom of its box: F9's, scrolled up to it.
-        const std::vector<MenuItem> lastRow =
-            savingView.contextMenu({800.0f, detail::kTitleBarH + 6.0f + 88.0f + 188.0f - 15.0f});
-        savingView.menuCommand(lastRow.size() > 1 ? lastRow[1].command : 0);
-        const bool inSight = saving.openedFolder == "F9";
         type(savingView, "Sketch");
         savingView.typeKey(View::Key::Enter);
-        check(onFactory == onAll && greyed != onFactory && lit != greyed && lit != onFactory && factoryNone && allNone &&
-                  greyedNone && opened && inSight && saving.savedIn == "F9" && !savingView.saveShown(),
+        check(onFactory.first == onAll.first && greyed.first != onFactory.first && lit.first == greyed.first &&
+                  lit.second != greyed.second && factoryNone && allNone &&
+                  greyedNone && opened && saving.savedIn == "F9" && !savingView.saveShown(),
               "the browser's Save Here shows only on a folder of the user's, greyed out as Save As is, and saves the patch "
-              "in that folder through the Save dialog, its row in sight (read off the rendered pixels)");
+              "in that folder through the Save sheet (read off the rendered pixels)");
+    }
+    {
+        // The Save sheet's folder is a list button: Save As from a factory preset starts in the folder this editor's
+        // browser was left on; the list scrolls through more folders than it shows (Factory's row locked), by its scrollbar's thumb,
+        // which the rows stop short of, and under the wheel, and a click picks one, closing it; Escape and a click around
+        // it close it alone; and its New Folder makes a folder in the one picked, which it then picks.
+        FakeController saving;
+        saving.library = {{"Grain", "", false, {}}, {"Bell", "", true, {}}};
+        for (char c = '0'; c <= '9'; ++c)
+            saving.folders.push_back(std::string("F") + c);
+        View savingView(saving);
+        click(savingView, detail::kPresetName.center()); // the browser, on Factory
+        click(savingView, treeRow(1));                   // User, which opens it: F0 to F9 under it
+        click(savingView, treeRow(5));                   // F3, which it is left on
+        click(savingView, load);                         // Close
+        saving.loadPresetAt(1); // Bell, a factory preset
+        clickMenu(savingView, kMenuSaveAs); // Save As
+        type(savingView, "Sketch");
+        savingView.typeKey(View::Key::Enter);
+        const bool wasLeft = saving.savedIn == "F3";
+        const SaveSheetAt sheet = saveSheet(2); // no categories of the user's: two rows of chips
+        clickMenu(savingView, kMenuSaveAs);
+        click(savingView, sheet.folder().center());
+        savingView.mouseMove(away, {});
+        const bool listShot = renderer.save(savingView, dir / "23e-save-folder-list.png");
+        const bool opened = savingView.saveFolderListShown();
+        click(savingView, sheet.listRow(0)); // Factory's: nothing
+        const bool locked = savingView.saveFolderListShown();
+        // Its thumb, at the rows' right end, dragged down to the end: F9's row last of the eight shown.
+        const float trackX = sheet.folder().x + 4.0f + 292.0f - 3.0f;
+        // As the effects' row's, it is wider under the mouse: its edge's column drawn only then.
+        const Point barEdge{trackX - 2.5f, sheet.listRow(0).y};
+        const uint32_t barAway = renderer.pixel(barEdge);
+        savingView.mouseMove({trackX, sheet.listRow(0).y}, {});
+        renderer.save(savingView, dir / "23e-save-folder-list-bar.png");
+        const bool widened = renderer.pixel(barEdge) != barAway;
+        drag(savingView, {trackX, sheet.listRow(0).y}, {trackX, sheet.listRow(7).y + 100.0f});
+        const bool dragged = savingView.saveFolderListShown();
+        click(savingView, sheet.listRow(7));
+        const bool folderPicked = !savingView.saveFolderListShown() && savingView.saveShown();
+        type(savingView, "Sketch 2"); // over the name, still all selected
+        savingView.typeKey(View::Key::Enter);
+        const bool savedThere = saving.savedIn == "F9" && !savingView.saveShown();
+        clickMenu(savingView, kMenuSaveAs);
+        click(savingView, sheet.folder().center()); // opening on F9, at the end
+        savingView.wheel(sheet.listRow(3), 10.0f, {}); // back to its top
+        click(savingView, sheet.listRow(2)); // F0
+        click(savingView, sheet.folder().center());
+        savingView.typeKey(View::Key::Escape);
+        const bool folderEscaped = !savingView.saveFolderListShown() && savingView.saveShown();
+        click(savingView, sheet.folder().center());
+        click(savingView, {sheet.x + 100.0f, sheet.y + 25.0f}); // the sheet's title, around the list
+        const bool around = !savingView.saveFolderListShown() && savingView.saveShown();
+        click(savingView, sheet.folder().center());
+        click(savingView, sheet.listNew(8));
+        const bool asked = savingView.nameMenuShown() && !savingView.saveFolderListShown();
+        type(savingView, "Ideas");
+        savingView.typeKey(View::Key::Enter);
+        type(savingView, "Sketch 3");
+        savingView.typeKey(View::Key::Enter);
+        check(wasLeft && listShot && opened && locked && widened && dragged && folderPicked && savedThere &&
+                  folderEscaped && around && asked && saving.savedIn == "F0/Ideas",
+              "the Save sheet starts a factory preset's copy where the browser was left, and its folder's list scrolls by "
+              "its scrollbar's thumb (wider under the mouse, read off the rendered pixels) and the wheel, picks a folder "
+              "(Factory's locked), closes at Escape and a click around it, and makes a new folder in the one picked");
     }
 
     // The sidebar: All, Favorites and Recent, the tree's folders opening and closing, and the categories filtering
@@ -11741,6 +15767,139 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
         check(end > 0.0f && barShot && atTop && panned && view.browserSideScrolled() == 0.0f,
               "the browser's sidebar scrolls by its scrollbar's thumb and track, and by the middle button");
     }
+    {
+        // Opened again, the browser shows the folder of the preset loaded, every category shown, scrolled to the preset
+        // (picked); and the preset bar's arrows step through every preset of the library, in its order, whatever the
+        // browser filters by.
+        FakeController reopening;
+        libraryModel(reopening);
+        for (int i = 0; i < 60; ++i) // a folder of more presets than the list shows
+            reopening.library.push_back({"Long " + std::to_string(100 + i), "Long", false, {}});
+        reopening.folders.push_back("Long");
+        reopening.sortFolders();
+        auto named = [&](std::initializer_list<const char *> names) {
+            std::vector<int> want;
+            for (const char *name : names)
+                want.push_back(libraryIndex(reopening, name));
+            return want;
+        };
+        View reopened(reopening);
+        reopening.loadPresetAt(libraryIndex(reopening, "Growl Machine"));
+        click(reopened, detail::kPresetName.center()); // on Basses
+        click(reopened, {300.0f, 215.0f + 6.0f * 26.0f + 12.0f + 22.0f + 12.0f}); // Bass, under the tree's six rows
+        click(reopened, treeRow(3)); // Live Set, which opens it: of its presets, Opener alone a bass
+        const bool filtered = reopened.browserListed() == named({"Opener"});
+        click(reopened, load); // Close
+        click(reopened, detail::kPresetName.center());
+        const bool onFolder = reopened.browserListed() == named({"Growl Machine", "Sub Pressure", "Reese v2"}) &&
+                              reopened.browserPicked() == libraryIndex(reopening, "Growl Machine");
+        click(reopened, load);
+        // A preset far down its folder: the list scrolled to it, its first row well past the folder's first preset.
+        reopening.loadPresetAt(libraryIndex(reopening, "Long 150"));
+        click(reopened, detail::kPresetName.center());
+        click(reopened, listRow(0));
+        const int first = reopened.browserPicked();
+        const bool scrolled = reopened.browserListed().size() == 60 && first > libraryIndex(reopening, "Long 130");
+        // Filtered by Bass on Live Set, then closed: the arrows step from Opener to Riser 8 Bars, the next preset of
+        // the library, though it is no bass and the browser listed Opener alone, and back past Opener to Hook Lead.
+        click(reopened, treeRow(3)); // Live Set, opened: Act 1 and Act 2 under it, then Long and Sound Design
+        click(reopened, {300.0f, 215.0f + 8.0f * 26.0f + 12.0f + 22.0f + 12.0f}); // Bass
+        const bool filteredAgain = reopened.browserListed() == named({"Opener"});
+        click(reopened, load);
+        reopening.loadPresetAt(libraryIndex(reopening, "Opener"));
+        const Point nextPreset{807.0f, 18.0f}, previousPreset{393.0f, 18.0f};
+        click(reopened, nextPreset);
+        const bool stepped = reopening.presetIndex() == libraryIndex(reopening, "Riser 8 Bars");
+        click(reopened, previousPreset);
+        click(reopened, previousPreset);
+        const bool back = reopening.presetIndex() == libraryIndex(reopening, "Hook Lead");
+        check(filtered && onFolder && scrolled && filteredAgain && stepped && back,
+              "the browser opens again on the preset's folder, every category shown, scrolled to the preset, and the "
+              "preset bar's arrows step through every preset whatever the browser filters by");
+    }
+    {
+        // The list's scrollbar with thousands of presets: its thumb as tall as the sidebar's, at the top and, scrolled
+        // down, at the bottom (read off the rendered pixels); and Close, the way ahead, in the accent.
+        FakeController many;
+        for (int i = 0; i < 3000; ++i)
+            many.library.push_back({"Preset " + std::to_string(i), "", true, {}});
+        View manyView(many);
+        click(manyView, detail::kPresetName.center());
+        const float track = 991.5f, listTop = 132.0f, listBottom = bottom - 64.0f;
+        auto thumbAt = [&](float y) {
+            manyView.mouseMove(away, {});
+            renderer.save(manyView, dir / "23f-browser-many.png");
+            return renderer.pixel({track, y});
+        };
+        const uint32_t topThumb = thumbAt(listTop + 18.0f), topTrack = thumbAt(listBottom - 18.0f);
+        // Wider under the mouse, as the effects' row's: its edge's column drawn only then.
+        const Point barEdge{track - 3.0f, listTop + 18.0f};
+        const uint32_t barAway = renderer.pixel(barEdge);
+        manyView.mouseMove({track, listTop + 18.0f}, {});
+        renderer.save(manyView, dir / "23f-browser-many-bar.png");
+        const bool barWidened = renderer.pixel(barEdge) != barAway;
+        const uint32_t closeFace = renderer.pixel({load.x - 36.0f, load.y}), around = renderer.pixel({load.x, load.y - 22.0f});
+        // Its thumb dragged past the list's end scrolls to the last presets, and a click on the track's top back to
+        // the first; the wheel scrolls it too.
+        manyView.mouseDown({track, listTop + 10.0f}, {});
+        manyView.mouseMove({track, listTop + 200.0f}, {});
+        manyView.mouseMove({track, listBottom + 80.0f}, {});
+        manyView.mouseUp({track, listBottom + 80.0f}, {});
+        const uint32_t draggedThumb = thumbAt(listBottom - 18.0f);
+        click(manyView, listRow(0));
+        const bool draggedToEnd = manyView.browserPicked() >= 2950;
+        click(manyView, {track, listTop + 2.0f});
+        click(manyView, listRow(0));
+        const bool backToTop =
+            manyView.browserPicked() == manyView.browserListed().front() && thumbAt(listTop + 18.0f) == topThumb;
+        check(barWidened && draggedThumb == topThumb && draggedToEnd && backToTop,
+              "the browser's list scrolls by its scrollbar's thumb dragged and its track clicked, with thousands of "
+              "presets, the bar wider under the mouse (read off the rendered pixels)");
+        manyView.wheel({620.0f, 300.0f}, -10000.0f, {});
+        const uint32_t endThumb = thumbAt(listBottom - 18.0f), endTrack = thumbAt(listTop + 18.0f);
+        const auto blueness = [](uint32_t px) { // Midnight's accent is a blue: how far its blue is over its red
+            return static_cast<int>(px & 0xFF) - static_cast<int>(px >> 16 & 0xFF);
+        };
+        check(topThumb != topTrack && endThumb != endTrack && topThumb == endThumb && topTrack == endTrack &&
+                  blueness(closeFace) > blueness(around) + 10,
+              "the browser's list keeps its scrollbar's thumb in sight with thousands of presets, and its Close is in "
+              "the accent (read off the rendered pixels)");
+    }
+    {
+        // What the browser open on a folder of 16,000 presets (a few favorites, categories and authors among them)
+        // costs: a whole paint, a part beside it (where a source card's display repaints as its LFO moves), a mouse
+        // move over its rows and a poll, in ms (printed).
+        FakeController big;
+        big.library.clear();
+        const char *kinds[] = {"Bass", "Lead", "Pad", "Keys", ""};
+        for (int i = 0; i < 16000; ++i)
+            big.library.push_back(
+                {"Preset " + std::to_string(i), "Big", false, PresetInfo{"Alex", kinds[i % 5], "A line about it."}});
+        big.folders = {"Big"};
+        for (int i = 0; i < 16000; i += 97)
+            big.favorites.push_back(i);
+        View bigView(big);
+        big.loadPresetAt(0); // so the browser opens on Big
+        click(bigView, detail::kPresetName.center());
+        renderer.save(bigView, dir / "23f-browser-big.png");
+        auto ms = [](auto &&work, int times) {
+            const auto start = std::chrono::steady_clock::now();
+            for (int i = 0; i < times; ++i)
+                work(i);
+            return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / times;
+        };
+        const double whole = ms([&](int) { renderer.repaint(bigView, bigView.wholeArea()); }, 10);
+        const double part = ms([&](int) { renderer.repaint(bigView, {30.0f, 600.0f, 170.0f, 120.0f}); }, 10);
+        const double move = ms([&](int i) { bigView.mouseMove({620.0f, 150.0f + (i % 10) * 28.0f}, {}); }, 20);
+        const double polled = ms([&](int) { bigView.poll(); }, 20);
+        const bool listedAll = bigView.browserListed().size() == 16000;
+        click(bigView, load); // Close, for what the part costs without it
+        const double closedPart = ms([&](int) { renderer.repaint(bigView, {30.0f, 600.0f, 170.0f, 120.0f}); }, 10);
+        std::printf("      the browser on 16000 presets: a whole paint %.2f ms, a part beside it %.2f ms (%.2f ms with "
+                    "it closed), a mouse move %.2f ms, a poll %.2f ms\n",
+                    whole, part, closedPart, move, polled);
+        check(listedAll && !bigView.browserShown(), "the browser lists a folder of 16000 presets");
+    }
 
     // The folder's parts lead back up; the file's button shows the preset's file in Explorer, and none for a factory
     // preset.
@@ -11769,7 +15928,7 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
     check(pads && mira && view.browserListed().size() == model.library.size(),
           "the browser's search finds presets by their name, category, author and line");
 
-    // + by FOLDERS makes a folder in the one shown; the Save dialog's + New a category of the user's own (the browser
+    // + by FOLDERS makes a folder in the one shown; the Save sheet's + New a category of the user's own (the browser
     // has no + for one).
     click(view, treeRow(1)); // User
     click(view, {392.0f, 193.0f + 10.0f}); // the folders' +
@@ -11781,9 +15940,9 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
     const bool made = std::find(model.folders.begin(), model.folders.end(), "Drafts") != model.folders.end() &&
                       !view.nameMenuShown() && view.browserListed().empty();
     view.dialogKey(View::Key::Escape); // the browser closes
-    click(view, detail::toolbarButton(3).center()); // Save As, under the preset bar
+    clickMenu(view, kMenuSaveAs); // Save As, under the preset bar
     // Its chips five a row: the eight built-in categories, Texture and None, then + New first on the third row.
-    click(view, {268.0f, 279.0f});
+    click(view, saveSheet(3).chip(10));
     const bool categoryAsked = view.nameMenuShown();
     type(view, "Vocal");
     view.mouseMove(away, {});
@@ -11791,16 +15950,16 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
     view.typeKey(View::Key::Enter);
     const bool category = categoryAsked && model.categories.size() == 2 && model.categories[1].name == "Vocal";
     // A name takes 6 characters at most, and the name a built-in category shows (Seq) picks that one.
-    click(view, {366.0f, 279.0f}); // + New, after Vocal now
+    click(view, saveSheet(3).chip(11)); // + New, after Vocal now
     type(view, "Melodic");
     view.typeKey(View::Key::SelectAll);
     const bool cut = view.copyText(false) == "Melodi";
     type(view, "Seq");
     view.typeKey(View::Key::Enter);
     const bool seqBuiltIn = cut && !view.nameMenuShown() && model.categories.size() == 2;
-    view.typeKey(View::Key::Escape); // the Save dialog closes
+    view.typeKey(View::Key::Escape); // the Save sheet closes
     check(asked && made && category && seqBuiltIn && !view.saveShown(),
-          "the browser's + by FOLDERS makes a folder, and the Save dialog's + New a category (of 6 characters at most, "
+          "the browser's + by FOLDERS makes a folder, and the Save sheet's + New a category (of 6 characters at most, "
           "Seq picking the built-in one)");
     click(view, detail::kPresetName.center()); // the browser again, for what follows
 
@@ -11858,11 +16017,10 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
               "a built-in category has none");
     }
 
-    // Save As: the Save dialog, the name, author, category and line of the preset, in its folder; a name taken there
-    // replaces it, a new one saves a new preset, which the patch then is; its category picked from the chips, a new
-    // one from + New; a new folder from New Folder.
+    // Save As: the Save sheet, the name, author, category and line of the preset, in its folder; a name taken there
+    // replaces it, a new one saves a new preset, which the patch then is.
     model.loadPresetAt(opener);
-    click(view, detail::toolbarButton(3).center());
+    clickMenu(view, kMenuSaveAs);
     view.mouseMove(away, {});
     const bool saveShot = renderer.save(view, dir / "23j-save.png");
     const bool asOpener = view.saveShown();
@@ -11870,11 +16028,7 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
         // Underscores typed into the name show: the field draws its text its whole height, so what hangs below the
         // line isn't clipped away. Three of them after an "a" lay a line across rows where the caret moving alone
         // would change a pixel or two (read off the rendered pixels).
-        // Where the Save dialog (800 wide, its folders 250) puts its name field.
-        const float saveX =
-            std::clamp(std::round(detail::kPresetName.center().x - 400.0f), 12.0f, View::kWidth - 812.0f);
-        const Rect nameField{saveX + 24.0f, detail::kTitleBarH + 6.0f + 88.0f,
-                             800.0f - 48.0f - 250.0f - 24.0f - 182.0f, 30.0f};
+        const Rect nameField = saveSheet(3).name();
         auto lowerRows = [&] { // the field's lower half, row by row, inside its outline
             std::vector<uint32_t> px;
             for (float y = nameField.center().y + 1.0f; y < nameField.bottom() - 3.0f; y += 1.0f)
@@ -11898,7 +16052,7 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
                 changed += plain[row * perRow + i] != lined[row * perRow + i] ? 1 : 0;
             widest = std::max(widest, changed);
         }
-        std::printf("      underscores in the Save dialog's name: %d pixels across in a row\n", widest);
+        std::printf("      underscores in the Save sheet's name: %d pixels across in a row\n", widest);
         check(widest >= 10, "underscores typed into a preset's name show");
         view.typeKey(View::Key::SelectAll); // for the name typed over next
     }
@@ -11924,6 +16078,25 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
         f.insert("cdef"); // typed: as many as fit
         check(whole && stepped && erased && deleted && placed && f.text == "abcd",
               "a text field given UTF-8 cuts, steps, erases and places the mouse between whole characters");
+        // Word by word: over the spaces between words, to a word's start either way, past UTF-8 whole, and from a
+        // selection's caret, Shift keeping its anchor.
+        f.most = 40;
+        f.set("Big  J\xC3\xBCrgen pad"); // Big  Jürgen pad
+        f.key(Key::WordLeft, false);
+        const bool toPad = f.caret == 13;
+        f.key(Key::WordLeft, false);
+        const bool toJurgen = f.caret == 5;
+        f.key(Key::WordLeft, false);
+        f.key(Key::WordLeft, false); // stays at the start
+        const bool toStart = f.caret == 0 && f.anchor == 0;
+        f.key(Key::WordRight, false);
+        const bool overSpaces = f.caret == 5;
+        f.key(Key::WordRight, true);
+        const bool wordPicked = f.selection() == std::pair<size_t, size_t>{5, 13};
+        f.key(Key::WordRight, false);
+        f.key(Key::WordRight, false); // stays at the end
+        check(toPad && toJurgen && toStart && overSpaces && wordPicked && f.caret == f.text.size() && f.anchor == f.caret,
+              "a text field's caret steps a word at a time with Ctrl, over spaces and whole characters");
     }
     type(view, "Opener Two"); // over the name, all of it selected
     view.mouseMove(away, {});
@@ -11936,17 +16109,16 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
           "Save As saves the patch as a new preset in its preset's folder, with its info");
     check(model.presetName() == "Opener Two" && !model.patchEdited(), "the preset saved is the patch's preset");
     {
-        // Tab steps through the Save dialog's text fields, Name, Author and Description, round from the last to the
+        // Tab steps through the Save sheet's text fields, Name, Author and Description, round from the last to the
         // first, and Shift+Tab back, each field entered all selected to type over and the one left showing no selection
         // (read off the rendered pixels). Editing a preset's info, it passes over the name, which isn't a field there.
         FakeController tabbing;
         tabbing.library = {{"Grain", "", false, {}}};
         tabbing.loadPresetAt(0);
         View tabView(tabbing);
-        click(tabView, detail::toolbarButton(3).center());
-        const float saveX =
-            std::clamp(std::round(detail::kPresetName.center().x - 400.0f), 12.0f, View::kWidth - 812.0f);
-        const Point nameText{saveX + 24.0f + 14.0f, detail::kTitleBarH + 6.0f + 88.0f + 6.0f}; // over the letters
+        clickMenu(tabView, kMenuSaveAs);
+        const Rect name = saveSheet(2).name();
+        const Point nameText{name.x + 14.0f, name.y + 6.0f}; // over the letters
         auto nameFace = [&] {
             tabView.mouseMove(away, {});
             renderer.save(tabView, dir / "23k-save-tab.png");
@@ -11970,7 +16142,7 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
         const int saved = tabbing.presetIndex();
         check(selected != left && saved >= 0 && tabbing.library[saved].name == "Tabbed" &&
                   tabbing.library[saved].info.author == "Bo" && tabbing.library[saved].info.description == "Back",
-              "Tab steps through the Save dialog's text fields and Shift+Tab back, round their ends, each entered all "
+              "Tab steps through the Save sheet's text fields and Shift+Tab back, round their ends, each entered all "
               "selected and the one left showing no selection (read off the rendered pixels)");
         click(tabView, infoButton);
         click(tabView, {card.right() - 66.0f, card.y + 125.0f}); // Edit Info, on the description
@@ -11988,88 +16160,136 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
               "Tab and Shift+Tab in Edit Info step between the author and the description alone");
     }
 
-    // The Save dialog's folder tree's right-click menu: Open in Explorer showing the folder clicked, and New Folder
-    // making one in it.
-    click(view, detail::toolbarButton(3).center());
-    const Point liveSet{800.0f, 277.0f}; // its row, under User, Basses, Reese and Drafts
-    const std::vector<MenuItem> folderMenu = view.contextMenu(liveSet);
-    const bool folderOffered = folderMenu.size() == 5 && folderMenu[0].label == tr(Str::MenuNewFolder) &&
-                               folderMenu[1].label == tr(Str::MenuOpenInExplorer);
-    view.menuCommand(folderOffered ? folderMenu[1].command : 0);
-    const bool folderShown = model.openedFolder == "Live Set" && model.folderOpens == 1;
-    view.contextMenu(liveSet);
-    view.menuCommand(folderOffered ? folderMenu[0].command : 0);
-    const bool folderAsked = view.nameMenuShown();
-    type(view, "Sketches");
-    view.mouseMove(away, {});
-    renderer.save(view, dir / "23n-save-folder-menu.png");
-    view.typeKey(View::Key::Enter);
-    const bool folderMade =
-        std::find(model.folders.begin(), model.folders.end(), "Live Set/Sketches") != model.folders.end();
-    view.typeKey(View::Key::Escape);
-    check(folderOffered && folderShown && folderAsked && folderMade && !view.saveShown(),
-          "the Save dialog's folder tree's right-click menu opens a folder in Explorer and makes a new folder in it");
+    {
+        // Preset Info moves the preset: another folder picked from its list, Save writes its info and moves its file,
+        // the patch following it; a folder holding a preset of its name says so, its Save reading Replace, and replaces
+        // that one; and a move that fails leaves the sheet open.
+        FakeController moving;
+        libraryModel(moving);
+        moving.library.push_back({"Hook Lead", "Sound Design", false, {}}); // a second Hook Lead
+        View moveView(moving);
+        const SaveSheetAt sheet = saveSheet(3); // the built-in categories, Texture, None and + New
+        moving.loadPresetAt(libraryIndex(moving, "Glass Rain")); // in Sound Design
+        click(moveView, infoButton);
+        click(moveView, {card.right() - 66.0f, card.y + 125.0f}); // Edit Info
+        click(moveView, sheet.folder().center());
+        // Factory, User, Basses, Reese, Live Set, Act 1, Act 2 and Sound Design: eight, none scrolled.
+        click(moveView, sheet.listRow(4)); // Live Set
+        type(moveView, " Moved"); // after the description
+        moveView.mouseMove(away, {});
+        const bool moveShot = renderer.save(moveView, dir / "23n-info-move.png");
+        moveView.typeKey(View::Key::Enter);
+        const int glass = libraryIndex(moving, "Glass Rain");
+        const bool moved = !moveView.saveShown() && moving.moves == 1 && moving.infoWrites == 1 && glass >= 0 &&
+                           moving.library[glass].folder == "Live Set" && moving.presetIndex() == glass &&
+                           moving.library[glass].info.description == "Scattered high partials. Moved";
+        const int second = static_cast<int>(moving.library.size()) - 2; // the Hook Lead in Sound Design, Glass Rain after
+        moving.loadPresetAt(second);
+        click(moveView, infoButton);
+        click(moveView, {card.right() - 66.0f, card.y + 125.0f}); // Add Info
+        click(moveView, sheet.folder().center());
+        click(moveView, sheet.listRow(5)); // Act 1, where the other Hook Lead is
+        moveView.mouseMove(away, {});
+        const bool replaceShot = renderer.save(moveView, dir / "23o-info-move-replace.png");
+        // The warning between the folder and the buttons, Replace where Save was, 38 px lower.
+        const Rect warning{sheet.x + 24.0f, sheet.folder().bottom() + 16.0f, 492.0f, 28.0f};
+        bool warned = false;
+        for (float x = warning.x + 8.0f; x < warning.x + 24.0f; x += 1.0f)
+            warned = warned || amber(renderer.pixel({x, warning.center().y}));
+        moveView.typeKey(View::Key::Enter);
+        const auto hooks = std::count_if(moving.library.begin(), moving.library.end(),
+                                         [](const PresetEntry &e) { return e.name == "Hook Lead"; });
+        const int hook = libraryIndex(moving, "Hook Lead");
+        const bool replaced = !moveView.saveShown() && hooks == 1 && moving.library[hook].folder == "Live Set/Act 1" &&
+                              moving.library[hook].info.description.empty() && moving.presetIndex() == hook;
+        moving.moveFails = true;
+        click(moveView, infoButton);
+        click(moveView, {card.right() - 66.0f, card.y + 125.0f}); // Add Info
+        click(moveView, sheet.folder().center());
+        click(moveView, sheet.listRow(1)); // User
+        moveView.typeKey(View::Key::Enter);
+        const bool failed = moveView.saveShown() && moving.library[libraryIndex(moving, "Hook Lead")].folder ==
+                                                        "Live Set/Act 1";
+        moveView.typeKey(View::Key::Escape);
+        check(moveShot && moved && replaceShot && warned && replaced && failed && !moveView.saveShown(),
+              "Preset Info's folder moves the preset with its info, asks to replace a preset of its name there, and a "
+              "move that fails keeps the sheet open (read off the rendered pixels)");
+    }
+    {
+        // The author typed last: a preset saved with one typed in remembers it; a preset without an author starts with
+        // it (Preset Info too); one with its own keeps it (a factory preset's copy FMVibe), and saving it, not typed
+        // into, remembers nothing.
+        FakeController authoring;
+        libraryModel(authoring);
+        authoring.library.push_back({"Bare", "", false, {}});
+        View authorView(authoring);
+        auto authorShown = [&] { // the author field, entered by Tab from the name, all selected
+            authorView.typeKey(View::Key::Tab);
+            return authorView.copyText(false);
+        };
+        authoring.loadPresetAt(libraryIndex(authoring, "Test Patch 3")); // no author
+        clickMenu(authorView, kMenuSaveAs);
+        const bool noneYet = authorShown().empty();
+        type(authorView, "Kim");
+        authorView.typeKey(View::Key::Enter); // replacing Test Patch 3
+        const bool remembered = authoring.author == "Kim" && !authorView.saveShown();
+        authoring.loadPresetAt(libraryIndex(authoring, "Screamer")); // a factory preset, FMVibe's
+        clickMenu(authorView, kMenuSaveAs);
+        const bool factoryCopy = authorShown() == "FMVibe";
+        authorView.typeKey(View::Key::Escape);
+        authoring.loadPresetAt(libraryIndex(authoring, "Night Drift")); // Mira K.'s
+        clickMenu(authorView, kMenuSaveAs);
+        const bool ownKept = authorShown() == "Mira K.";
+        authorView.typeKey(View::Key::Enter);
+        const bool notTyped = authoring.author == "Kim";
+        authoring.loadPresetAt(libraryIndex(authoring, "Bare"));
+        click(authorView, infoButton);
+        click(authorView, {card.right() - 66.0f, card.y + 125.0f}); // Add Info, on the description
+        authorView.typeKey(View::Key::BackTab);
+        const bool infoToo = authorView.copyText(false) == "Kim";
+        authorView.typeKey(View::Key::Escape);
+        check(noneYet && remembered && factoryCopy && ownKept && notTyped && infoToo,
+              "the Save sheet remembers the author typed last, for a preset without one, and keeps a preset's own");
+    }
 
-    // Rename and Delete, offered on a subfolder and not on User: Rename's form holding the folder's name to type over,
-    // a name another folder has refused, and a new one renaming it with its subfolders and presets; Delete asking first
-    // (how many presets go with it), Escape keeping it and Enter deleting it.
-    click(view, detail::toolbarButton(3).center());
-    const bool userPlain = view.contextMenu({800.0f, 173.0f}).size() == 2; // User
-    const std::vector<MenuItem> liveSetMenu = view.contextMenu(liveSet);
-    const bool offersBoth = liveSetMenu.size() == 5 && liveSetMenu[3].label == tr(Str::MenuRenameFolder) &&
-                            liveSetMenu[4].label == tr(Str::MenuDeleteFolder);
-    view.menuCommand(offersBoth ? liveSetMenu[3].command : 0);
-    const bool renameAsked = view.nameMenuShown() && view.copyText(false) == "Live Set";
-    type(view, "Drafts");
-    view.typeKey(View::Key::Enter);
-    const bool takenRefused = view.nameMenuShown() &&
-                              std::find(model.folders.begin(), model.folders.end(), "Live Set") != model.folders.end();
-    view.typeKey(View::Key::SelectAll);
-    type(view, "Live Show");
-    view.mouseMove(away, {});
-    renderer.save(view, dir / "23o-save-folder-rename.png");
-    view.typeKey(View::Key::Enter);
-    const bool renamed = !view.nameMenuShown() &&
-                         std::find(model.folders.begin(), model.folders.end(), "Live Show/Act 1") != model.folders.end() &&
-                         std::find(model.folders.begin(), model.folders.end(), "Live Set") == model.folders.end() &&
-                         model.library[opener].folder == "Live Show/Act 1";
-    view.contextMenu(liveSet); // Live Show, in Live Set's place
-    view.menuCommand(offersBoth ? liveSetMenu[4].command : 0);
-    const bool deleteAsked = view.confirmShown();
-    view.mouseMove(away, {});
-    renderer.save(view, dir / "23p-save-folder-delete.png");
-    view.dialogKey(View::Key::Escape);
-    const bool deleteKept = !view.confirmShown() && model.folderDeletes == 0;
-    view.contextMenu(liveSet);
-    view.menuCommand(offersBoth ? liveSetMenu[4].command : 0);
-    view.dialogKey(View::Key::Enter);
-    const bool deleted = model.folderDeletes == 1 &&
-                         std::none_of(model.folders.begin(), model.folders.end(),
-                                      [](const std::string &f) { return f.starts_with("Live Show"); });
-    view.typeKey(View::Key::Escape); // the Save dialog closes
-    check(userPlain && offersBoth && renameAsked && takenRefused && renamed && deleteAsked && deleteKept && deleted &&
-              !view.saveShown(),
-          "the folder tree's menu renames a subfolder, refusing a name another has, and deletes one, asking first");
-
-    // The browser's folder tree offers the same menu: nothing on Factory, New Folder and Open in Explorer on User, and
-    // Rename and Delete too on a subfolder (Basses, open, its Reese under it).
+    // The browser's folder tree's right-click menu: nothing on Factory, New Folder and Open in Explorer on User, and
+    // Rename and Delete too on a subfolder (Basses, open, its Reese under it): Rename's form holding the folder's name to
+    // type over, a name another folder has refused, and a new one renaming it with its subfolders and presets; Delete
+    // asking first, Escape keeping it and Enter deleting it.
     click(view, detail::kPresetName.center());
     const bool factoryPlain = view.contextMenu(treeRow(0)).empty();
     const bool userTwo = view.contextMenu(treeRow(1)).size() == 2;
     const std::vector<MenuItem> bassesMenu = view.contextMenu(treeRow(2));
-    const bool bassesAll = bassesMenu.size() == 5 && bassesMenu[3].label == tr(Str::MenuRenameFolder);
+    const bool bassesAll = bassesMenu.size() == 5 && bassesMenu[0].label == tr(Str::MenuNewFolder) &&
+                           bassesMenu[1].label == tr(Str::MenuOpenInExplorer) &&
+                           bassesMenu[3].label == tr(Str::MenuRenameFolder) &&
+                           bassesMenu[4].label == tr(Str::MenuDeleteFolder);
     view.menuCommand(bassesAll ? bassesMenu[3].command : 0);
     const bool treeRename = view.nameMenuShown() && view.copyText(false) == "Basses";
+    type(view, "Live Set");
+    view.typeKey(View::Key::Enter);
+    const bool takenRefused = view.nameMenuShown() &&
+                              std::find(model.folders.begin(), model.folders.end(), "Basses") != model.folders.end();
+    view.typeKey(View::Key::SelectAll);
     type(view, "Bass Sounds");
+    view.mouseMove(away, {});
+    renderer.save(view, dir / "23o-folder-rename.png");
     view.typeKey(View::Key::Enter);
     const bool treeRenamed =
         std::find(model.folders.begin(), model.folders.end(), "Bass Sounds/Reese") != model.folders.end() &&
-        view.browserShown() && view.contextMenu(treeRow(3)).size() == 5; // still open: Reese under it
+        model.library[index("Reese v2")].folder == "Bass Sounds/Reese" && view.browserShown() &&
+        view.contextMenu(treeRow(3)).size() == 5; // still open: Reese under it
     view.contextMenu(treeRow(2));
     view.menuCommand(bassesAll ? bassesMenu[4].command : 0);
     const bool treeAsked = view.confirmShown();
+    view.mouseMove(away, {});
+    renderer.save(view, dir / "23p-folder-delete.png");
+    view.dialogKey(View::Key::Escape);
+    const bool treeKept = !view.confirmShown() && model.folderDeletes == 0;
+    view.contextMenu(treeRow(2));
+    view.menuCommand(bassesAll ? bassesMenu[4].command : 0);
     view.dialogKey(View::Key::Enter);
-    const bool treeDeleted = !view.confirmShown() && view.browserShown() &&
+    const bool treeDeleted = !view.confirmShown() && view.browserShown() && model.folderDeletes == 1 &&
                              std::none_of(model.folders.begin(), model.folders.end(),
                                           [](const std::string &f) { return f.starts_with("Bass Sounds"); });
     const std::vector<MenuItem> userMenu = view.contextMenu(treeRow(1));
@@ -12081,14 +16301,391 @@ void testPresetLibrary(const std::filesystem::path &dir, Renderer &renderer) {
     const int opensBefore = model.folderOpens;
     view.contextMenu(treeRow(1));
     view.menuCommand(userMenu.size() == 2 ? userMenu[1].command : 0);
-    check(factoryPlain && userTwo && bassesAll && treeRename && treeRenamed && treeAsked && treeDeleted && treeMade &&
-              model.folderOpens == opensBefore + 1 && model.openedFolder.empty(),
-          "the browser's folder tree's right-click menu makes, opens, renames and deletes folders, Factory having none");
+    check(factoryPlain && userTwo && bassesAll && treeRename && takenRefused && treeRenamed && treeAsked && treeKept &&
+              treeDeleted && treeMade && model.folderOpens == opensBefore + 1 && model.openedFolder.empty(),
+          "the browser's folder tree's right-click menu makes, opens, renames (refusing a name another folder has) and "
+          "deletes folders, asking first, Factory having none");
+}
+
+// The Import folder, where Import sysex saves DX7 voices' presets: beside User in the browser's tree (after User's own
+// folders), listing its presets and its folders' and none of User's, as User lists none of its; its crumbs, its tree
+// menu offering no Rename or Delete for it (as for User); and the Save sheet's list of folders offering it and its
+// folders after User's, a preset saved there going into it, as Save Here on it does.
+void testImportFolder(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    model.library = {{"Bell", "", true, {}},
+                     {"Grain", "", false, {}},
+                     {"Sub", "Zeta", false, {}},
+                     {"Strings", std::string(kImportFolder), false, {}},
+                     {"Brass 1", std::string(kImportFolder) + "/rom1a", false, {}},
+                     {"E.Piano 1", std::string(kImportFolder) + "/rom1a", false, {}}};
+    model.folders = {std::string(kImportFolder) + "/rom1a", "Zeta", std::string(kImportFolder)};
+    model.sortFolders();
+    const bool sorted = model.folders == std::vector<std::string>{"Zeta", std::string(kImportFolder),
+                                                                  std::string(kImportFolder) + "/rom1a"};
+    const bool labelled = folderLabel(std::string(kImportFolder) + "/rom1a") ==
+                              std::string(tr(Str::PresetsImport)) + " / rom1a" &&
+                          folderLabel("Zeta") == std::string(tr(Str::PresetsUser)) + " / Zeta" &&
+                          importFolder(":import/rom1a") && !importFolder(":imports") && !importFolder("import") &&
+                          folderHolds("", "Zeta") && !folderHolds("", ":import/rom1a") &&
+                          folderHolds(":import", ":import/rom1a") && !folderHolds("Zeta", "Zetas");
+    check(sorted && labelled, "the Import folder's folders sort after User's, and are named from Import");
+
+    View view(model);
+    const Point away{600.0f, 960.0f};
+    auto treeRow = [&](int row) { return Point{300.0f, 215.0f + row * 26.0f + 13.0f}; };
+    auto listed = [&](std::initializer_list<const char *> names) {
+        std::vector<int> want;
+        for (const char *name : names)
+            want.push_back(libraryIndex(model, name));
+        return view.browserListed() == want;
+    };
+    click(view, detail::kPresetName.center()); // the browser, on Factory: Factory, User and Import in the tree
+    click(view, treeRow(1));                   // User, opened: Zeta under it, Import after
+    const bool userOnly = listed({"Grain", "Sub"});
+    click(view, treeRow(3)); // Import, opened: rom1a under it
+    const bool importAll = listed({"Strings", "Brass 1", "E.Piano 1"});
+    view.mouseMove(away, {});
+    const bool shot = renderer.save(view, dir / "23n-browser-import.png");
+    const std::vector<MenuItem> importMenu = view.contextMenu(treeRow(3));
+    const bool rootMenu = importMenu.size() == 2; // New Folder and Show in Explorer, no Rename or Delete
+    const std::vector<MenuItem> bankMenu = view.contextMenu(treeRow(4));
+    const bool subMenu = bankMenu.size() == 5;
+    click(view, treeRow(4)); // rom1a
+    const bool bank = listed({"Brass 1", "E.Piano 1"});
+    // Its first crumb, Import (where the paint put it), back to the Import folder.
+    view.mouseMove(away, {});
+    renderer.save(view, dir / "23n-browser-import-bank.png");
+    click(view, {424.0f + 12.0f, 42.0f + 52.0f + 18.0f});
+    const bool crumb = listed({"Strings", "Brass 1", "E.Piano 1"});
+    // Save Here on it: into the Import folder.
+    model.loadPresetAt(libraryIndex(model, "Grain"));
+    click(view, treeRow(3));
+    const float bottom = 42.0f + std::min(600.0f, view.height() - 54.0f);
+    click(view, {849.0f, bottom - 62.0f + 31.0f}); // Save Here
+    const bool sheet = view.saveShown();
+    type(view, "Sketch");
+    view.typeKey(View::Key::Enter);
+    const bool savedHere = model.savedIn == kImportFolder;
+    // The Save sheet's list: Factory's, User's, Zeta's, Import's and rom1a's rows; rom1a picked, saved there.
+    clickMenu(view, kMenuSaveAs);
+    const SaveSheetAt at = saveSheet(2);
+    click(view, at.folder().center());
+    view.mouseMove(away, {});
+    const bool listShot = renderer.save(view, dir / "23n-save-folder-import.png");
+    click(view, at.listRow(4));
+    const bool picked = !view.saveFolderListShown() && view.saveShown();
+    type(view, "Sketch 2");
+    view.typeKey(View::Key::Enter);
+    const bool savedIn = model.savedIn == std::string(kImportFolder) + "/rom1a";
+    check(userOnly && importAll && shot && rootMenu && subMenu && bank && crumb && sheet && savedHere && listShot &&
+              picked && savedIn,
+          "the Import folder shows beside User in the browser's tree, listing its own presets, with no Rename or "
+          "Delete, and the Save sheet saves into it and its folders");
+    {
+        // Left on the Import folder, which is then taken away outside the plugin: opened again with no preset loaded,
+        // the browser shows Factory rather than an empty Import, as for a folder of User's taken away. And a favorite
+        // another instance marks (the store's revision moving, as the user's settings it shares move the plugin's)
+        // showing in the open browser's Favorites.
+        FakeController gone;
+        gone.library = {{"Bell", "", true, {}}, {"Strings", std::string(kImportFolder), false, {}}};
+        gone.folders = {std::string(kImportFolder)};
+        View goneView(gone);
+        click(goneView, detail::kPresetName.center()); // Factory: Factory, User and Import in the tree
+        click(goneView, treeRow(2));                    // Import
+        const bool onImport = goneView.browserListed() == std::vector<int>{1};
+        const float goneBottom = 42.0f + std::min(600.0f, goneView.height() - 54.0f);
+        click(goneView, {948.0f, goneBottom - 62.0f + 31.0f}); // Close
+        const bool closed = !goneView.browserShown();
+        gone.folders.clear();
+        gone.library.pop_back();
+        ++gone.revision;
+        click(goneView, detail::kPresetName.center());
+        const bool onFactory = goneView.browserShown() && goneView.browserListed() == std::vector<int>{0};
+        click(goneView, {300.0f, 142.0f}); // Favorites, none yet
+        const bool none = goneView.browserListed().empty();
+        gone.favorites = {0};
+        ++gone.revision;
+        const bool marked = goneView.browserListed() == std::vector<int>{0};
+        check(onImport && closed && onFactory && none && marked,
+              "the browser opens on Factory once the Import folder it was left on is gone, and shows a favorite "
+              "another instance marks");
+    }
 }
 
 // The preset library's parts in every theme: the bar (and its tooltip), the info card of the user's preset and of a
-// factory one, the browser (and filtered by category), the New Folder and New Category forms, the Save dialog and
-// Edit Info, into presets-<theme>-<part>.png.
+// factory one, the browser (and filtered by category), the New Folder and New Category forms, the Save sheet (and its
+// list of folders) and Edit Info, into presets-<theme>-<part>.png.
+// MTS-ESP: the settings' TUNING switches setting MTS-ESP and its retuning, each a setting of the project and no edit of
+// the patch; the title bar's tuning fork showing while a master (in the accent) tunes the synth, not for MTS SysEx
+// nor while MTS-ESP is off, its tooltip naming the scale, and the title bar alone repainted as it comes and goes, as a
+// whole paint would; the patch's own tuning shown in a color of its own; the overflow menu's tuning entries asking to
+// load a tuning or a mapping and to reset it, greyed out while they can't act; the fork taking no click and showing
+// the arrow; and in a host without MTS-ESP (the browser demo) the switches doing nothing.
+void testTuning(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    model.mtsOnSet = true; // off to begin with
+    View view(model);
+    view.poll();
+    const Point inMark{detail::kTuningMark.x + 3.0f, detail::kTuningMark.center().y}; // its face, clear of the fork
+    const bool plainShot = renderer.save(view, dir / "tuning-1-standard.png");
+    const uint32_t plain = renderer.pixel(inMark);
+    // Compares a repaint of the areas the last poll found changed, over the last frame, with a whole paint of the same
+    // moment.
+    auto samePixels = [&](const char *name) {
+        bool repainted = true;
+        for (const Rect &area : view.changedAreas())
+            repainted = renderer.repaint(view, area) && repainted;
+        const std::vector<uint32_t> part = renderer.image();
+        const bool saved = renderer.save(view, dir / name);
+        return repainted && saved && part == renderer.image();
+    };
+    auto onlyTitleBar = [&] {
+        const std::vector<Rect> &areas = view.changedAreas();
+        return areas.size() == 1 && areas[0].x == 0.0f && areas[0].y == 0.0f && areas[0].w == View::kWidth &&
+               areas[0].h == detail::kTitleBarH;
+    };
+    model.tuning = {TuningSource::Master, "19-EDO"};
+    const bool masterCame = view.poll() && onlyTitleBar() && samePixels("tuning-2-master.png");
+    const uint32_t master = renderer.pixel(inMark);
+    model.tuning = {TuningSource::SysEx, "Werckmeister III"};
+    const bool sysExCame = view.poll() && onlyTitleBar() && samePixels("tuning-3-sysex.png");
+    const uint32_t sysEx = renderer.pixel(inMark);
+    std::printf("      the mark's face: 0x%06x with nothing tuning, 0x%06x for a master, 0x%06x for MTS SysEx\n", plain,
+                master, sysEx);
+    check(plainShot && master != plain && sysEx == plain,
+          "the title bar's tuning fork shows while a master tunes the synth, and not for MTS SysEx");
+    check(masterCame && sysExCame, "the fork coming and going repaints the title bar alone, as a whole paint would");
+    model.tuning = {TuningSource::Master, "19-EDO"};
+    view.poll();
+    // Its tooltip: under it, where nothing was drawn before.
+    const Point underMark{detail::kTuningMark.center().x, detail::kTuningMark.bottom() + 16.0f};
+    renderer.save(view, dir / "tuning-4-untipped.png");
+    const uint32_t untipped = renderer.pixel(underMark);
+    view.mouseMove(detail::kTuningMark.center(), {});
+    const bool tipShot = renderer.save(view, dir / "tuning-5-tooltip.png");
+    const bool tipped = tipShot && renderer.pixel(underMark) != untipped;
+    view.mouseMove({600.0f, 960.0f}, {});
+    check(tipped, "the tuning fork shows its tooltip under the mouse");
+
+    // The patch's own tuning, loaded from a scale's text: the fork in the text's color, apart from a master's, and one
+    // undo step taking it out again with its name.
+    std::string edo19 = "! 19-EDO.scl\n19 equal divisions of 2/1\n 19\n!\n";
+    for (int degree = 1; degree <= 19; ++degree) {
+        char line[32];
+        std::snprintf(line, sizeof line, "%.6f\n", 1200.0 * degree / 19.0);
+        edo19 += line;
+    }
+    const std::string mapping = "! skips a key\n12\n0\n127\n60\n69\n440.0\n12\n0\n1\n2\nx\n4\n5\n6\n7\n8\n9\n10\n11\n";
+    view.poll(); // the tooltip gone, in the frame the repaint goes over
+    renderer.save(view, dir / "tuning-7b-untipped.png");
+    model.tuning = {};
+    const bool loaded = !loadTuningText(model, edo19, TuningFile::Scala, "19-EDO") && patchHasScale(model) &&
+                        model.ui.tuningName == "19-EDO" &&
+                        model.value(paramIndex(TuningParam::Degrees)) == 19.0;
+    const bool patchCame = view.poll() && samePixels("tuning-8-patch.png");
+    const uint32_t patch = renderer.pixel(inMark);
+    std::printf("      the mark's face for the patch's tuning: 0x%06x\n", patch);
+    check(loaded && patchCame && patch != plain && patch != master,
+          "a scale's text loads into the patch, and the fork shows the patch's own tuning in a color of its own");
+    model.undo();
+    const bool undone = !patchHasScale(model) && model.ui.tuningName.empty();
+    model.redo();
+    check(undone && patchHasScale(model) && model.ui.tuningName == "19-EDO",
+          "loading a tuning is one undo step, its name undone and redone with it");
+    // Files that aren't what they say leave the patch as it was.
+    const Str notScale = loadTuningText(model, "nothing here", TuningFile::Scala, "x").value_or(Str::MenuSettings);
+    const Str notMapping = loadTuningText(model, "12\n0\n", TuningFile::Mapping, "x").value_or(Str::MenuSettings);
+    const Str unknown = loadTuningText(model, edo19, TuningFile::Unknown, "x").value_or(Str::MenuSettings);
+    check(notScale == Str::TuningNotScale && notMapping == Str::TuningNotMapping && unknown == Str::TuningUnknownFile &&
+              model.ui.tuningName == "19-EDO" && !patchHasMapping(model),
+          "a file that isn't a scale, a mapping or a tuning file at all loads nothing, saying why");
+
+    // The overflow menu's tuning entries: with a scale, Load tuning... names it and Reset tuning shows, taking it out;
+    // with a mapping, likewise Load keyboard mapping... and Reset keyboard mapping; the loads asking the controller
+    // for a file, each closing the menu.
+    click(view, kMoreButton);
+    const bool menuOpens = view.moreMenuShown();
+    view.mouseMove(detail::moreMenuItem(detail::kMoreResetTuning).center(), {});
+    const bool scaleShot = renderer.save(view, dir / "tuning-9-menu-scale.png");
+    click(view, detail::moreMenuItem(detail::kMoreResetTuning).center());
+    const bool reset = !patchHasScale(model) && model.ui.tuningName.empty() && !view.moreMenuShown();
+    model.undo();
+    const bool mapped = !loadTuningText(model, mapping, TuningFile::Mapping, "Skip D#") && patchHasMapping(model);
+    view.poll();
+    click(view, kMoreButton);
+    view.mouseMove(detail::moreMenuItem(detail::kMoreResetMapping, true, true).center(), {});
+    const bool bothShot = renderer.save(view, dir / "tuning-10-menu-both.png");
+    click(view, detail::moreMenuItem(detail::kMoreResetMapping, true, true).center());
+    const bool unmapped = !patchHasMapping(model) && model.ui.mappingName.empty() && patchHasScale(model);
+    check(menuOpens && scaleShot && reset && mapped && bothShot && unmapped,
+          "the menu names the patch's scale and keyboard mapping, and the reset buttons at their rows' right ends take "
+          "them out");
+    resetTuning(model, false);
+    view.poll();
+    click(view, kMoreButton);
+    const bool standardShot = renderer.save(view, dir / "tuning-11-menu-standard.png");
+    view.dialogKey(View::Key::Escape);
+    clickMenu(view, detail::kMoreLoadTuning);
+    clickMenu(view, detail::kMoreLoadMapping);
+    // With nothing to take out, no reset's button: a click where it would be is its load row's.
+    clickMenu(view, detail::kMoreResetTuning);
+    clickMenu(view, detail::kMoreResetMapping);
+    check(standardShot && model.tuningChoices == 2 && model.mappingChoices == 2 && !view.moreMenuShown(),
+          "the menu's load entries ask for a tuning file and a keyboard mapping, each closing it, with no reset's "
+          "button at their right end while there is nothing to take out");
+    // A master over the patch's tuning: the fork's tooltip names the master's.
+    loadTuningText(model, edo19, TuningFile::Scala, "19-EDO");
+    model.tuning = {TuningSource::Master, "Bohlen-Pierce"};
+    view.poll();
+    view.mouseMove(detail::kTuningMark.center(), {});
+    const bool overTip = renderer.save(view, dir / "tuning-12-over-tooltip.png");
+    view.mouseMove({600.0f, 960.0f}, {});
+    // A click on the fork does nothing: MTS-ESP stays on, no menu opens and the patch and its undo are left alone, the
+    // arrow showing over it. With MTS-ESP off, the patch's tuning plays and the fork shows it, its click doing nothing
+    // too.
+    const UndoStep *lastStep = model.nextUndo();
+    view.mouseMove(detail::kTuningMark.center(), {});
+    const bool arrow = view.cursor() == CursorKind::Arrow;
+    click(view, detail::kTuningMark.center());
+    const bool masterInert = model.mtsOnSet && !view.moreMenuShown() && model.nextUndo() == lastStep;
+    model.mtsOnSet = false;
+    view.mouseMove({600.0f, 960.0f}, {});
+    view.poll();
+    const bool offPatch = renderer.save(view, dir / "tuning-13-off-patch.png") && renderer.pixel(inMark) == patch;
+    click(view, detail::kTuningMark.center());
+    const bool patchInert = !model.mtsOnSet && !view.moreMenuShown() && model.nextUndo() == lastStep;
+    model.mtsOnSet = true;
+    model.tuning = {};
+    resetTuning(model, false);
+    view.poll();
+    check(overTip && offPatch, "a master over the patch's tuning renders in the fork's tooltip, and with MTS-ESP off "
+                               "the fork shows the patch's own tuning");
+    check(arrow && masterInert && patchInert, "a click on the tuning fork does nothing, a master's or the patch's, the "
+                                              "arrow showing over it");
+    model.clearHistory(); // the tuning's edits, which the settings below are to leave alone
+
+    // The settings' switches.
+    model.tuning = {TuningSource::Master, "19-EDO"};
+    view.poll();
+    openEngineSettings(view);
+    const Rect panel = detail::settingsPanel(view.height());
+    auto at = [](Rect r) { return Point{r.x + 0.5f * r.w, r.y + 0.5f * r.h}; };
+    click(view, at(detail::settingsMts(panel, 0)));
+    const bool switchedOff = !model.mtsOnSet;
+    click(view, at(detail::settingsMtsRetune(panel, 0)));
+    const bool noteOn = !model.mtsContinuousSet;
+    const bool offShot = renderer.save(view, dir / "tuning-6-settings-off.png");
+    click(view, at(detail::settingsMtsRetune(panel, 1)));
+    click(view, at(detail::settingsMts(panel, 1)));
+    const bool back = model.mtsOnSet && model.mtsContinuousSet;
+    check(switchedOff && noteOn && back && offShot && model.nextUndo() == nullptr && view.dialogOpen(),
+          "the settings' TUNING switches set MTS-ESP and its retuning, leaving the patch and its undo alone");
+    // Off, the fork goes, though a master still tunes.
+    click(view, at(detail::settingsMts(panel, 0)));
+    view.dialogKey(View::Key::Escape);
+    view.poll();
+    const bool offShot2 = renderer.save(view, dir / "tuning-6b-off.png");
+    check(offShot2 && renderer.pixel(inMark) == plain, "with MTS-ESP off, the title bar shows no tuning fork");
+    model.mtsOnSet = true;
+
+    // A host without MTS-ESP: the switches disabled, their clicks setting nothing.
+    FakeController demo;
+    demo.tuningOffered = false;
+    View demoView(demo);
+    openEngineSettings(demoView);
+    const Rect demoPanel = detail::settingsPanel(demoView.height());
+    click(demoView, at(detail::settingsMts(demoPanel, 1)));
+    click(demoView, at(detail::settingsMtsRetune(demoPanel, 0)));
+    const bool demoShot = renderer.save(demoView, dir / "tuning-7-settings-unoffered.png");
+    check(demoShot && !demo.mtsOnSet && demo.mtsContinuousSet,
+          "in a host without MTS-ESP, the TUNING switches are disabled");
+}
+
+// The tuning's settings and the title bar's tuning fork, in each state the plugin tells of, in three themes.
+void renderTuning(const std::filesystem::path &dir, Renderer &renderer) {
+    bool all = true;
+    for (const char *themeName : {"Midnight", "Spectrum", "Porcelain"}) {
+        FakeController model;
+        libraryModel(model);
+        model.themeName = themeName;
+        model.glowLevel = 0.5;
+        model.loadPresetAt(libraryIndex(model, "Screamer"));
+        std::string theme = themeName;
+        std::transform(theme.begin(), theme.end(), theme.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        View view(model);
+        const Rect bar{0.0f, 0.0f, 420.0f, detail::kTitleBarH};
+        const Rect barTip{0.0f, 0.0f, 420.0f, 64.0f};
+        const Point away{600.0f, 960.0f};
+        struct State {
+            const char *name;
+            bool on;
+            TuningStatus status; // MTS-ESP's
+            bool patch;          // the patch with a scale and a keyboard mapping of its own
+        };
+        const State states[] = {{"master", true, {TuningSource::Master, "19-EDO"}, false},
+                                {"sysex", true, {TuningSource::SysEx, "Werckmeister III"}, false},
+                                {"patch", true, {}, true},
+                                {"over", true, {TuningSource::Master, "Bohlen-Pierce"}, true},
+                                {"none", true, {}, false},
+                                {"off", false, {TuningSource::Master, "19-EDO"}, false}};
+        const std::string pythagorean = "! pythagorean.scl\nPythagorean 12\n12\n2187/2048\n9/8\n32/27\n81/64\n4/3\n"
+                                        "729/512\n3/2\n6561/4096\n27/16\n16/9\n243/128\n2/1\n";
+        const std::string mapping = "! white keys\n12\n0\n127\n60\n69\n440.0\n12\n0\nx\n2\nx\n4\n5\nx\n7\nx\n9\nx\n11\n";
+        // The overflow menu with its button, and the toolbar beside it, as tall as it gets.
+        const Rect menu = detail::moreMenu(true, true);
+        const Rect menuArea{menu.x - 8.0f, 0.0f, View::kWidth - menu.x + 8.0f, menu.bottom() + 8.0f};
+        for (const State &state : states) {
+            model.mtsOnSet = state.on;
+            model.tuning = state.status;
+            if (state.patch) {
+                loadTuningText(model, pythagorean, TuningFile::Scala, "pythagorean");
+                loadTuningText(model, mapping, TuningFile::Mapping, "white keys");
+            } else {
+                resetTuning(model, false);
+                resetTuning(model, true);
+            }
+            view.mouseMove(away, {});
+            view.poll();
+            all = renderer.save(view, dir / ("tuning-" + theme + "-bar-" + state.name + ".png"), &bar) && all;
+            if ((state.on && state.status.source == TuningSource::Master) || state.patch) { // the fork shown
+                view.mouseMove(detail::kTuningMark.center(), {});
+                all = renderer.save(view, dir / ("tuning-" + theme + "-bar-" + state.name + "-tip.png"), &barTip) && all;
+                view.mouseMove(away, {});
+            }
+            click(view, kMoreButton);
+            view.mouseMove(detail::moreMenuItem(detail::kMoreLoadTuning).center(), {});
+            all = renderer.save(view, dir / ("tuning-" + theme + "-menu-" + state.name + ".png"), &menuArea) && all;
+            view.dialogKey(View::Key::Escape);
+            openEngineSettings(view);
+            view.mouseMove(away, {});
+            const Rect panel = detail::settingsPanel(view.height()).inset(-8.0f);
+            all = renderer.save(view, dir / ("tuning-" + theme + "-settings-" + state.name + ".png"), &panel) && all;
+            view.dialogKey(View::Key::Escape);
+        }
+        model.mtsOnSet = true;
+        model.mtsContinuousSet = false;
+        model.tuning = {TuningSource::Master, "19-EDO"};
+        openEngineSettings(view);
+        view.mouseMove(away, {});
+        const Rect panel = detail::settingsPanel(view.height()).inset(-8.0f);
+        all = renderer.save(view, dir / ("tuning-" + theme + "-settings-noteon.png"), &panel) && all;
+        view.dialogKey(View::Key::Escape);
+        model.mtsContinuousSet = true;
+        all = renderer.save(view, dir / ("tuning-" + theme + "-editor.png")) && all;
+        // The keyboard collapsed: the shortest editor, which the dialog has to fit.
+        model.ui.keysCollapsed = true;
+        openEngineSettings(view);
+        view.mouseMove(away, {});
+        all = renderer.save(view, dir / ("tuning-" + theme + "-settings-short.png")) && all;
+        std::printf("%s: editor %.0f px tall with the keyboard collapsed, the dialog %.0f\n", themeName, view.height(),
+                    detail::kSettingsH);
+        view.dialogKey(View::Key::Escape);
+        model.ui.keysCollapsed = false;
+    }
+    check(all, "tuning drafts rendered");
+}
+
 void renderPresetThemes(const std::filesystem::path &dir, Renderer &renderer) {
     bool all = true;
     for (int t = 0; t < View::themeCount(); ++t) {
@@ -12142,11 +16739,17 @@ void renderPresetThemes(const std::filesystem::path &dir, Renderer &renderer) {
         shot("6-new-folder", &browser);
         view.typeKey(View::Key::Escape);
         view.dialogKey(View::Key::Escape); // the browser closes
-        const Rect middle{180.0f, 30.0f, 840.0f, 520.0f}; // the Save dialog, under the preset bar
-        click(view, detail::toolbarButton(3).center()); // Save As
+        const Rect middle{180.0f, 30.0f, 840.0f, 520.0f}; // the Save sheet, under the preset bar
+        clickMenu(view, kMenuSaveAs); // Save As
         view.mouseMove(away, {});
         shot("8-save", &middle);
-        click(view, {268.0f, 279.0f}); // its + New, first on the chips' third row
+        const SaveSheetAt sheet = saveSheet(3);
+        click(view, sheet.folder().center()); // its list of folders, reaching further down
+        view.mouseMove(sheet.listRow(5), {});
+        const Rect deeper{180.0f, 30.0f, 840.0f, 680.0f};
+        shot("8b-save-folders", &deeper);
+        view.typeKey(View::Key::Escape); // the list closes
+        click(view, sheet.chip(10)); // its + New, first on the chips' third row
         type(view, "Vocal");
         shot("7-new-category", &middle);
         view.typeKey(View::Key::Escape);
@@ -12170,7 +16773,7 @@ void run(const std::filesystem::path &dir, float scale) {
     check(shown(model).empty(), "a new patch has no LFOs or envelopes");
     check(renderer.save(view, dir / "1-default.png"), "render default patch");
     click(view, kInitButton);
-    click(view, kLoadButton);
+    clickMenu(view, kMenuLoad);
     check(model.resets == 1 && model.loads == 1, "Init and Load go ahead at once while the patch is the default");
 
     // ADD LFO and ADD ENV fill the first free places, shown in the order they came.
@@ -12382,8 +16985,8 @@ void run(const std::filesystem::path &dir, float scale) {
         }
         std::printf("      envelope readout: rows %d-%d, over the curve's line at row %d (%d pixels, %d showing)\n", top,
                     bottom, line, under, through);
-        check(shot && top <= line && line <= bottom && under >= 20 && through == 0,
-              "an envelope handle's readout is drawn over the curve");
+        checkFont(shot && top <= line && line <= bottom && under >= 20 && through == 0,
+                  "an envelope handle's readout is drawn over the curve");
         const double before = model.value(decayCurve);
         doubleClick(view, bend);
         const bool straight = model.value(decayCurve) == 0.0 &&
@@ -12398,8 +17001,9 @@ void run(const std::filesystem::path &dir, float scale) {
     check(model.value(paramIndex(0, OpParam::Transpose)) == 4.0, "the pitch knob transposes in whole semitones");
     model.set(paramIndex(0, OpParam::Transpose), 0.0);
     check(isModTarget(paramIndex(0, OpParam::Transpose)), "an operator's pitch can be modulated");
-    // An LFO's clock modes: one at a time, as Poly | Mono, each setting Free, Anchor and One-Shot for it in one undo
-    // step; a click on the one lit leaves it, and the wheel steps along them. Unipolar is a switch of its own.
+    // An LFO's clock modes, a list under its shape list: a pick sets Free, Anchor and One-Shot for it in one undo step,
+    // the mode in force picked again leaves it, the wheel over the list steps along them, held at One-Shot (an LFO has
+    // no Sustain). Unipolar is a switch of its own.
     {
         const int free = paramIndex(0, SourceParam::Free), anchor = paramIndex(0, SourceParam::Anchor),
                   oneShot = paramIndex(0, SourceParam::OneShot);
@@ -12407,27 +17011,33 @@ void run(const std::filesystem::path &dir, float scale) {
             return std::array{model.value(free), model.value(anchor), model.value(oneShot)};
         };
         using Modes = std::array<double, 3>;
-        click(view, oneShotToggle(0));
+        pickLfoClock(view, 0, LfoClock::OneShot);
         click(view, unipolarToggle(0));
         const bool oneShotOn =
             modes() == Modes{0.0, 0.0, 1.0} && model.value(paramIndex(0, SourceParam::Unipolar)) == 1.0;
-        click(view, anchorToggle(0));
+        pickLfoClock(view, 0, LfoClock::Anchor);
         const bool anchored = modes() == Modes{0.0, 1.0, 0.0};
-        click(view, anchorToggle(0));
+        pickLfoClock(view, 0, LfoClock::Anchor);
         const bool stays = modes() == Modes{0.0, 1.0, 0.0};
-        click(view, freeToggle(0));
+        pickLfoClock(view, 0, LfoClock::Free);
         const bool freed = modes() == Modes{1.0, 0.0, 0.0};
         view.undo();
         const bool undone = modes() == Modes{0.0, 1.0, 0.0};
-        click(view, retriggerToggle(0));
+        pickLfoClock(view, 0, LfoClock::Retrigger);
         const bool retriggered = modes() == Modes{0.0, 0.0, 0.0};
-        view.wheel(retriggerToggle(0), 1.0f, {});
+        view.wheel(lfoClockPoint(0), 1.0f, {});
         const bool wheeled = modes() == Modes{1.0, 0.0, 0.0};
-        click(view, retriggerToggle(0));
+        view.wheel(lfoClockPoint(0), 5.0f, {});
+        const bool held = modes() == Modes{0.0, 0.0, 1.0};
+        view.mouseMove(lfoClockPoint(0), {});
+        click(view, lfoClockPoint(0));
+        const bool listShot = renderer.save(view, dir / "4b-lfo-clock-list.png");
+        click(view, {600.0f, 328.0f}); // closes it
+        pickLfoClock(view, 0, LfoClock::Retrigger);
         click(view, unipolarToggle(0));
-        check(oneShotOn && anchored && stays && freed && undone && retriggered && wheeled && modes() == Modes{} &&
-                  model.value(paramIndex(0, SourceParam::Unipolar)) == 0.0,
-              "an LFO's clock modes go one at a time, undoably, and its Unipolar switch stands apart");
+        check(oneShotOn && anchored && stays && freed && undone && retriggered && wheeled && held && listShot &&
+                  modes() == Modes{} && model.value(paramIndex(0, SourceParam::Unipolar)) == 0.0,
+              "an LFO's clock modes are a list, a pick setting the mode undoably, and its Unipolar switch stands apart");
         click(view, unipolarToggle(0)); // left unipolar, for the title menu's polarity check further on
     }
 
@@ -12832,7 +17442,7 @@ void run(const std::filesystem::path &dir, float scale) {
         const int blend = paramIndex(0, OpParam::UnisonBlend);
         const int detune = paramIndex(0, OpParam::UnisonDetune), spread = paramIndex(0, OpParam::UnisonSpread);
         const double detuneWas = model.value(detune), spreadWas = model.value(spread);
-        model.set(detune, kMaxUnisonDetune);
+        model.set(detune, 1.0);
         model.set(spread, 1.0);
         view.poll();
         const Rect r = detail::kUnisonRect;
@@ -12858,6 +17468,29 @@ void run(const std::filesystem::path &dir, float scale) {
         check(started && set && shot && altRight > altLeft + 60 && rampLeft > rampRight + 60,
               "the UNISON tab starts on Alternate, its buttons pick the copies' curve and pan, its knob Blend, and its "
               "display follows");
+        // Modulation taking Detune down to the knob's middle (50 cents, a quarter of the way down from the middle line
+        // at 200) moves the copies there, a faint dot staying where the knobs set the lowest one (read off the rendered
+        // pixels); and back with the modulation gone.
+        {
+            const Point liveLeft{lowLeft.x, r.center().y + 0.25f * down};
+            const int liveBefore = ringLevel(renderer, liveLeft, 1.0f);
+            model.live.voices = 1;
+            model.live.modOffset[detune] = -0.5f;
+            view.poll();
+            const bool modShot = renderer.save(view, dir / "3b-unison-modulated.png");
+            const int setAfter = ringLevel(renderer, lowLeft, 2.0f), liveAfter = ringLevel(renderer, liveLeft, 1.0f);
+            model.live.modOffset[detune] = 0.0f;
+            model.live.voices = 0;
+            view.poll();
+            renderer.save(view, dir / "3b-unison-unmodulated.png");
+            const int setBack = ringLevel(renderer, lowLeft, 2.0f), liveBack = ringLevel(renderer, liveLeft, 1.0f);
+            std::printf("      the lowest copy where the knobs set it: %d, faint %d while modulated; at 50 cents: %d, "
+                        "%d modulated there, %d after\n",
+                        rampLeft, setAfter, liveBefore, liveAfter, liveBack);
+            check(modShot && liveAfter > liveBefore + 40 && setAfter < rampLeft - 30 && setAfter > rampRight + 15 &&
+                      setBack == rampLeft && liveBack == liveBefore,
+                  "the UNISON display shows the copies where modulation takes them, faintly where the knobs set them");
+        }
         view.mouseMove(detail::uniPanButton(static_cast<int>(UniPan::Random)).center(), {});
         check(renderer.save(view, dir / "3b-unison-tip.png"), "render a unison pan button's tooltip");
         view.undo();
@@ -12932,29 +17565,190 @@ void run(const std::filesystem::path &dir, float scale) {
         view.poll();
         check(model.scopeOp == -1, "a noise operator's page asks for no scope");
         model.set(paramIndex(0, OpParam::Wave), 0.0);
-        // A hidden tab with a modulated knob shows a dot: LFO 1 on A's decay, on the ENVELOPE tab.
-        const Rect envelopeTab = detail::opTab(static_cast<int>(InspectorTab::Envelope));
-        const Point dot{envelopeTab.right() - 3.0f, envelopeTab.y + 5.0f};
+        // A tab with a modulated knob shows a ring, as a modulated knob has (not the filled dot that says a tab's
+        // contents are at work), hidden or shown: LFO 1 on A's decay, on the hidden ENVELOPE tab, then on its Warp
+        // Amount, on the WARP tab shown. Its edge lit, its middle not.
+        auto brightness = [&](Point p) {
+            const uint32_t color = renderer.pixel(p);
+            return std::max({static_cast<int>(color >> 16 & 255), static_cast<int>(color >> 8 & 255),
+                             static_cast<int>(color & 255)});
+        };
+        auto edge = [&](InspectorTab tab) { // the brightest of eight points round the ring
+            const Point ring = detail::opTabRing(static_cast<int>(tab));
+            int most = 0;
+            for (int k = 0; k < 8; ++k) {
+                const float angle = static_cast<float>(k) * std::numbers::pi_v<float> / 4.0f;
+                most = std::max(most, brightness({ring.x + detail::kTabRingRadius * std::cos(angle),
+                                                  ring.y + detail::kTabRingRadius * std::sin(angle)}));
+            }
+            return most;
+        };
+        auto middle = [&](InspectorTab tab) { return brightness(detail::opTabRing(static_cast<int>(tab))); };
         view.mouseMove({600.0f, 328.0f}, {});
         renderer.save(view, dir / "3e-scope-tab-dot.png");
-        const int plain = ringLevel(renderer, dot, 4.0f);
+        const int plain = edge(InspectorTab::Envelope), plainShown = edge(InspectorTab::Warp);
         model.set(slotTargetIndex(0, 7), slotTargetValue(paramIndex(0, OpParam::Decay)));
         model.set(slotAmountIndex(0, 7), 0.3);
         view.poll();
-        const bool dotShot = renderer.save(view, dir / "3e-scope-tab-dot.png");
-        const int lit = ringLevel(renderer, dot, 4.0f);
+        const bool ringShot = renderer.save(view, dir / "3e-scope-tab-dot.png");
+        const int lit = edge(InspectorTab::Envelope), hollow = middle(InspectorTab::Envelope);
+        model.set(slotTargetIndex(0, 7), slotTargetValue(paramIndex(0, OpParam::WarpAmount)));
+        view.poll();
+        const bool shownShot = renderer.save(view, dir / "3e-warp-tab-ring.png");
+        const int litShown = edge(InspectorTab::Warp), hollowShown = middle(InspectorTab::Warp);
         model.set(slotTargetIndex(0, 7), 0.0);
         model.set(slotAmountIndex(0, 7), 0.0);
-        std::printf("      ENVELOPE tab's corner: %d, %d with its decay modulated\n", plain, lit);
-        check(dotShot && lit > plain + 60, "a hidden tab with a modulated knob shows a dot");
-        // A source's handle dragged over a tab opens it; let go of in empty space, it assigns nothing.
+        std::printf("      ENVELOPE tab's corner: %d, %d with its decay modulated (%d in the ring's middle); the shown WARP "
+                    "tab's: %d, %d with its Amount modulated (%d)\n",
+                    plain, lit, hollow, plainShown, litShown, hollowShown);
+        check(ringShot && lit > plain + 60 && hollow < lit - 60,
+              "a hidden tab with a modulated knob shows a ring, hollow, not a dot");
+        check(shownShot && layout.opTab == InspectorTab::Warp && litShown > plainShown + 60 && hollowShown < litShown - 60,
+              "the tab shown keeps its ring while one of its knobs is modulated");
+
+        // The KEYS tab: keyboard level scaling's display, its breakpoint dragged across onto whole notes and its
+        // depths up and down (each an undo step, closing its gesture), a double-click putting one back; a curve switch
+        // making its side exponential, read off the rendered pixels (three and a half octaves above the breakpoint the
+        // linear curve sits at 3.5 times its depth, the exponential one at 5.7 times, far under it); while a note
+        // plays, a dot on the curve at its key; and a hidden KEYS tab with a modulated knob showing its ring.
+        {
+            const Telemetry liveBefore = model.live;
+            const int brk = paramIndex(0, OpParam::KeyBreak), left = paramIndex(0, OpParam::KeyLeftDepth),
+                      right = paramIndex(0, OpParam::KeyRightDepth), rightCurve = paramIndex(0, OpParam::KeyRightCurve);
+            click(view, opTabPoint(InspectorTab::Keys));
+            view.poll();
+            view.mouseMove({600.0f, 328.0f}, {});
+            const bool keysShot = layout.opTab == InspectorTab::Keys && renderer.save(view, dir / "3g-keys.png");
+            // The breakpoint from C4 to C5, let go of a little past it and below its line: onto the note, across only.
+            drag(view, {detail::keyScaleX(60.0), detail::keyScaleY(0.0)},
+                 {detail::keyScaleX(72.3), detail::keyScaleY(0.0) + 6.0f});
+            const bool moved = model.value(brk) == 72.0 && model.openEdits == 0;
+            // The depths' handles sit on the curve near the display's ends, where it moves several times the depth: the
+            // right one dragged down to where the curve is at -6 dB an octave, the left one up to +3 dB an octave.
+            const double rightKey = detail::keyDepthHandleKey(2, 72.0), leftKey = detail::keyDepthHandleKey(1, 72.0);
+            const double rightTimes = keyScaleFactor(rightKey, 72.0, 0.0), leftTimes = keyScaleFactor(leftKey, 72.0, 0.0);
+            drag(view, {detail::keyScaleX(rightKey), detail::keyScaleY(0.0)},
+                 {detail::keyScaleX(rightKey), detail::keyScaleY(-6.0 * rightTimes)});
+            drag(view, {detail::keyScaleX(leftKey), detail::keyScaleY(0.0)},
+                 {detail::keyScaleX(leftKey), detail::keyScaleY(3.0 * leftTimes)});
+            const bool depths = std::abs(model.value(right) + 6.0) < 0.25 && std::abs(model.value(left) - 3.0) < 0.25 &&
+                                model.openEdits == 0 && rightTimes > 3.5 && leftTimes > 3.5;
+            std::printf("      keyboard scaling dragged: break %.2f, left %.2f dB, right %.2f dB (handles at %.1f and "
+                        "%.1f, %.2f and %.2f times the depth)\n",
+                        model.value(brk), model.value(left), model.value(right), leftKey, rightKey, leftTimes,
+                        rightTimes);
+            check(keysShot && moved && depths,
+                  "the KEYS tab's breakpoint drags across onto whole notes and its depths, on the curve near its ends, "
+                  "up and down");
+            // With the curve past the display's bottom there, its handle stays on that edge and a drag up from it moves
+            // the depth a dB a dB, from where it was, until the curve comes back in: -24 dB taken 6 dB up to -18.
+            model.set(right, -24.0);
+            view.poll();
+            drag(view, {detail::keyScaleX(rightKey), detail::keyScaleY(detail::kKeyScaleBottomDb)},
+                 {detail::keyScaleX(rightKey), detail::keyScaleY(detail::kKeyScaleBottomDb + 6.0)});
+            const double pinned = model.value(right);
+            view.undo();
+            const bool pinnedBack = model.value(right) == -24.0;
+            model.set(right, -6.0);
+            view.poll();
+            std::printf("      a depth past the display dragged 6 dB up: -24 to %.2f dB\n", pinned);
+            check(std::abs(pinned + 18.0) < 0.25 && pinnedBack && model.openEdits == 0,
+                  "a depth's handle on the display's edge drags from where the depth was");
+            const Point upper{detail::keyScaleX(114.0), detail::keyScaleY(-21.0) - 4.0f};
+            view.mouseMove({600.0f, 328.0f}, {});
+            renderer.save(view, dir / "3g-keys-dragged.png");
+            const int linear = ringLevel(renderer, upper, 8.0f);
+            click(view, detail::keyCurveButton(1).center());
+            view.mouseMove({600.0f, 328.0f}, {});
+            renderer.save(view, dir / "3g-keys-exp.png");
+            const int exp = ringLevel(renderer, upper, 8.0f);
+            std::printf("      the curve 3.5 octaves up: %d linear, %d exponential\n", linear, exp);
+            check(model.value(rightCurve) == static_cast<double>(KeyCurve::Exp) && linear > exp + 60,
+                  "the KEYS tab's curve switch makes its side exponential");
+            // Undone step by step: the switch, then each drag.
+            view.undo();
+            const bool curveBack = model.value(rightCurve) == 0.0;
+            view.undo();
+            const bool leftBack = model.value(left) == 0.0 && std::abs(model.value(right) + 6.0) < 0.5;
+            view.undo();
+            view.undo();
+            check(curveBack && leftBack && model.value(right) == 0.0 && model.value(brk) == 60.0,
+                  "the KEYS tab's edits are undone one at a time");
+            view.redo();
+            // A double-click puts the breakpoint back on C4.
+            doubleClick(view, {detail::keyScaleX(72.0), detail::keyScaleY(0.0)});
+            check(model.value(brk) == 60.0, "a double-click puts the breakpoint back on C4");
+            // While a note plays, a dot on the curve at its key: at C6, two octaves above, at -12 dB, the depth at
+            // -6 dB an octave. Read off the rendered pixels: whiter there than with no note.
+            model.set(right, -6.0);
+            auto whiteAt = [&](Point p) {
+                int most = 0;
+                for (float dy = -2.0f; dy <= 2.0f; dy += 1.0f) {
+                    const uint32_t color = renderer.pixel({p.x, p.y + dy});
+                    most = std::max(most, std::min({static_cast<int>(color >> 16 & 255),
+                                                    static_cast<int>(color >> 8 & 255), static_cast<int>(color & 255)}));
+                }
+                return most;
+            };
+            const Point dot{detail::keyScaleX(84.0), detail::keyScaleY(-12.0)};
+            model.live.voices = 0;
+            view.poll();
+            view.mouseMove({600.0f, 328.0f}, {});
+            renderer.save(view, dir / "3g-keys-idle.png");
+            const int noNote = whiteAt(dot);
+            model.live.voices = 1;
+            model.live.notePitch = 84.0f;
+            view.poll();
+            view.mouseMove({600.0f, 328.0f}, {});
+            renderer.save(view, dir / "3g-keys-note.png");
+            const int playing = whiteAt(dot);
+            std::printf("      the note's dot on the curve: %d with no note, %d at C6\n", noNote, playing);
+            check(playing > noNote + 60, "the KEYS tab shows the newest voice's key on the curve");
+            model.live = liveBefore;
+            model.set(right, 0.0);
+            // A hidden KEYS tab with a modulated knob has its ring: LFO 1 on A's right depth.
+            click(view, opTabPoint(InspectorTab::Envelope));
+            view.poll();
+            view.mouseMove({600.0f, 328.0f}, {});
+            renderer.save(view, dir / "3g-keys-tab-ring.png");
+            const int unringed = edge(InspectorTab::Keys);
+            model.set(slotTargetIndex(0, 7), slotTargetValue(right));
+            model.set(slotAmountIndex(0, 7), 0.3);
+            view.poll();
+            renderer.save(view, dir / "3g-keys-tab-ring.png");
+            const int ringed = edge(InspectorTab::Keys);
+            model.set(slotTargetIndex(0, 7), 0.0);
+            model.set(slotAmountIndex(0, 7), 0.0);
+            view.poll();
+            std::printf("      KEYS tab's corner: %d, %d with its right depth modulated\n", unringed, ringed);
+            check(ringed > unringed + 60, "a hidden KEYS tab with a modulated knob shows its ring");
+            click(view, opTabPoint(InspectorTab::Warp));
+            view.poll();
+        }
+        // A source's handle held over a tab half a second opens it (passed over one, not); let go of in empty space, it
+        // assigns nothing. The editor's clock is the test's, moved on by hand.
+        static double now = 0.0;
+        view.setClock([] { return now; });
         view.mouseDown(sourceHandle(0), {});
         view.mouseMove({sourceHandle(0).x + 40.0f, sourceHandle(0).y - 40.0f}, {});
+        view.mouseMove(opTabPoint(InspectorTab::Envelope), {});
+        now += 0.3;
         view.mouseMove(opTabPoint(InspectorTab::Unison), {});
+        const bool waits = layout.opTab == InspectorTab::Warp;
+        now += 0.3;
+        view.mouseMove({opTabPoint(InspectorTab::Unison).x + 1.0f, opTabPoint(InspectorTab::Unison).y}, {});
+        const bool still = layout.opTab == InspectorTab::Warp;
+        now += 0.25;
+        view.poll();
         const bool opened = layout.opTab == InspectorTab::Unison;
         view.mouseUp({600.0f, 328.0f}, {});
         view.poll();
-        check(opened && model.scopeOp == -1, "a dragged handle opens the tab it is held over, and the scope stops");
+        view.setClock([] {
+            return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        });
+        check(waits && still && opened && model.scopeOp == -1,
+              "a dragged handle opens the tab it is held over after half a second, passed over one not, and the "
+              "scope stops");
         model.live = before;
         click(view, opTabPoint(InspectorTab::Warp));
         click(view, scopeCycleButton(1));
@@ -13020,7 +17814,14 @@ void run(const std::filesystem::path &dir, float scale) {
         click(view, detail::kSyncButton.center());
         const bool synced = model.value(sync) == 1.0;
         view.mouseMove({600.0f, 328.0f}, {});
-        check(renderer.save(view, dir / "3w-warp-sync.png") && synced, "the NOTE switch turns note sync on");
+        // Its button an eighth note, not a word: the note's head, low and left of the middle, drawn in the lit ink
+        // over the lit face (read off the rendered pixels).
+        const Rect note = detail::kSyncButton;
+        const bool noteShot = renderer.save(view, dir / "3w-warp-sync.png");
+        const uint32_t head = noteShot ? renderer.pixel({note.center().x - 1.8f, note.center().y + 3.8f}) : 0u;
+        const uint32_t face = noteShot ? renderer.pixel({note.x + 4.0f, note.y + 4.0f}) : 0u;
+        check(noteShot && synced, "the NOTE switch turns note sync on");
+        check(head != 0u && face != 0u && head != face, "the NOTE switch shows an eighth note");
         view.undo(); // sync
         const bool syncUndone = model.value(sync) == 0.0;
         model.set(paramIndex(0, OpParam::Ratio), normFromRatio(1.0));
@@ -13231,7 +18032,8 @@ void run(const std::filesystem::path &dir, float scale) {
 
     // Fixed pitch: the keyboard on A's title row switches it, setting Freq and Mult to where the ratio put A4 in
     // one undo step. Freq and Mult take the Ratio readout's place (Mult stepping, 10 px up a step), and Pitch and
-    // Detune, dimmed, don't turn (read off the rendered pixels: the Pitch knob's column darkens).
+    // Detune, which move it from there, still turn, not dimmed (read off the rendered pixels: the Pitch knob's column
+    // as bright).
     {
         const Point kFixedSwitch = detail::kFixedSwitch.center();
         const Point pitchColumn{kPitchKnob.x, kPitchKnob.y - 0.5f * detail::kOpKnobD};
@@ -13264,6 +18066,21 @@ void run(const std::filesystem::path &dir, float scale) {
             view.undo();
             check(backspaced && deleted && model.value(mult) == 3.0,
                   "typing into Mult steps over its × whole, Backspace and Delete taking all of it");
+            // A word at a time: "1 0" typed, Ctrl+Left before the 0 and Ctrl+Right from the start there too, the
+            // space before it backspaced leaving 10.
+            bool wordwise = true;
+            for (View::Key key : {View::Key::WordLeft, View::Key::WordRight}) {
+                doubleClick(view, multNumber);
+                type(view, "1 0");
+                if (key == View::Key::WordRight)
+                    view.typeKey(View::Key::Home);
+                view.typeKey(key);
+                view.typeKey(View::Key::Backspace);
+                view.typeKey(View::Key::Enter);
+                wordwise = wordwise && model.value(mult) == 4.0;
+                view.undo();
+            }
+            check(wordwise && model.value(mult) == 3.0, "a typed value's caret steps a word at a time with Ctrl");
         }
         // Mult is a stepper, its field between Freq's knob and Pitch's less 4 px either side. At ×0.001 its number is
         // too long for - and + both: under the mouse on +, the + alone shows and the number moves off it, as it does
@@ -13287,12 +18104,11 @@ void run(const std::filesystem::path &dir, float scale) {
             view.poll();
             view.mouseMove({600.0f, 328.0f}, {});
             std::printf("      a long stepper number beside + at %d, beside - at %d\n", byPlus, byMinus);
-            check(shot && byPlus < 140 && byMinus < 140,
-                  "a stepper's number too long for - and + both moves off the one under the mouse");
+            checkFont(shot && byPlus < 140 && byMinus < 140,
+                      "a stepper's number too long for - and + both moves off the one under the mouse");
         }
-        // A source's handle held meanwhile rings the knobs it can be dropped on, Freq among them, but not the dimmed
-        // Pitch, which takes no drop (read off the rendered pixels: a strip across the top of each ring, with the
-        // handle held and after the drag was called off).
+        // A source's handle held meanwhile rings the knobs it can be dropped on, Freq and Pitch among them (read off the
+        // rendered pixels: a strip across the top of each ring, with the handle held and after the drag was called off).
         {
             const Point freqKnob{kMultKnob.x - 45.0f, kMultKnob.y};
             auto strip = [&](Point knob) {
@@ -13310,8 +18126,8 @@ void run(const std::filesystem::path &dir, float scale) {
             view.cancelDrag();
             view.mouseMove({600.0f, 328.0f}, {});
             const bool freeShot = renderer.save(view, dir / "3f-fixed-no-drag.png");
-            check(heldShot && freeShot && freqHeld != strip(freqKnob) && pitchHeld == strip(kPitchKnob),
-                  "a dimmed knob isn't ringed as a drop target");
+            check(heldShot && freeShot && freqHeld != strip(freqKnob) && pitchHeld != strip(kPitchKnob),
+                  "a fixed operator's Freq and Pitch are ringed as drop targets");
         }
         drag(view, kMultKnob, {kMultKnob.x, kMultKnob.y - 10.0f}); // Mult, in the readout's right half: x1 to x10
         const double pitch = model.value(paramIndex(0, OpParam::Transpose));
@@ -13322,14 +18138,15 @@ void run(const std::filesystem::path &dir, float scale) {
         view.mouseMove(kFixedSwitch, {});
         check(renderer.save(view, dir / "3f-fixed-tooltip.png"), "render the fixed switch's tooltip");
         const bool stepped = model.value(mult) == 4.0;
-        const bool still = model.value(paramIndex(0, OpParam::Transpose)) == pitch;
+        const bool turned = model.value(paramIndex(0, OpParam::Transpose)) != pitch;
+        view.undo(); // Pitch
         view.undo();
         const bool multBack = model.value(mult) == 3.0 && model.value(fixed) == 1.0;
         view.undo();
         std::printf("      A fixed at %.1f Hz (its ratio's at A4: %.1f); Pitch knob's column %d tracking, %d fixed\n",
                     fixedAt, tracked, lit, dim);
-        check(trackingShot && fixedShot && set && stepped && still && multBack && model.value(fixed) == 0.0 &&
-                  dim * 10 < lit * 7,
+        check(trackingShot && fixedShot && set && stepped && turned && multBack && model.value(fixed) == 0.0 &&
+                  dim * 10 > lit * 8,
               "the keyboard switch fixes an operator's pitch where its ratio was, its knobs becoming Freq and Mult");
         // The wheel over the switch does what a click does: up, it fixes the operator where its ratio was; up again,
         // nothing more; down, it follows the keyboard again.
@@ -13422,7 +18239,7 @@ void run(const std::filesystem::path &dir, float scale) {
     const bool refusedArrow = view.cursor() == CursorKind::Arrow;
     view.mouseMove(slopeItem(3), {});
     const bool pickHand = view.cursor() == CursorKind::Hand;
-    const Rect slopeList = detail::listMenu(detail::kFilterSlopeButton, kFilterSlopes);
+    const Rect slopeList = detail::listMenu(kSlopeRect, kFilterSlopes);
     view.mouseMove({slopeList.center().x, slopeList.y + 2.0f}, {});
     const bool edgeArrow = view.cursor() == CursorKind::Arrow;
     view.mouseMove({slopeList.center().x, slopeList.bottom() + 12.0f}, {});
@@ -13437,19 +18254,21 @@ void run(const std::filesystem::path &dir, float scale) {
     model.set(slope, kDefaultSlope);
     check(listShot && steep && gentle && bandListShot && refused && bandSteep,
           "the slope's list picks 6 to 24 dB, a band-pass's only 12 and 24");
-    // The type's list: every type with its icon before its name (read off the rendered pixels: a stroke in each row's
-    // icon box, brighter than the row's empty right end), Ladder picked from it and shown on its button, and the
-    // wheel over the button stepping the type, a run of notches one undo step, held at the list's ends.
+    // The type's list: the seven families, each with its icon before its name (read off the rendered pixels: a stroke
+    // in each row's icon box, brighter than the row's empty right end), and the High-pass picked from it; the Model
+    // list beside the slope's, a low-pass's four models, Ladder picked from it; a family picked keeping the model where
+    // it has it (Ladder's high-pass and band-pass), else taking its first; the wheel over the type's button stepping
+    // the family and over the Model button the model, a run of notches one undo step, held at the lists' ends.
     {
         const int type = paramIndex(0, FilterParam::Type);
-        constexpr int kTypes = static_cast<int>(FilterType::Count);
+        auto typeIs = [&](FilterType t) { return std::lround(model.value(type)) == static_cast<long>(t); };
         auto lit = [](uint32_t px) { return ((px >> 16 & 255) + (px >> 8 & 255) + (px & 255)) / 3; };
         click(view, kTypeButton);
         view.mouseMove({detail::kFilterTypeButton.x - 8.0f, detail::kFilterTypeButton.center().y}, {});
         const bool typeListShot = renderer.save(view, dir / "4c-type-list.png");
         bool icons = true;
-        for (int t = 0; t < kTypes; ++t) {
-            const Rect row = detail::listMenuItem(detail::kFilterTypeButton, kTypes, t);
+        for (int f = 0; f < detail::kFilterFamilies; ++f) {
+            const Rect row = detail::listMenuItem(detail::kFilterTypeButton, detail::kFilterFamilies, f);
             const Rect box = detail::filterTypeIconRect(row);
             uint32_t most = 0;
             for (float x = box.x; x <= box.right(); x += 1.0f)
@@ -13457,28 +18276,58 @@ void run(const std::filesystem::path &dir, float scale) {
                     most = std::max(most, lit(renderer.pixel({x, y})));
             const uint32_t empty = lit(renderer.pixel({row.right() - 6.0f, row.center().y}));
             if (most < empty + 40) {
-                std::printf("      type %d's icon: brightest %u, the row's end %u\n", t, most, empty);
+                std::printf("      family %d's icon: brightest %u, the row's end %u\n", f, most, empty);
                 icons = false;
             }
         }
-        click(view, typeItem(FilterType::Ladder));
-        const bool ladder = std::lround(model.value(type)) == static_cast<long>(FilterType::Ladder);
+        click(view, typeItem(detail::FilterFamily::HighPass));
+        const bool high = typeIs(FilterType::HighPass);
+        check(typeListShot && icons && high, "the type's list shows the seven families with their icons and picks one");
+        pickType(view, FilterType::LowPass);
+        click(view, kModelButton);
+        view.mouseMove(modelItem(FilterType::Diode), {});
+        const bool modelListShot = renderer.save(view, dir / "4c-model-list.png");
+        click(view, modelItem(FilterType::Ladder));
+        const bool ladder = typeIs(FilterType::Ladder);
+        view.mouseMove({detail::kFilterTypeButton.x - 8.0f, detail::kFilterTypeButton.center().y}, {});
         const bool ladderShot = renderer.save(view, dir / "4d-type-ladder.png");
-        view.wheel(kTypeButton, -1.0f, {});
-        view.wheel(kTypeButton, -1.0f, {});
-        const bool stepped = std::lround(model.value(type)) == static_cast<long>(FilterType::Notch);
-        view.undo();
-        const bool undone = std::lround(model.value(type)) == static_cast<long>(FilterType::Ladder);
-        pickType(view, FilterType::Morph); // the last in the list
+        click(view, kTypeButton);
+        click(view, typeItem(detail::FilterFamily::HighPass));
+        const bool keptHigh = typeIs(FilterType::LadderHigh);
+        renderer.save(view, dir / "4d-type-ladder-high.png");
+        click(view, kTypeButton);
+        click(view, typeItem(detail::FilterFamily::BandPass));
+        const bool keptBand = typeIs(FilterType::LadderBand);
+        renderer.save(view, dir / "4d-type-ladder-band.png");
+        click(view, kTypeButton);
+        click(view, typeItem(detail::FilterFamily::Notch));
+        const bool notch = typeIs(FilterType::Notch);
+        click(view, kTypeButton);
+        click(view, typeItem(detail::FilterFamily::LowPass));
+        const bool first = typeIs(FilterType::LowPass);
+        check(modelListShot && ladder && ladderShot && keptHigh && keptBand && notch && first,
+              "the Model list picks a low-pass's model, and a family picked keeps the model where it has it");
+        pickType(view, FilterType::Ladder);
         view.wheel(kTypeButton, 1.0f, {});
-        const bool held = std::lround(model.value(type)) == static_cast<long>(FilterType::Morph);
+        view.wheel(kTypeButton, 1.0f, {});
+        const bool stepped = typeIs(FilterType::LadderBand);
+        view.undo();
+        const bool undone = typeIs(FilterType::Ladder);
+        view.wheel(kModelButton, 1.0f, {});
+        const bool diode = typeIs(FilterType::Diode);
+        view.wheel(kModelButton, 1.0f, {});
+        view.wheel(kModelButton, 1.0f, {});
+        const bool modelHeld = typeIs(FilterType::SallenKeyLow);
+        pickType(view, FilterType::Morph); // the last family in the list
+        view.wheel(kTypeButton, 1.0f, {});
+        const bool held = typeIs(FilterType::Morph);
         model.set(type, static_cast<double>(FilterType::LowPass));
-        check(typeListShot && icons && ladder && ladderShot && stepped && undone && held,
-              "the type's list shows each type with its icon and picks Ladder, and the wheel steps it");
-        // Its arrows: back from the first type round to the last, on round to the first again and on to the second,
-        // each click an undo step; the arrow under the mouse lit (read off the rendered pixels, in its corner, clear
-        // of its glyph).
-        const Rect button = detail::kFilterTypeButton;
+        check(stepped && undone && diode && modelHeld && held,
+              "the wheel steps the family over the type's button and the model over the Model button");
+        // Its arrows: back from the first family round to the last, on round to the first again and on to the
+        // second, each click an undo step; the arrow under the mouse lit (read off the rendered pixels, in its corner,
+        // clear of its glyph).
+        const Rect button = detail::filterTypeButton();
         const Rect next = detail::listStepButton(button, 1);
         const Point corner{next.x + 2.5f, next.y + 3.0f};
         view.mouseMove({button.x - 8.0f, button.center().y}, {});
@@ -13488,27 +18337,25 @@ void run(const std::filesystem::path &dir, float scale) {
         const bool stepsShot = renderer.save(view, dir / "4e-type-steps-hover.png");
         const uint32_t hovered = lit(renderer.pixel(corner));
         click(view, listStep(button, -1));
-        const bool wrapped = std::lround(model.value(type)) == static_cast<long>(kTypes - 1);
+        const bool wrapped = typeIs(FilterType::Morph);
         click(view, listStep(button, 1));
-        const bool round = std::lround(model.value(type)) == static_cast<long>(FilterType::LowPass);
+        const bool round = typeIs(FilterType::LowPass);
         click(view, listStep(button, 1));
-        const bool on = std::lround(model.value(type)) == static_cast<long>(FilterType::HighPass);
+        const bool on = typeIs(FilterType::HighPass);
         view.undo();
-        const bool stepUndone = std::lround(model.value(type)) == static_cast<long>(FilterType::LowPass);
+        const bool stepUndone = typeIs(FilterType::LowPass);
         view.undo();
         // Clicked quickly, the second click comes as a double-click (as Windows sends it): a step all the same.
         model.set(type, static_cast<double>(FilterType::LowPass));
         click(view, listStep(button, 1));
         view.doubleClick(listStep(button, 1), {});
         view.mouseUp(listStep(button, 1), {});
-        const bool quick = std::lround(model.value(type)) == static_cast<long>(FilterType::BandPass);
-        model.set(type, static_cast<double>(kTypes - 1));
+        const bool quick = typeIs(FilterType::BandPass);
         if (hovered <= idle + 8)
             std::printf("      the arrow's corner: %u idle, %u under the mouse\n", idle, hovered);
-        check(stepsShot && hovered > idle + 8 && wrapped && round && on && stepUndone && quick &&
-                  std::lround(model.value(type)) == static_cast<long>(kTypes - 1),
-              "the arrows in a filter's type list step it round the list's ends, undoably, lit under the mouse, and a "
-              "quick second click steps again");
+        check(stepsShot && hovered > idle + 8 && wrapped && round && on && stepUndone && quick,
+              "the arrows in a filter's type list step its family round the list's ends, undoably, lit under the "
+              "mouse, and a quick second click steps again");
         model.set(type, static_cast<double>(FilterType::LowPass));
     }
     // A morph's slope's list and notch switch, side by side where the slope's list is: 24 dB picked from the list
@@ -13518,8 +18365,8 @@ void run(const std::filesystem::path &dir, float scale) {
         const int type = paramIndex(0, FilterParam::Type), mode = paramIndex(0, FilterParam::MorphMode),
                   morph = paramIndex(0, FilterParam::Morph), vowel = paramIndex(0, FilterParam::Vowel),
                   slopeIndex = paramIndex(0, FilterParam::Slope);
-        const Rect slopeButton = detail::morphSlopeButton(detail::kFilterDisplay);
-        const Point notchButton = detail::morphNotchButton(detail::kFilterDisplay).center();
+        const Rect slopeButton = detail::filterRowSlopeButton();
+        const Point notchButton = detail::filterRowModelButton().center();
         pickType(view, FilterType::Morph);
         click(view, slopeButton.center());
         view.mouseMove(detail::listMenuItem(slopeButton, kFilterSlopes, 3).center(), {});
@@ -13562,7 +18409,7 @@ void run(const std::filesystem::path &dir, float scale) {
     // the response, lifting it past the cutoff (read off the rendered pixels), and undone it is all filter again.
     {
         const int mix = paramIndex(0, FilterParam::Mix);
-        const Point mixKnob = ins(884.0f + 34.0f + 4.0f * 58.0f, 242.0f);
+        const Point mixKnob = ins(884.0f + 34.0f + 4.0f * 58.0f, 334.0f);
         // The display's right half, well past the cutoff, where the response lifts.
         auto pastCutoff = [&] {
             std::vector<uint32_t> pixels;
@@ -13642,7 +18489,7 @@ void run(const std::filesystem::path &dir, float scale) {
     // rendered pixels: C3's key, clear of its name and the black keys).
     {
         const Point c3{detail::kKeys.x + (24 / 12 * 7) * detail::kWhiteW + 4.0f,
-                       detail::keyboardTop(false) + detail::kKeys.y + detail::kKeys.h - 4.0f};
+                       detail::keyboardTop() + detail::kKeys.y + detail::kKeys.h - 4.0f};
         renderer.save(view, dir / "5-keys-off.png");
         const uint32_t off = renderer.pixel(c3);
         for (int key : {48, 52, 55})
@@ -13707,11 +18554,18 @@ void run(const std::filesystem::path &dir, float scale) {
     click(view, kRoutingTab);
     check(layout.view == RoutingView::Graph, "the Routing tab switches back to the graph");
 
-    // Right-click an operator to switch it off; it leaves the graph and its tab dims.
-    const auto nodeMenu = view.contextMenu(nodeCenter(layout, 5));
-    if (!nodeMenu.empty())
-        view.menuCommand(nodeMenu.front().command);
+    // Right-click an operator to switch it off; still wired into E, it shows dim, its tab dims, and its menu's Hide
+    // docks it under OUT.
+    auto menuEntry = [&](int node, const std::string &label) {
+        for (const MenuItem &item : view.contextMenu(nodeCenter(layout, node)))
+            if (item.label == label)
+                return item.command;
+        return -1;
+    };
+    view.menuCommand(menuEntry(5, trf(Str::MenuSwitchOff, {detail::nodeTitle(5)})));
     check(model.value(paramIndex(5, OpParam::Enabled)) == 0.0, "an operator's menu switches it off");
+    renderer.save(view, dir / "7-switched-off-dim.png");
+    view.menuCommand(menuEntry(5, trf(Str::MenuHideNode, {detail::nodeTitle(5)})));
     // F and the shapers, which are off, wait docked under OUT as dashed ghosts (F hovered here).
     const Point ghostF = ghostOf(model, 5);
     view.mouseMove(ghostF, {});
@@ -13720,12 +18574,15 @@ void run(const std::filesystem::path &dir, float scale) {
     click(view, kOpFTab);
     check(model.value(paramIndex(5, OpParam::Enabled)) == 1.0 && layout.selectedNode == 5,
           "clicking a switched-off operator's tab switches it on and selects it");
+    check(layout.hiddenNodes == 0, "an operator switched on is no longer hidden from the graph");
     model.set(paramIndex(5, OpParam::Enabled), 0.0);
+    model.ui.hiddenNodes |= 1u << 5; // hidden again, as its menu hides it
     model.ui.selectedNode = selectedBefore;
     click(view, ghostF);
     check(model.value(paramIndex(5, OpParam::Enabled)) == 1.0 && layout.selectedNode == 5,
           "an operator's ghost in the graph switches it on and selects it");
     model.set(paramIndex(5, OpParam::Enabled), 0.0);
+    model.ui.hiddenNodes |= 1u << 5; // docked again, out of the way
     model.ui.selectedNode = selectedBefore;
 
     // Shaper 1: switch it on with its tab, send A into it by dragging A's port, then run it onto B, into F1 and onto
@@ -13881,26 +18738,26 @@ void run(const std::filesystem::path &dir, float scale) {
     };
     const bool phaseShot = renderer.save(view, dir / "4c-lfo-phase.png");
     const uint32_t tickThen = brightness(tick), arcThen = brightness(arc);
-    click(view, freeToggle(0));
+    pickLfoClock(view, 0, LfoClock::Free);
     view.mouseMove({400.0f, 328.0f}, {});
     const bool freeShot = renderer.save(view, dir / "4d-lfo-phase-free.png");
     const bool faint = brightness(tick) < tickThen && brightness(arc) < arcThen;
-    click(view, retriggerToggle(0));
+    pickLfoClock(view, 0, LfoClock::Retrigger);
     check(std::abs(model.value(phase) - 0.25) < 1e-6 && phaseShot && freeShot && faint &&
               model.value(paramIndex(0, SourceParam::Free)) == 0.0,
           "an LFO's Phase knob sets its start, marked on its display, and goes faint while the LFO is free");
     // Anchored to the host's transport, its Phase is where it stood at the song's start: the knob and the tick stay
     // as they were (read off the rendered pixels).
     const int anchor = paramIndex(0, SourceParam::Anchor);
-    click(view, anchorToggle(0));
+    pickLfoClock(view, 0, LfoClock::Anchor);
     view.mouseMove({400.0f, 328.0f}, {});
     const bool anchorShot = renderer.save(view, dir / "4e-lfo-anchor.png");
     const uint32_t tickNow = brightness(tick), arcNow = brightness(arc);
     std::printf("      anchored: Phase tick %u (was %u), arc %u (was %u)\n", tickNow, tickThen, arcNow, arcThen);
-    view.mouseMove(anchorToggle(0), {});
+    view.mouseMove(lfoClockPoint(0), {});
     const bool tipShot = renderer.save(view, dir / "4f-lfo-anchor-tip.png");
     const bool anchored = model.value(anchor) == 1.0;
-    click(view, retriggerToggle(0));
+    pickLfoClock(view, 0, LfoClock::Retrigger);
     check(anchorShot && tipShot && anchored && tickNow == tickThen && arcNow == arcThen && model.value(anchor) == 0.0,
           "an anchored LFO keeps its Phase in use");
     model.set(phase, 0.0);
@@ -13961,20 +18818,39 @@ void run(const std::filesystem::path &dir, float scale) {
     {
         const Rect button{fxCardX(model, 3) + 14.0f, 180.0f + 44.0f, fxCardW(model, 3) - 28.0f, 22.0f};
         click(view, button.center());
-        click(view, detail::listMenuItem(button, static_cast<int>(FilterType::Count), static_cast<int>(FilterType::Comb))
+        click(view, detail::listMenuItem(button, detail::kFilterFamilies, static_cast<int>(detail::FilterFamily::Comb))
                         .center());
     }
     check(std::lround(model.value(paramIndex(3, FxParam::FilterType))) == static_cast<long>(FilterType::Comb),
           "the filter card's type list picks the filter type");
     {
-        // Its arrows step the type, back to the type before Comb and on again.
+        // Its arrows step the family, back to the Notch before Comb and on again.
         const Rect button{fxCardX(model, 3) + 14.0f, 180.0f + 44.0f, fxCardW(model, 3) - 28.0f, 22.0f};
         const int type = paramIndex(3, FxParam::FilterType);
         click(view, listStep(button, -1));
-        const bool back = std::lround(model.value(type)) == static_cast<long>(FilterType::Comb) - 1;
+        const bool back = std::lround(model.value(type)) == static_cast<long>(FilterType::Notch);
         click(view, listStep(button, 1));
         check(back && std::lround(model.value(type)) == static_cast<long>(FilterType::Comb),
               "the arrows in the filter card's type list step the type");
+        // A low-pass's Model button beside its slope's, short and without arrows: its list picks Diode, its button
+        // reading DIO (its slope's list then beside it).
+        model.set(type, static_cast<double>(FilterType::LowPass));
+        const Rect card{fxCardX(model, 3), 180.0f, fxCardW(model, 3), 300.0f};
+        const Rect display = detail::fxDisplayIn(card, FxType::Filter);
+        const Rect modelButton = detail::filterModelButton(display, true);
+        click(view, modelButton.center());
+        view.mouseMove(detail::listMenuItem(detail::filterModelMenuButton(modelButton), 4, 2).center(), {});
+        const bool cardModelShot = renderer.save(view, dir / "27-fx-filter-model-list.png");
+        click(view, detail::listMenuItem(detail::filterModelMenuButton(modelButton), 4, 2).center());
+        const bool diode = std::lround(model.value(type)) == static_cast<long>(FilterType::Diode);
+        // Where an arrow would be, a click opens its list and another closes it, the model left as it is.
+        click(view, listStep(modelButton, -1));
+        click(view, listStep(modelButton, -1));
+        const bool noArrows = std::lround(model.value(type)) == static_cast<long>(FilterType::Diode);
+        renderer.save(view, dir / "27-fx-filter-model.png");
+        model.set(type, static_cast<double>(FilterType::Comb));
+        check(cardModelShot && diode && noArrows,
+              "the filter card's Model button, without arrows, picks a low-pass's model from its list");
     }
 
     // The parametric EQ's first band: dragging its handle 30 px up is +10 dB.
@@ -14111,25 +18987,50 @@ void run(const std::filesystem::path &dir, float scale) {
               "the arrows in the shaper card's curve list step the curve along the list");
     }
     {
-        // The Stack curve, before Custom in the list, puts its Stack knob after Drive, four knobs across the card:
-        // dragged up, it runs more stages, whole ones, undoably, the display drawing the stages' curve.
+        // The Stack curve, before Custom in the list, puts its Stack stepper right of LINK, the two centered together
+        // under the display (LINK moving left for it), the four knobs staying: its + runs a stage more, each click an
+        // undo step, and dragged up its number runs more stages, whole ones, the display drawing the stages' curve.
+        const Rect card{fxCardX(model, 0), 180.0f, fxCardW(model, 0), 300.0f};
         click(view, clipButton);
         click(view, clipItem(ClipMode::Stack));
         const bool picked =
             std::lround(model.value(paramIndex(0, FxParam::ShaperMode))) == static_cast<long>(ClipMode::Stack);
         const int stack = paramIndex(0, FxParam::ShaperStack);
-        const Point knob{fxCardX(model, 0) + fxCardW(model, 0) / 4.0f * 1.5f, 180.0f + 240.0f};
-        drag(view, knob, {knob.x, knob.y - 40.0f});
+        const Rect link = detail::clipLinkButton(card, false, true);
+        const Point center = detail::clipStackCenter(card);
+        // Its field: as high as LINK and level with it, 56 px wide from 6 px right of it, the pair centered.
+        const Rect well{link.right() + 6.0f, link.y, 56.0f, link.h};
+        const bool centered = std::abs((link.x + well.right()) * 0.5f - (card.x + card.w * 0.5f)) < 0.5f &&
+                              std::abs(well.center().x - center.x) < 0.5f;
+        const Point plus{well.right() - 7.0f, well.y + 7.0f};
+        click(view, plus);
+        const bool one = model.value(stack) == 2.0;
+        view.mouseMove({plus.x, plus.y + 300.0f}, {}); // away, so the second click isn't a double-click
+        click(view, plus);
+        const bool two = model.value(stack) == 3.0;
+        view.undo();
+        const bool undoneOne = model.value(stack) == 2.0;
+        view.undo();
+        const bool undoneBoth = model.value(stack) == 1.0;
+        const Point number = well.center();
+        drag(view, number, {number.x, number.y - 40.0f});
         const double stacked = model.value(stack);
-        view.mouseMove(knob, {});
+        view.mouseMove(plus, {});
         const bool shot = renderer.save(view, dir / "8e-clip-stack.png");
         view.undo();
         const bool undone = model.value(stack) == 1.0;
+        // LINK still takes its clicks beside it.
+        click(view, link.center());
+        const bool unlinked = model.value(paramIndex(0, FxParam::ShaperLink)) == 0.0;
+        view.undo();
         click(view, clipButton);
         click(view, clipItem(ClipMode::Asymmetric));
-        check(picked && stacked > 1.0 && stacked == std::round(stacked) && shot && undone &&
+        check(picked && centered && one && two && undoneOne && undoneBoth && unlinked,
+              "the shaper effect's Stack curve shows its Stack stepper right of LINK, centered together, its + an undo "
+              "step a click");
+        check(stacked > 1.0 && stacked == std::round(stacked) && shot && undone &&
                   std::lround(model.value(paramIndex(0, FxParam::ShaperMode))) == static_cast<long>(ClipMode::Asymmetric),
-              "the shaper effect's Stack curve shows its Stack knob after Drive, which turns in whole stages");
+              "the shaper effect's Stack stepper, dragged up, runs more stages, whole ones, undoably");
     }
     // Custom draws the curve in the card, to edit right there: its plot is the display less 8 px all round
     // (the card less 44 px across, 100 down), the full swing 6 px short of its edges. A double-click adds a point, a
@@ -14162,7 +19063,25 @@ void run(const std::filesystem::path &dir, float scale) {
     view.mouseMove(clipAt(0.3, -0.5), {});
     check(renderer.save(view, dir / "8c-clip-curve.png"), "render the shaper's big curve editor");
     {
-        // Snap, in its title row, snaps a dragged point to the grid without Ctrl.
+        // Under its plot, left of the grid's controls, how to edit it, in two lines where one doesn't fit, clear of
+        // GRID: the strip before that label (x 614 to 622, the hint ending at 612) as bare as with a point's readout,
+        // which is short (read off the rendered pixels).
+        auto strip = [&] {
+            std::vector<uint32_t> pixels;
+            for (float y = 470.0f; y <= 498.0f; y += 1.0f)
+                for (float x = 614.0f; x <= 622.0f; x += 1.0f)
+                    pixels.push_back(renderer.pixel({x, y}));
+            return pixels;
+        };
+        const std::vector<uint32_t> readout = strip();
+        view.mouseMove({600.0f, 160.0f}, {}); // off the points: the hint
+        const bool hintShot = renderer.save(view, dir / "8c-clip-curve-hint.png");
+        check(hintShot && strip() == readout,
+              "a shaper's big curve editor's hint stays clear of the grid's label (read off the rendered pixels)");
+    }
+    {
+        // Snap, in its title row, snaps a dragged point to the grid without Ctrl (16 across).
+        model.layout().shapeGridX = 16;
         click(view, {742.0f, 152.0f});
         drag(view, clipAt(0.3, -0.5), clipAt(0.33, -0.45));
         const double x = model.value(shapeFieldIndex(clipCurveCountIndex(0), 1, PointField::X));
@@ -14301,7 +19220,7 @@ void run(const std::filesystem::path &dir, float scale) {
 
     // A new Env 2 onto the delay's Mix knob; the delay leads the chain now.
     addSource(view, SourceType::Env);
-    drag(view, sourceHandle(3), fxKnob(model, 0, 2, 3, 266.0f));
+    drag(view, sourceHandle(3), fxKnob(model, 0, 3, 4, 266.0f));
     check(slotTarget(model.value(slotTargetIndex(3, 0))) == paramIndex(1, FxParam::DelayMix),
           "an envelope can modulate an effect knob");
 
@@ -14437,6 +19356,7 @@ void run(const std::filesystem::path &dir, float scale) {
     // starts beside the first one's end, the shape jumping there. Redrawing the first keeps the next one's start,
     // and a quick second Alt+click there (a double-click) leaves it as it is, adding no point.
     {
+        model.layout().shapeGridX = 16; // columns clear of the point at 0.4
         const double column = 1.0 / model.layout().shapeGridX;
         auto roughly = [](double a, double b) { return std::abs(a - b) < 0.01; };
         auto pointIs = [&](int point, double x, double y) {
@@ -14527,7 +19447,7 @@ void run(const std::filesystem::path &dir, float scale) {
     check(renderer.save(view, dir / "11b-sources-between.png"), "render the source cards between places");
     view.wheel({60.0f, 541.0f}, 10.0f, {});
     // While a dialog is open, the wheel scrolls nothing behind it: closed again, the first card is where it was.
-    click(view, kSettingsButton);
+    clickMenu(view, kMenuSettings);
     view.wheel({60.0f, 541.0f}, -10.0f, {});
     click(view, {20.0f, 328.0f}); // around the dialog, which only closes it
     click(view, sourcePower(0));
@@ -14624,7 +19544,7 @@ void run(const std::filesystem::path &dir, float scale) {
     check(renderer.save(view, dir / "11-sources.png"), "render six sources, scrolled");
 
     // A source with modulations has the button that shows them in MODS, counting them, under its display.
-    view.wheel(kSourcesToggle, 10.0f, {}); // the first card back in view
+    view.wheel(kModTitle, 10.0f, {}); // the first card back in view
     for (int k = 0; k < 5; ++k) {
         model.set(slotTargetIndex(0, kSlots - 1 - k), slotTargetValue(paramIndex(k, OpParam::Phase)));
         model.set(slotAmountIndex(0, kSlots - 1 - k), 0.1 * (k + 1));
@@ -14632,29 +19552,44 @@ void run(const std::filesystem::path &dir, float scale) {
     view.mouseMove({400.0f, 328.0f}, {});
     check(renderer.save(view, dir / "11c-card-mods.png"), "render a card counting its modulations");
 
-    // Up to 16: then the add buttons go.
+    // Up to 32: then the add buttons go. The row scrolls on to the last place's card.
     for (int n = static_cast<int>(shown(model).size()); n < kMaxSources; ++n)
         addSource(view, n % 2 ? SourceType::Env : SourceType::Lfo);
-    check(shown(model).size() == static_cast<size_t>(kMaxSources), "the panel holds 16 sources");
+    std::vector<int> full = shown(model);
+    std::sort(full.begin(), full.end());
+    check(shown(model).size() == static_cast<size_t>(kMaxSources) && full.back() == kMaxSources - 1 &&
+              model.value(paramIndex(kMaxSources - 1, SourceParam::Type)) != static_cast<double>(SourceType::None),
+          "the panel holds 32 sources, every place taken");
     view.mouseMove({400.0f, 328.0f}, {});
-    check(renderer.save(view, dir / "12-sources-full.png"), "render 16 sources");
+    check(renderer.save(view, dir / "12-sources-full.png"), "render 32 sources");
+    for (int k = 0; k < kMaxSources; ++k)
+        view.wheel(kModTitle, -10.0f, {}); // on to the row's end
+    view.mouseMove({400.0f, 328.0f}, {});
+    check(renderer.save(view, dir / "12b-sources-full-end.png"), "render 32 sources, scrolled to the last");
 
-    // Collapsed, the modulation panel keeps its title row and the editor gets shorter.
-    const float open = view.height();
-    click(view, kSourcesToggle);
-    check(layout.sourcesCollapsed && view.height() == open - 216.0f, "the toggle collapses the modulation panel");
-    view.mouseMove({400.0f, 328.0f}, {});
-    check(renderer.save(view, dir / "13-collapsed.png"), "render the collapsed modulation panel");
-    click(view, kSourcesToggle);
-    check(!layout.sourcesCollapsed && view.height() == open, "the toggle opens the panel again");
+    // The SEQ view covers the modulation panel, as tall as the editor was: its cards take no clicks, and its title
+    // none either.
+    {
+        const float open = view.height();
+        const double on = model.value(sourceEnabledIndex(0));
+        click(view, detail::kViewTabs[static_cast<int>(RoutingView::Seq)].center());
+        click(view, sourcePower(0));
+        view.mouseMove({400.0f, 328.0f}, {});
+        const bool seqShot = renderer.save(view, dir / "13-seq-over-sources.png");
+        const bool covered = model.value(sourceEnabledIndex(0)) == on && view.height() == open;
+        click(view, kRoutingTab);
+        click(view, kModTitle);
+        check(seqShot && covered && view.height() == open && model.value(sourceEnabledIndex(0)) == on,
+              "the SEQ view covers the modulation panel, whose title takes no click");
+    }
 
     // Init and Load ask before throwing away a changed patch; Save As never asks.
     const Rect confirm{420.0f, std::round((view.height() - 150.0f) * 0.5f), 360.0f, 150.0f};
     const Point cancel{confirm.x + 170.0f + 40.0f, confirm.bottom() - 38.0f};
     const Point ok{confirm.right() - 64.0f, confirm.bottom() - 38.0f};
     click(view, kInitButton);
-    click(view, kSourcesToggle); // around the dialog: cancels it
-    check(model.resets == 1 && !layout.sourcesCollapsed, "a click around the confirm dialog cancels it");
+    click(view, kModTitle); // around the dialog: cancels it
+    check(model.resets == 1, "a click around the confirm dialog cancels it");
     click(view, kInitButton);
     view.mouseMove(ok, {});
     check(renderer.save(view, dir / "15-confirm.png"), "render the confirm dialog");
@@ -14663,6 +19598,50 @@ void run(const std::filesystem::path &dir, float scale) {
     click(view, kInitButton);
     click(view, ok);
     check(model.resets == 2, "the dialog's Init button resets the changed patch");
+    // The overflow menu after Init and Save: its button lit while it is open, its rows Init, Load, Save and Save As
+    // with their icons, then Settings after a line; the mouse lighting a row; a click around it and Escape closing it,
+    // a click on its button again too; and its Init asking first as Init's button does.
+    model.setPreset(model.presetFile(), true); // changed again
+    click(view, kMoreButton);
+    view.mouseMove(detail::moreMenuItem(kMenuLoad).center(), {});
+    const bool menuShot = view.moreMenuShown() && renderer.save(view, dir / "15f-more-menu.png");
+    const uint32_t rowLit = renderer.pixel({detail::moreMenuItem(kMenuLoad).right() - 8.0f,
+                                            detail::moreMenuItem(kMenuLoad).center().y});
+    const uint32_t rowPlain = renderer.pixel({detail::moreMenuItem(kMenuSettings).right() - 8.0f,
+                                              detail::moreMenuItem(kMenuSettings).center().y});
+    // The separator before the user manual and Settings stands out from the menu's face (read off the rendered pixels: its channels
+    // together at least 36 apart from the face's 3 px above it, three times the border's 12 it had).
+    const float separatorY = detail::moreMenuItem(kMenuManual).y - detail::kMoreLineH * 0.5f - 0.5f;
+    const float separatorX = detail::moreMenu().center().x;
+    const uint32_t separator = renderer.pixel({separatorX, separatorY});
+    const uint32_t menuFace = renderer.pixel({separatorX, separatorY - 3.0f});
+    int separatorContrast = 0;
+    for (int shift : {0, 8, 16})
+        separatorContrast += std::abs(static_cast<int>(separator >> shift & 255) - static_cast<int>(menuFace >> shift & 255));
+    std::printf("      the overflow menu's separator %d apart from its face\n", separatorContrast);
+    click(view, kModTitle);
+    const bool aroundCloses = !view.moreMenuShown();
+    click(view, kMoreButton);
+    const bool escapeCloses = view.moreMenuShown() && view.dialogKey(View::Key::Escape) && !view.moreMenuShown();
+    click(view, kMoreButton);
+    click(view, kMoreButton);
+    const bool buttonCloses = !view.moreMenuShown();
+    // Its User manual opens the manual in the web browser, the menu closing, the patch left alone.
+    const int manualsBefore = model.manualOpens;
+    clickMenu(view, kMenuManual);
+    const bool manualOpened = model.manualOpens == manualsBefore + 1 && !view.moreMenuShown() && !view.dialogOpen();
+    model.manualOpens = manualsBefore;
+    clickMenu(view, kMenuInit);
+    const bool menuAsks = view.confirmShown() && model.resets == 2;
+    click(view, cancel);
+    check(menuShot && rowLit != rowPlain && separatorContrast >= 36 && aroundCloses && escapeCloses && buttonCloses &&
+              manualOpened && menuAsks && model.resets == 2 && !view.moreMenuShown(),
+          "the overflow menu opens and closes by its button, a click around it and Escape, a separator before its "
+          "User manual and Settings, its User manual opening the manual, and its Init asks first");
+    clickMenu(view, kMenuInit);
+    click(view, ok);
+    check(model.resets == 3, "the overflow menu's Init resets the changed patch once asked");
+    model.resets = 2;
     // Save As, and Save on a preset it can't write over, open the Save dialog (counted as a save here, and closed
     // again), where the plugin has files.
     auto presetClick = [&](Point p) {
@@ -14672,34 +19651,70 @@ void run(const std::filesystem::path &dir, float scale) {
             view.typeKey(View::Key::Escape);
         }
     };
+    auto presetMenu = [&](int item) { // as presetClick(), from the overflow menu
+        clickMenu(view, item);
+        if (view.saveShown()) {
+            ++model.saves;
+            view.typeKey(View::Key::Escape);
+        }
+    };
     // A file still to be picked goes unsaid, so the dialog before one loads is a line shorter: a click just above
     // where the longer one ends falls outside it and cancels, and Save then gets its click.
     const Rect shorter{420.0f, std::round((view.height() - 132.0f) * 0.5f), 360.0f, 132.0f};
-    click(view, kLoadButton);
+    clickMenu(view, kMenuLoad);
     view.mouseMove({shorter.right() - 64.0f, shorter.bottom() - 38.0f}, {});
     const bool fileConfirm = renderer.save(view, dir / "15a-confirm-file.png");
     click(view, {confirm.x + 40.0f, confirm.bottom() - 4.0f});
-    presetClick(kSaveAsButton);
+    presetMenu(kMenuSaveAs);
     check(fileConfirm && model.loads == 1 && model.saves == 1, "the dialog before a file loads is a line shorter");
-    click(view, kLoadButton);
+    clickMenu(view, kMenuLoad);
     click(view, {shorter.right() - 64.0f, shorter.bottom() - 38.0f});
     check(model.loads == 2 && model.saves == 1, "Load asks first, Save As goes ahead");
-    view.mouseMove(kSaveAsButton, {});
+    // Import sysex asks first too while the patch has changed (its file still to be picked, so the shorter
+    // dialog), and on an unchanged patch opens its dialog at once, Load's left alone.
+    clickMenu(view, kMenuImport);
+    const bool importAsks = view.confirmShown() && model.sysexImports == 0;
+    click(view, {shorter.right() - 64.0f, shorter.bottom() - 38.0f});
+    const bool importAsked = model.imports == 1 && !view.confirmShown();
+    const bool importChanged = model.patchEdited();
+    model.setPreset(model.presetFile());
+    clickMenu(view, kMenuImport);
+    std::printf("      Import sysex asking first %d, then going ahead %d, unchanged at once %d\n", importAsks,
+                importAsked, model.imports == 2);
+    check(importAsks && importAsked && importChanged && model.imports == 2 && !view.confirmShown() &&
+              model.loads == 2,
+          "the overflow menu's Import sysex asks first while the patch has changed, as Load does");
+    model.setPreset(model.presetFile(), true);
+    view.mouseMove(kMoreButton, {});
     check(renderer.save(view, dir / "15b-toolbar.png"), "render the preset icons with a tooltip");
 
     // Save writes the patch over its preset's file, asking first, and only while the patch has changed. A Save As
     // clicked after it shows whether a dialog took the click instead (its backdrop cancelling it).
     const std::wstring presetBefore = model.presetFile();
     const bool editedBefore = model.patchEdited();
-    model.setPreset(L"Bell"); // unchanged: Save is greyed out and does nothing
+    model.setPreset(L"Bell"); // unchanged: Save is greyed out, on the bar and in the menu, and does nothing
     presetClick(kSaveButton);
-    presetClick(kSaveAsButton);
+    presetMenu(kMenuSave);
+    presetMenu(kMenuSaveAs);
     view.mouseMove(kSaveButton, {});
     const bool unchangedShot = renderer.save(view, dir / "15c-save-unchanged.png");
     const uint32_t greyed = renderer.pixel({kSaveButton.x - 6.5f, kSaveButton.y}); // the disk's left edge
-    const uint32_t lit = renderer.pixel({kSaveAsButton.x - 6.5f, kSaveAsButton.y});
-    check(unchangedShot && model.writes == 0 && model.saves == 2 && greyed != lit,
-          "Save is greyed out and does nothing while the preset is unchanged");
+    // In the menu, the Save row greyed out next to Save As's (their disks' left edges, read off the rendered pixels).
+    click(view, kMoreButton);
+    view.mouseMove({0.0f, 0.0f}, {});
+    const Point saveRowDisk{detail::moreMenuItem(kMenuSave).x + 17.0f - 6.5f, detail::moreMenuItem(kMenuSave).center().y};
+    const Point saveAsRowDisk{detail::moreMenuItem(kMenuSaveAs).x + 17.0f - 6.5f,
+                              detail::moreMenuItem(kMenuSaveAs).center().y};
+    const bool menuGreyShot = renderer.save(view, dir / "15c-menu-save-unchanged.png");
+    const bool rowGreyed = renderer.pixel(saveRowDisk) != renderer.pixel(saveAsRowDisk);
+    click(view, kModTitle);
+    model.setPreset(L"Bell", true);
+    view.mouseMove({0.0f, 0.0f}, {});
+    renderer.save(view, dir / "15c-save-changed.png");
+    const uint32_t lit = renderer.pixel({kSaveButton.x - 6.5f, kSaveButton.y});
+    model.setPreset(L"Bell");
+    check(unchangedShot && menuGreyShot && rowGreyed && model.writes == 0 && model.saves == 2 && greyed != lit,
+          "Save is greyed out, on the bar and in the overflow menu, and does nothing while the preset is unchanged");
     // Its dialog has one line, so it is the shorter one.
     const Point overwriteOk{shorter.right() - 64.0f, shorter.bottom() - 38.0f};
     const Point overwriteCancel{shorter.x + 170.0f + 40.0f, shorter.bottom() - 38.0f};
@@ -14709,7 +19724,7 @@ void run(const std::filesystem::path &dir, float scale) {
     const bool overwriteShot = renderer.save(view, dir / "15d-confirm-overwrite.png");
     click(view, overwriteCancel);
     check(overwriteShot && model.writes == 0 && model.patchEdited(), "Save asks before overwriting, and Cancel keeps it");
-    presetClick(kSaveButton);
+    presetMenu(kMenuSave); // the menu's Save asks too
     click(view, overwriteOk);
     check(model.writes == 1 && model.written == L"Bell" && !model.patchEdited() && model.saves == 2,
           "Overwrite writes the patch over the preset's file, which is then unchanged");
@@ -14722,37 +19737,50 @@ void run(const std::filesystem::path &dir, float scale) {
     // A factory preset is built in: Save, asking nothing, opens Save As's dialog (the Save As after it taken too).
     model.setPreset(L"factory:Bell", true);
     presetClick(kSaveButton);
-    presetClick(kSaveAsButton);
+    presetMenu(kMenuSaveAs);
     check(model.writes == 2 && model.saves == 4 && model.patchEdited(),
           "Save on a changed factory preset saves it as a new one, asking nothing");
     model.saves = 2;
     model.setPreset(L""); // Init, unchanged: neither saves
     presetClick(kSaveButton);
-    presetClick(kSaveAsButton);
+    presetMenu(kMenuSave);
+    presetMenu(kMenuSaveAs);
     check(model.writes == 2 && model.saves == 2, "Save and Save As do nothing on an unchanged Init");
-    model.setPreset(L"", true); // Init, changed: only Save As, which asks nothing
+    // Init, changed: Save, on the bar and in the menu, saves it as a new preset as Save As does, asking nothing.
+    model.setPreset(L"", true);
     presetClick(kSaveButton);
-    presetClick(kSaveAsButton);
+    presetMenu(kMenuSave);
     view.mouseMove(kSaveButton, {});
     const bool initShot = renderer.save(view, dir / "15e-save-init.png");
-    presetClick(kSaveAsButton);
-    check(initShot && model.writes == 2 && model.saves == 4, "Save does nothing on a changed Init, and Save As goes ahead");
+    presetMenu(kMenuSaveAs);
+    check(initShot && model.writes == 2 && model.saves == 5 && !view.confirmShown(),
+          "Save on a changed Init saves it as a new preset, as Save As does, from the bar and the menu");
     model.setPreset(presetBefore, editedBefore);
 
-    // The cog after the preset buttons opens the settings dialog, which takes every click until it closes.
-    const Point cog = kSettingsButton;
+    // The overflow menu's Settings opens the settings dialog, which takes every click until it closes.
     const Rect dialog = detail::settingsPanel(view.height());
-    auto option = [&](int i) { return Point{dialog.x + 24.0f + i * 64.0f + 29.0f, dialog.y + 96.0f}; };
-    auto mpeSwitch = [&](int on) { return Point{dialog.x + 24.0f + on * 56.0f + 26.0f, dialog.y + 228.0f}; };
-    auto mpeRange = [&](int i) { return Point{dialog.x + 190.0f + i * 42.0f + 19.0f, dialog.y + 228.0f}; };
+    auto option = [&](int i) { return detail::settingsOption(dialog, i).center(); };
+    auto mpeSwitch = [&](int on) { return detail::settingsMpe(dialog, on).center(); };
+    auto mpeRange = [&](int i) { return detail::settingsMpeRange(dialog, i).center(); };
+    auto settingsTab = [&](int tab) { return detail::settingsTab(dialog, tab).center(); };
     auto theme = [&](int i) {
         const float w = (dialog.w - 48.0f + 6.0f) / View::themeCount();
-        return Point{dialog.x + 24.0f + i * w + (w - 6.0f) * 0.5f, dialog.y + 357.0f};
+        return Point{dialog.x + 24.0f + i * w + (w - 6.0f) * 0.5f, dialog.y + detail::kSettingsLookY + 45.0f};
     };
     const Point closeDialog{dialog.right() - 26.0f, dialog.y + 26.0f};
-    click(view, cog);
+    // It opens on its Visual tab, the first, its THEME heading over the themes; Engine, after it, shows the
+    // oversampling and MPE in its place.
+    constexpr int kVisual = detail::kSettingsVisualTab, kEngine = detail::kSettingsEngineTab;
+    clickMenu(view, kMenuSettings);
+    view.mouseMove({dialog.x + 24.0f, dialog.y + 30.0f}, {});
+    const bool opensVisual = view.settingsTabShown() == kVisual && renderer.save(view, dir / "14l-settings-visual.png");
+    view.mouseMove(settingsTab(kEngine), {});
+    const bool tabHoverShot = renderer.save(view, dir / "14l-settings-tab-hover.png");
+    click(view, settingsTab(kEngine));
     view.mouseMove(mpeRange(1), {});
-    check(renderer.save(view, dir / "14g-settings-mpe-off.png"), "render the settings dialog with MPE off");
+    check(opensVisual && tabHoverShot && view.settingsTabShown() == kEngine &&
+              renderer.save(view, dir / "14g-settings-mpe-off.png"),
+          "the settings dialog opens on its Visual tab, and its Engine tab shows the engine's settings");
     click(view, option(2));
     check(model.oversamplingFactor == 4, "the settings dialog picks the oversampling");
     // MPE: On and Off switch it, and the bend range's buttons pick how far its member channels bend, none of it
@@ -14769,6 +19797,33 @@ void run(const std::filesystem::path &dir, float scale) {
           "the settings dialog switches MPE and picks its bend range, leaving the patch alone");
     view.mouseMove(option(3), {});
     check(renderer.save(view, dir / "14-settings.png"), "render the settings dialog");
+    // The book before its x opens the user manual, the dialog staying open; its tooltip says so.
+    const Point manualButton = detail::settingsManual(dialog).center();
+    view.mouseMove(manualButton, {});
+    const bool manualShot = renderer.save(view, dir / "14h-settings-manual.png");
+    click(view, manualButton);
+    check(manualShot && model.manualOpens == 1 && view.dialogOpen(),
+          "the settings dialog's book opens the user manual and leaves the dialog open");
+    // Back on Visual, a click where Engine's last bend range was (by the GRID slider's amount) picks nothing, the
+    // tab's accent under VISUAL and none under ENGINE (read off the rendered pixels); and the tab shown is kept as the
+    // dialog closes and opens again.
+    click(view, settingsTab(kVisual));
+    view.mouseMove({dialog.x + 24.0f, dialog.y + 30.0f}, {});
+    const Rect engineTab = detail::settingsTab(dialog, kEngine), visualTab = detail::settingsTab(dialog, kVisual);
+    const bool visualShot = renderer.save(view, dir / "14l-settings-visual-again.png");
+    const uint32_t visualLine = renderer.pixel({visualTab.center().x, visualTab.bottom() - 1.0f});
+    const uint32_t engineLine = renderer.pixel({engineTab.center().x, engineTab.bottom() - 1.0f});
+    const int rangeBefore = model.mpeRange;
+    click(view, mpeRange(3));
+    const bool rangeLeft = model.mpeRange == rangeBefore;
+    click(view, settingsTab(kEngine));
+    click(view, closeDialog);
+    clickMenu(view, kMenuSettings);
+    const bool engineKept = view.settingsTabShown() == kEngine;
+    click(view, settingsTab(kVisual));
+    check(visualShot && visualLine != engineLine && rangeLeft && engineKept && view.settingsTabShown() == kVisual &&
+              view.dialogOpen() && model.values == patchBefore,
+          "the settings dialog's Visual and Engine tabs each show their own settings, the tab kept as it closes");
     // Its theme buttons repaint the whole editor in another theme. The first is the default.
     const int midnight = detail::themeIndex("Midnight");
     bool themed = detail::themeIndex("") == 0 && std::string_view(View::themeName(0)) == "Spectrum" &&
@@ -14798,7 +19853,7 @@ void run(const std::filesystem::path &dir, float scale) {
             click(view, detail::fxModeButton(0).center());
         }
         click(view, kFxTab);
-        click(view, cog);
+        clickMenu(view, kMenuSettings);
     }
     click(view, theme(midnight));
     check(themed && model.themeName == "Midnight",
@@ -14806,7 +19861,7 @@ void run(const std::filesystem::path &dir, float scale) {
     // The GLOW slider sets how strongly the graphs' curves glow, on both pages, once it is let go.
     auto glowAt = [&](float amount) {
         const Rect track = detail::settingsGlow(dialog);
-        return Point{track.x + track.w * amount, dialog.y + 429.0f};
+        return Point{track.x + track.w * amount, dialog.y + detail::kSettingsLookY + 117.0f};
     };
     view.mouseDown(glowAt(0.2f), {});
     view.mouseMove(glowAt(0.75f), {});
@@ -14823,7 +19878,7 @@ void run(const std::filesystem::path &dir, float scale) {
     check(glowing && glowShots && renderer.save(view, dir / "14e-glow-routing.png"),
           "the settings dialog's GLOW slider sets how strongly the curves glow");
     click(view, kFxTab);
-    click(view, cog);
+    clickMenu(view, kMenuSettings);
     view.mouseDown(glowAt(0.3f), {});
     view.mouseMove({glowAt(0.0f).x - 40.0f, glowAt(0.0f).y}, {});
     view.mouseUp({glowAt(0.0f).x - 40.0f, glowAt(0.0f).y}, {});
@@ -14832,7 +19887,7 @@ void run(const std::filesystem::path &dir, float scale) {
     // LINES, under GLOW, sets how strongly a source's dashed lines are drawn, 75 % to begin with, once it is let go.
     auto linesAt = [&](float amount) {
         const Rect track = detail::settingsLinks(dialog);
-        return Point{track.x + track.w * amount, dialog.y + 312.0f + 149.0f};
+        return Point{track.x + track.w * amount, dialog.y + detail::kSettingsLookY + 149.0f};
     };
     const bool linesStart = model.links == 0.75;
     view.mouseDown(linesAt(0.75f), {});
@@ -14849,7 +19904,7 @@ void run(const std::filesystem::path &dir, float scale) {
     // GRID, under LINES: at 50 % to begin with, dragged to its end, double-clicked back to 50 %.
     auto gridAt = [&](float amount) {
         const Rect track = detail::settingsGrid(dialog);
-        return Point{track.x + track.w * amount, dialog.y + 312.0f + 181.0f};
+        return Point{track.x + track.w * amount, dialog.y + detail::kSettingsLookY + 181.0f};
     };
     const bool gridStart = model.grid == EditorSettings::kDefaultGridIntensity;
     view.mouseDown(gridAt(0.5f), {});
@@ -14864,7 +19919,7 @@ void run(const std::filesystem::path &dir, float scale) {
     // begin with; the accent then takes it (read off the rendered pixels: the slider's knob, in the accent).
     auto hueAt = [&](float hue) {
         const Rect track = detail::settingsHue(dialog);
-        return Point{track.x + track.w * hue, dialog.y + 312.0f + 85.0f};
+        return Point{track.x + track.w * hue, dialog.y + detail::kSettingsLookY + 85.0f};
     };
     const bool hueStarts = model.hue < 0.0;
     view.mouseDown(hueAt(0.2f), {});
@@ -14892,8 +19947,8 @@ void run(const std::filesystem::path &dir, float scale) {
                                   "14k-settings-grid-tip.png"};
         bool tips = true;
         for (int i = 0; i < 4; ++i) {
-            const Point under{dialog.x + 176.0f, dialog.y + 312.0f + sliderBottoms[i] + 7.0f};
-            const Point on{dialog.x + 176.0f, dialog.y + 312.0f + sliderYs[i]};
+            const Point under{dialog.x + 176.0f, dialog.y + detail::kSettingsLookY + sliderBottoms[i] + 7.0f};
+            const Point on{dialog.x + 176.0f, dialog.y + detail::kSettingsLookY + sliderYs[i]};
             view.mouseMove({dialog.x + 24.0f, dialog.y + 30.0f}, {});
             renderer.save(view, dir / "14k-settings-no-tip.png");
             const uint32_t bare = renderer.pixel(under);
@@ -14914,7 +19969,7 @@ void run(const std::filesystem::path &dir, float scale) {
     model.links = 0.75;
     // HANDLES picks the depth handles' size, Small to begin with, leaving the patch alone.
     auto handlesButton = [&](int size) {
-        return Point{detail::settingsHandles(dialog, size).center().x, dialog.y + 312.0f + 216.0f};
+        return Point{detail::settingsHandles(dialog, size).center().x, dialog.y + detail::kSettingsLookY + 216.0f};
     };
     const ParamValues handlesBefore = model.values;
     const bool startsSmall = model.handles == 0;
@@ -14927,16 +19982,56 @@ void run(const std::filesystem::path &dir, float scale) {
     click(view, handlesButton(0));
     check(startsSmall && picksLarge && picksMedium && model.handles == 0 && handlesShot && model.values == handlesBefore,
           "the settings dialog's HANDLES picks the depth handles' size");
+    // CARDS: Plain to begin with, Tinted tinting a flat theme's cards (Spectrum's), leaving the patch alone; disabled in
+    // Midnight, where a click on it changes nothing and leaves the dialog open.
+    auto cardsButton = [&](int tinted) { return detail::settingsCards(dialog, tinted).center(); };
+    const std::string themeBefore = model.themeName;
+    click(view, theme(0)); // Spectrum
+    const bool startsPlain = !model.tinted;
+    click(view, cardsButton(1));
+    const bool picksTinted = model.tinted;
+    view.mouseMove(cardsButton(0), {});
+    const bool cardsShot = renderer.save(view, dir / "14h2-settings-cards.png");
+    click(view, cardsButton(0));
+    check(model.themeName == "Spectrum" && startsPlain && picksTinted && !model.tinted && cardsShot &&
+              model.values == handlesBefore,
+          "the settings dialog's CARDS switches tinted cards on and off");
+    click(view, theme(2)); // Midnight
+    view.mouseMove(cardsButton(1), {});
+    const bool disabledShot = renderer.save(view, dir / "14h3-settings-cards-disabled.png");
+    // Dimmed as the editor's disabled widgets are: its buttons' inkiest pixel (by its channels' distance from the
+    // dialog's face beside them) far nearer the face than HANDLES' buttons' above them (read off the rendered pixels).
+    auto inkiest = [&](Rect from, Rect to) {
+        const uint32_t face = renderer.pixel({dialog.x + 10.0f, from.center().y});
+        int most = 0;
+        for (float y = from.y; y < from.bottom(); y += 1.0f)
+            for (float x = from.x; x < to.right(); x += 1.0f) {
+                const uint32_t p = renderer.pixel({x, y});
+                int d = 0;
+                for (int shift : {0, 8, 16})
+                    d += std::abs(static_cast<int>(p >> shift & 255) - static_cast<int>(face >> shift & 255));
+                most = std::max(most, d);
+            }
+        return most;
+    };
+    const int cardsInk = disabledShot ? inkiest(detail::settingsCards(dialog, 0), detail::settingsCards(dialog, 1)) : 0;
+    const int handlesInk = inkiest(detail::settingsHandles(dialog, 0), detail::settingsHandles(dialog, 1));
+    std::printf("      the disabled CARDS' buttons' ink %d, HANDLES' %d\n", cardsInk, handlesInk);
+    click(view, cardsButton(1));
+    check(model.themeName == "Midnight" && disabledShot && !model.tinted && view.settingsShown() &&
+              cardsInk * 2 < handlesInk,
+          "the settings dialog's CARDS is disabled and dimmed in Midnight, a click on it changing nothing");
+    model.themeName = themeBefore;
     click(view, closeDialog);
-    view.mouseMove(cog, {});
-    check(renderer.save(view, dir / "14b-settings-closed.png"), "render the cog after the dialog closed");
-    click(view, cog);
-    click(view, kSourcesToggle);
-    check(!layout.sourcesCollapsed && model.oversamplingFactor == 4,
+    view.mouseMove(kMoreButton, {});
+    check(renderer.save(view, dir / "14b-settings-closed.png"), "render the overflow menu's button after the dialog closed");
+    clickMenu(view, kMenuSettings);
+    click(view, kKeysToggle);
+    check(!layout.keysCollapsed && model.oversamplingFactor == 4,
           "a click around the dialog only closes it");
-    click(view, kSourcesToggle);
-    check(layout.sourcesCollapsed, "once it is closed, the editor takes clicks again");
-    click(view, kSourcesToggle);
+    click(view, kKeysToggle);
+    check(layout.keysCollapsed, "once it is closed, the editor takes clicks again");
+    click(view, kKeysToggle);
     runMore(dir, renderer);
     // The README's, in the default theme (see release.ps1): Screamer's routing, Crystal Motion's effects as a chain and
     // Neon Pluck's as a graph, split low and high.
@@ -14955,6 +20050,8 @@ void run(const std::filesystem::path &dir, float scale) {
     checkAlgorithms(dir, renderer);
     checkAlgorithmMenu(dir, renderer);
     checkLensDisplays(dir, renderer);
+    checkThemeContrast(dir, renderer);
+    checkHints(dir, renderer);
     renderLfoOnLfo(dir, renderer);
     testFxParamNames(dir, renderer);
     testDelayTimeLabels(dir, renderer);
@@ -14968,6 +20065,7 @@ void run(const std::filesystem::path &dir, float scale) {
     testPillOnTop(dir, renderer);
     testInputsScroll(dir, renderer);
     testSelectedNode(dir, renderer);
+    testDimNode(dir, renderer);
     testRadarGlow(dir, renderer);
     testOutBend(dir, renderer);
     testModsEmpty(dir, renderer);
@@ -14975,28 +20073,45 @@ void run(const std::filesystem::path &dir, float scale) {
     testOpNameHandle(dir, renderer);
     testNewSources(dir, renderer);
     testMods(dir, renderer);
+    testModsManyLfos(dir, renderer);
     testSeq(dir, renderer);
     testModsMoveDepth(dir, renderer);
     testModsLive(dir, renderer);
     testNodeSwitchOnPlace(dir, renderer);
-    testNodeDelete(dir, renderer);
+    testNodePower(dir, renderer);
     testLabelClearOfNode(dir, renderer);
+    testLabelBesideWire(dir, renderer);
     testLabelsClearOfEachOther(dir, renderer);
     testLoopLabelClear(dir, renderer);
+    testFeedbackMode(dir, renderer);
     testModsSearch(dir, renderer);
+    testModsTargets(dir, renderer);
     testMeter(dir, renderer);
     testOutScope(dir, renderer);
     renderNewEffects(dir, renderer);
+    renderDisperserControls(dir, renderer);
+    renderNewerControls(dir, renderer);
     testChorus(dir, renderer);
     testShapers(dir, renderer);
     testShapePick(dir, renderer);
     testSeqCurvePick(dir, renderer);
+    testSeqNoteBend(dir, renderer);
+    testSeqPlay(dir, renderer);
+    testSeqTitlePlay(dir, renderer);
+    testSeqPicks(dir, renderer);
+    testFxEmptyMods(dir, renderer);
+    testBrowserPickRescanned(dir, renderer);
     testWideLfoCard(dir, renderer);
+    testCurveLoop(dir, renderer);
+    testOpEnvCurve(dir, renderer);
+    testOpEnvRates(dir, renderer);
+    testShapeCopyPaste(dir, renderer);
     testFolding(dir, renderer);
     testFxGraph(dir, renderer);
     testFxListAfterUndo(dir, renderer);
     testInvalidText(dir, renderer);
     testPartialRepaint(dir, renderer);
+    testTuning(dir, renderer);
     testFxGraphScroll(dir, renderer);
     testFxGraphRoom(dir, renderer);
     testFxRow(dir, renderer);
@@ -15012,14 +20127,20 @@ void run(const std::filesystem::path &dir, float scale) {
     testTouchPan(dir, renderer);
     testCtrlCopy(dir, renderer);
     testDialogKeys(dir, renderer);
+    testPopupEscape(dir, renderer);
     testModFocus(dir, renderer);
     testCardOutline(dir, renderer);
+    testTitleActionFace(dir, renderer);
+    testTitleActionsOnHover(dir, renderer);
+    testBrowserNamesStandOut(dir, renderer);
+    testTintedCards(dir, renderer);
     testFlatModulatedKnob(dir, renderer);
     testModEndMarks(dir, renderer);
     testFlatThemes(dir, renderer);
     testModPill(dir, renderer);
     testRatioDisplay(dir, renderer);
     testPresetLibrary(dir, renderer);
+    testImportFolder(dir, renderer);
     renderPresetThemes(dir, renderer);
     testTempo(dir, renderer);
     testWavetables(dir, renderer);
@@ -15033,9 +20154,11 @@ void run(const std::filesystem::path &dir, float scale) {
     testSamples(dir, renderer);
 }
 
+
 int main(int argc, char **argv) {
     if (argc < 2) {
-        std::fprintf(stderr, "usage: fmvibe-uishot <output-dir> [scale] [--presets | --library | --seq]\n");
+        std::fprintf(stderr, "usage: fmvibe-uishot <output-dir> [scale] "
+                             "[--presets | --library | --seq | --tuning | --mods-targets]\n");
         return 2;
     }
     const std::filesystem::path dir = argv[1];
@@ -15056,9 +20179,16 @@ int main(int argc, char **argv) {
             if (loadFactoryPreset(preset, values, layout) && values[paramIndex(SeqParam::Enabled)] >= 0.5)
                 renderExample(dir, renderer, preset.name, "seq-" + preset.name, SIZE_MAX, "Spectrum", false, true);
         }
+    } else if (argc > 3 && std::strcmp(argv[3], "--mods-targets") == 0) { // only the MODS view's target menu
+        Renderer renderer(scale);
+        testModsTargets(dir, renderer);
+    } else if (argc > 3 && std::strcmp(argv[3], "--tuning") == 0) { // only the tuning's settings and mark
+        Renderer renderer(scale);
+        renderTuning(dir, renderer);
     } else if (argc > 3 && std::strcmp(argv[3], "--library") == 0) { // only the preset library's
         Renderer renderer(scale);
         testPresetLibrary(dir, renderer);
+        testImportFolder(dir, renderer);
         renderPresetThemes(dir, renderer);
     } else {
         run(dir, scale); // COM objects die before CoUninitialize

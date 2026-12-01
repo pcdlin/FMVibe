@@ -28,10 +28,13 @@ using namespace detail;
 
 namespace {
 
+// How strongly a node shown dim (off, but still wired: see graphNodes()) and its wires and labels are drawn.
+constexpr float kDimNode = kDimOpacity; // as every dimmed control
+
 // A route's depth as its label shows it.
 std::string percent(double value) {
     char text[16];
-    std::snprintf(text, sizeof(text), "%.0f%%", value * 100.0);
+    std::snprintf(text, sizeof(text), "%.0f %%", value * 100.0); // a space before the unit, as every value's text
     return text;
 }
 
@@ -102,12 +105,7 @@ void paintAlgorithmButton(Canvas &c, Rect r, const std::string &badge, bool hove
     const bool lit = hovered || open;
     const bool pill = look.flat;
     const Color ink = lit || pill ? kText : kDim;
-    if (pill) {
-        paintPill(c, r, lit);
-    } else {
-        c.fillRect(r, lit ? kAccent.alpha(0.18f) : kRaised, kRadiusControl);
-        c.strokeRect(r, lit ? kAccent.alpha(0.9f) : kBorder, 1.0f, kRadiusControl);
-    }
+    paintMenuButtonFace(c, r, lit);
     const float x = r.x + 11.0f, y = r.center().y;
     const Point top{x, y - 4.0f}, bottom{x, y + 4.0f}, carrier{x + 9.0f, y};
     c.line(top, carrier, ink, 1.0f);
@@ -123,12 +121,10 @@ void paintAlgorithmButton(Canvas &c, Rect r, const std::string &badge, bool hove
     if (!badge.empty()) {
         const float w = 10.0f + 6.0f * static_cast<float>(badge.size());
         const Rect tag{r.right() - 26.0f - w, r.y + 5.0f, w, r.h - 10.0f};
-        c.fillRect(tag, kAccent.alpha(0.24f), kRadiusControl);
+        c.fillRect(tag, kAccent.alpha(0.24f), kRadiusMark); // a tag, as the browser's categories
         c.text(tag, badge, kTextSmall, lightTheme() ? kText : kAccent, Align::Center, true);
     }
-    const Point m{r.right() - 13.0f, y};
-    const Point chevron[] = {{m.x - 4.0f, m.y - 2.0f}, {m.x, m.y + 2.5f}, {m.x + 4.0f, m.y - 2.0f}};
-    c.polyline(chevron, 3, pill && !lit ? kDim : ink, 1.5f);
+    paintChevron(c, {r.right() - 13.0f, y}, pill && !lit ? kDim : ink, open ? ChevronWay::Up : ChevronWay::Down);
 }
 
 // The glow behind the routing graph: a bloom of the accent from OUT, strongest on the core and fading smoothly out to
@@ -320,8 +316,9 @@ int RoutingPanel::rerouting() const {
 }
 
 int RoutingPanel::nodeAt(Point p) const {
+    const std::vector<int> shown = routing_.shownNodes(); // a dim operator's too
     for (int node = kNodes - 1; node >= 0; --node) {
-        if (!routing_.nodeOn(node))
+        if (std::find(shown.begin(), shown.end(), node) == shown.end())
             continue;
         const Point c = routing_.nodeCenter(node);
         const bool inside = isBoxNode(node)
@@ -371,7 +368,7 @@ Point RoutingPanel::labelAlong(Point start, Point control, Point end, Point midd
     constexpr float kClear = kSelectedRing + 1.0f; // clear of a selected node's ring too
     constexpr float kStep = 0.035f;                // along the curve, either way from its middle
     constexpr int kSteps = 8;                      // and no further than a fifth of it from either end
-    const std::vector<int> nodes = routing_.enabledNodes();
+    const std::vector<int> nodes = routing_.shownNodes();
     std::vector<Point> centers;
     centers.reserve(nodes.size());
     for (int node : nodes)
@@ -385,23 +382,68 @@ Point RoutingPanel::labelAlong(Point start, Point control, Point end, Point midd
     };
     const Rect inside{kRouting.x + 0.5f * width + 4.0f, kRouting.y + 12.0f, kRouting.w - width - 8.0f,
                       kRouting.h - 24.0f}; // where its center keeps the chip in the panel, as wireInside() has it
+    auto at = [&](float t) {
+        const float s = 1.0f - t;
+        return Point{s * s * start.x + 2.0f * s * t * control.x + t * t * end.x,
+                     s * s * start.y + 2.0f * s * t * control.y + t * t * end.y};
+    };
+    // Beside the wire at `t`, on its left (`side` 1) or right: the chip's edge kBesideGap off the wire, or a row of
+    // labels further out for each `ring`, whichever way the wire runs there.
+    constexpr float kBesideGap = 3.0f;
+    auto beside = [&](float t, float side, int ring) {
+        const float s = 1.0f - t;
+        const Point d = normalize({2.0f * s * (control.x - start.x) + 2.0f * t * (end.x - control.x),
+                                   2.0f * s * (control.y - start.y) + 2.0f * t * (end.y - control.y)});
+        const Point n{d.y * side, -d.x * side};
+        const float out = 0.5f * (width * std::abs(n.x) + kWireLabelH * std::abs(n.y)) + kBesideGap +
+                          static_cast<float>(ring) * (kWireLabelH + kBesideGap);
+        const Point p = at(t);
+        return Point{p.x + n.x * out, p.y + n.y * out};
+    };
+    // The spots beside the wire, from about a tenth of the way along to nine tenths, nearest its middle first (on its
+    // left where two are as near), off OUT's disc.
+    struct Spot {
+        Point at;
+        float distance;
+    };
+    std::vector<Spot> spots; // worked out only once nowhere along the wire will do
+    auto besideSpots = [&] {
+        constexpr int kBesideSteps = 11, kRings = 4;
+        for (int ring = 0; ring < kRings; ++ring)
+            for (int k = -kBesideSteps; k <= kBesideSteps; ++k)
+                for (const float side : {1.0f, -1.0f}) {
+                    const Point p = beside(0.5f + kStep * static_cast<float>(k), side, ring);
+                    spots.push_back({p, std::hypot(p.x - middle.x, p.y - middle.y)});
+                }
+        std::stable_sort(spots.begin(), spots.end(),
+                         [](const Spot &a, const Spot &b) { return a.distance < b.distance; });
+    };
+    auto offOut = [&](Point p) {
+        const Rect r = chip(p, width);
+        const float dx = std::max({r.x - kOutCore.x, 0.0f, kOutCore.x - r.right()});
+        const float dy = std::max({r.y - kOutCore.y, 0.0f, kOutCore.y - r.bottom()});
+        return std::hypot(dx, dy) > kOutCoreRadius + kClear;
+    };
     for (const bool ofLabels : {true, false}) {
         if (clear(middle, ofLabels))
             return middle;
         for (int k = 1; k <= kSteps; ++k)
-            for (const float side : {-1.0f, 1.0f}) {
-                const float t = 0.5f + side * kStep * static_cast<float>(k), s = 1.0f - t;
-                const Point p{s * s * start.x + 2.0f * s * t * control.x + t * t * end.x,
-                              s * s * start.y + 2.0f * s * t * control.y + t * t * end.y};
-                if (inside.contains(p) && clear(p, ofLabels))
+            for (const float side : {-1.0f, 1.0f})
+                if (const Point p = at(0.5f + side * kStep * static_cast<float>(k));
+                    inside.contains(p) && clear(p, ofLabels))
                     return p;
-            }
+        // Nowhere along it (a node across a short wire): beside it, as near its middle as it can.
+        if (spots.empty())
+            besideSpots();
+        for (const Spot &spot : spots)
+            if (inside.contains(spot.at) && offOut(spot.at) && clear(spot.at, ofLabels))
+                return spot.at;
     }
     return middle;
 }
 
 std::vector<std::pair<int, Rect>> RoutingPanel::routeLabels() const {
-    const std::vector<int> on = routing_.enabledNodes();
+    const std::vector<int> on = routing_.shownNodes();
     const int moving = rerouting();
     std::vector<std::pair<int, Rect>> labels;
     std::vector<Rect> taken; // each at rest, a mode's glyph widening it about its middle (see labelPill())
@@ -417,11 +459,12 @@ std::vector<std::pair<int, Rect>> RoutingPanel::routeLabels() const {
             if (from == to || !routing_.wired(param) || param == moving)
                 continue;
             const int mode = routeModeParam(from, to);
-            const bool glyph = mode >= 0 && routeMode(value(mode)) != RouteMode::Phase;
+            const bool glyph = mode >= 0 && (isFeedbackModeParam(mode) ? feedbackMode(value(mode)) != FeedbackMode::Smooth
+                                                                : routeMode(value(mode)) != RouteMode::Phase);
             wires.push_back(
                 {param,
                  wireBetween(from, routing_.nodeCenter(from), to, routing_.nodeCenter(to), routing_.wireBend(param)),
-                 glyph ? 38.0f + 18.0f : 38.0f});
+                 glyph ? kWireLabelW + kLabelGlyphW : kWireLabelW});
         }
     // A loop's label goes beside it on the right, or else on its left, above it or at an upper corner: the first
     // of these clear of the other nodes, the loops' labels before it and where the wires' labels would rest with
@@ -430,12 +473,16 @@ std::vector<std::pair<int, Rect>> RoutingPanel::routeLabels() const {
     std::vector<Rect> wished;
     for (const Between &b : wires)
         wished.push_back(chip(labelAlong(b.wire.start, b.wire.control, b.wire.end, b.wire.label, b.width), b.width));
-    constexpr float kLoopLabelW = 44.0f;
     const Rect inside{kRouting.x + 4.0f, kRouting.y + 3.0f, kRouting.w - 8.0f, kRouting.h - 6.0f};
     for (int node : on)
         if (const int param = routeParam(node, node); routing_.wired(param) && param != moving) {
             const Point loop = loopCenter(node, routing_.nodeCenter(node));
-            const Point offsets[] = {{32.0f, 0.0f}, {-32.0f, 0.0f}, {0.0f, -21.0f}, {32.0f, -20.0f}, {-32.0f, -20.0f}};
+            constexpr float kAbove = 12.0f + 0.5f * kWireLabelH; // its foot 12 px over the loop's center
+            const Point offsets[] = {{kLoopLabelX, 0.0f},
+                                     {-kLoopLabelX, 0.0f},
+                                     {0.0f, -kAbove},
+                                     {kLoopLabelX, 1.0f - kAbove},
+                                     {-kLoopLabelX, 1.0f - kAbove}};
             auto clearOf = [&](Rect r, bool all) {
                 if (!inside.contains({r.x, r.y}) || !inside.contains({r.right(), r.bottom()}) || meetsLabel(r, taken))
                     return false;
@@ -459,7 +506,7 @@ std::vector<std::pair<int, Rect>> RoutingPanel::routeLabels() const {
         }
     for (const Between &b : wires) {
         const Point at = labelAlong(b.wire.start, b.wire.control, b.wire.end, b.wire.label, b.width, taken);
-        labels.emplace_back(b.param, chip(at, 38.0f));
+        labels.emplace_back(b.param, chip(at, kWireLabelW));
         taken.push_back(chip(at, b.width));
     }
     for (int node : on)
@@ -467,9 +514,9 @@ std::vector<std::pair<int, Rect>> RoutingPanel::routeLabels() const {
             const OutWire w = outWireOf(node, routing_.nodeCenter(node), routing_.wireBend(outParam(node)));
             // Beside the line where it is too short for the label to fit along it; else along it, clear of the nodes
             // and the labels before it.
-            const Point at = w.beside ? w.label : labelAlong(w.start, w.control, w.end, w.label, 40.0f, taken);
-            labels.emplace_back(outParam(node), chip(at, 40.0f));
-            taken.push_back(chip(at, 40.0f));
+            const Point at = w.beside ? w.label : labelAlong(w.start, w.control, w.end, w.label, kOutLabelW, taken);
+            labels.emplace_back(outParam(node), chip(at, kOutLabelW));
+            taken.push_back(chip(at, kOutLabelW));
         }
     return labels;
 }
@@ -484,25 +531,24 @@ RoutingPanel::LabelPill RoutingPanel::labelPill(int param, int mode, Rect idle) 
     const std::optional<Widget> &hover = host_.hovered();
     const std::optional<Widget> held = host_.dragged();
     pill.open = (hover && mine(*hover)) || (mode >= 0 && host_.openList() == mode) || (held && mine(*held));
-    // A mode other than Phase shows inside it at rest, at its left: the label widens by kGlyphW, still centered on its
-    // wire, and its depth's text sits that much right of the middle, half of kGlyphW.
-    constexpr float kGlyphW = 18.0f;
-    const bool glyph = mode >= 0 && routeMode(value(mode)) != RouteMode::Phase;
-    const float shift = glyph ? 0.5f * kGlyphW : 0.0f;
+    // A mode other than Phase shows inside it at rest, at its left: the label widens by kLabelGlyphW, still centered on
+    // its wire, and its depth's text sits that much right of the middle, half of kLabelGlyphW.
+    const bool glyph = mode >= 0 && (isFeedbackModeParam(mode) ? feedbackMode(value(mode)) != FeedbackMode::Smooth
+                                                                : routeMode(value(mode)) != RouteMode::Phase);
+    const float shift = glyph ? 0.5f * kLabelGlyphW : 0.0f;
     if (!pill.open) {
         pill.glyph = glyph;
-        pill.depth = glyph ? Rect{idle.x - shift, idle.y, idle.w + kGlyphW, idle.h} : idle;
+        pill.depth = glyph ? Rect{idle.x - shift, idle.y, idle.w + kLabelGlyphW, idle.h} : idle;
         pill.whole = pill.depth;
         return pill;
     }
     // The depth's text stays where it rests, so it doesn't move as the pill opens and the mouse on it stays on it; the
     // mode's part goes on its left, over where a glyph shows at rest, and the x on its right.
-    constexpr float kModeW = 28.0f, kRemoveW = 20.0f;
     idle.x += shift;
     pill.depth = idle;
     if (mode >= 0)
-        pill.mode = {idle.x - kModeW, idle.y, kModeW, idle.h};
-    pill.remove = {idle.right(), idle.y, kRemoveW, idle.h};
+        pill.mode = {idle.x - kLabelModeW, idle.y, kLabelModeW, idle.h};
+    pill.remove = {idle.right(), idle.y, kLabelRemoveW, idle.h};
     const float left = mode >= 0 ? pill.mode.x : idle.x;
     pill.whole = {left, idle.y, pill.remove.right() - left, idle.h};
     return pill;
@@ -513,10 +559,10 @@ int RoutingPanel::hoveredNode() const {
     if (host_.dragging() || !hover) // not while anything is dragged
         return -1;
     const Kind k = hover->kind;
-    return k == Kind::Node || k == Kind::Port || k == Kind::NodeDelete ? hover->a : -1;
+    return k == Kind::Node || k == Kind::Port || k == Kind::NodePower ? hover->a : -1;
 }
 
-Point RoutingPanel::nodeDeleteAt(int node, Point center) {
+Point RoutingPanel::nodePowerAt(int node, Point center) {
     if (!isBoxNode(node)) // on the circle, up and to the right
         return {center.x + 0.72f * kNodeRadius, center.y - 0.72f * kNodeRadius};
     return {center.x + kFilterHalfW - 2.0f, center.y - kFilterHalfH + 2.0f}; // at a box's corner
@@ -567,9 +613,10 @@ bool RoutingPanel::followRoutes() {
     for (int node = 0; node < kNodes; ++node)
         track(nodeGlow_[node], nodeGlowTarget(node));
     std::vector<int> wired;
-    for (int from : routing_.enabledNodes()) {
-        for (int to = 0; to < kNodes; ++to)
-            if (routing_.nodeOn(to) && routing_.wired(routeParam(from, to)))
+    const std::vector<int> shown = routing_.shownNodes();
+    for (int from : shown) {
+        for (int to : shown)
+            if (routing_.wired(routeParam(from, to)))
                 wired.push_back(routeParam(from, to));
         if (routing_.goesOut(from))
             wired.push_back(outParam(from));
@@ -683,8 +730,9 @@ void RoutingPanel::widgets(std::vector<Widget> &list) const {
         return;
     add(Kind::AlgorithmButton, kAlgorithmButton);
     const RoutingView view = controller().layout().view;
-    // Switched-off nodes are left out of the graph, and greyed out in the matrix; their tabs switch them back on.
-    const std::vector<int> on = routing_.enabledNodes();
+    // Switched-off nodes are greyed out in the matrix, and in the graph a node still wired shows dim in its place
+    // (see graphNodes()); the others are left out of it, docked as ghosts. Their tabs switch them back on.
+    const std::vector<int> on = routing_.shownNodes();
     if (view == RoutingView::Matrix) {
         // Rows feed columns; the last column is the output. The rows' and columns' names work like the
         // nodes' tabs.
@@ -747,7 +795,8 @@ void RoutingPanel::widgets(std::vector<Widget> &list) const {
             const int param = routeParam(from, to);
             if (!routing_.wired(param) || param == moving)
                 continue;
-            labelWidgets(Kind::WireLabel, param, routeModeParam(from, to), labelOf(param), from, to);
+            labelWidgets(Kind::WireLabel, param, from == to && from < kOps ? feedbackModeIndex(from) : routeModeParam(from, to),
+                         labelOf(param), from, to);
         }
     }
     for (int node : on)
@@ -786,20 +835,22 @@ void RoutingPanel::widgets(std::vector<Widget> &list) const {
             add(Kind::WireStart, startGrip(w.start, w.control), outParam(from), from, kNodes);
         }
     }
-    // The node under the mouse: an x in a circle at its upper right, over its edge, which switches it off.
+    // The node under the mouse: a power symbol in a circle at its upper right, over its edge, which switches it off,
+    // or a node shown dim on.
     for (int node : on)
         if (node == hoveredNode()) {
-            const Point x = nodeDeleteAt(node, routing_.nodeCenter(node));
-            add(Kind::NodeDelete, {x.x - 8.0f, x.y - 8.0f, 16.0f, 16.0f}, -1, node);
+            const Point x = nodePowerAt(node, routing_.nodeCenter(node));
+            add(Kind::NodePower, {x.x - 8.0f, x.y - 8.0f, 16.0f, 16.0f}, -1, node);
         }
-    // The nodes that are off, as dashed ghosts docked under OUT, in the graph's bottom right, over any node moved
-    // there.
+    // The nodes that are off and not shown dim, as dashed ghosts docked under OUT, in the graph's bottom right, over
+    // any node moved there.
+    auto docked = [&](int node) { return std::find(on.begin(), on.end(), node) == on.end(); };
     float x = kRouting.right() - 16.0f + 6.0f;
     for (int node = 0; node < kNodes; ++node)
-        if (!routing_.nodeOn(node))
+        if (docked(node))
             x -= (isBoxNode(node) ? 34.0f : 24.0f) + 6.0f;
     for (int node = 0; node < kNodes; ++node) {
-        if (routing_.nodeOn(node))
+        if (!docked(node))
             continue;
         const float w = isBoxNode(node) ? 34.0f : 24.0f;
         add(Kind::NodeGhost, {x, kRouting.bottom() - 34.0f, w, 24.0f}, -1, node);
@@ -809,7 +860,7 @@ void RoutingPanel::widgets(std::vector<Widget> &list) const {
 
 void RoutingPanel::popups(std::vector<Widget> &list) const {
     // The graph's labels go over every widget listed so far, an open pill over the labels at rest, and all of them under
-    // the lists that follow: they take the mouse over a node, a wire's end or a depth handle. (The INPUTS tab's depths,
+    // the lists that follow: they take the mouse over a node, a wire's end or a depth handle. (The I/O tab's depths,
     // labels too, stay on the inspector's page.)
     if (graphShown()) {
         auto isLabel = [](const Widget &w) {
@@ -840,7 +891,7 @@ void RoutingPanel::popups(std::vector<Widget> &list) const {
     // View picks from as it picks every list's (see PanelHost::openList()).
     const int open = host_.openList();
     if (const int from = routeModeFrom(open), to = routeModeTo(open);
-        from >= 0 && graphShown() && routing_.nodeOn(from) && routing_.nodeOn(to) &&
+        from >= 0 && graphShown() && routing_.nodeShown(from) && routing_.nodeShown(to) &&
         routing_.wired(routeParam(from, to)) && rerouting() != routeParam(from, to)) {
         Rect idle;
         for (const auto &[param, rect] : routeLabels())
@@ -848,7 +899,7 @@ void RoutingPanel::popups(std::vector<Widget> &list) const {
                 idle = rect;
         const Rect part = labelPill(routeParam(from, to), open, idle).mode;
         const Rect button{part.x, part.y, 112.0f, part.h};
-        const int items = static_cast<int>(RouteMode::Count);
+        const int items = listCount(open); // a feedback's two modes, a route's four
         add(Kind::ListMenu, {0.0f, 0.0f, View::kWidth, host_.height()}, -1, 0);
         add(Kind::ListMenu, listMenu(button, items), -1, 1);
         for (int item = 0; item < items; ++item)
@@ -879,8 +930,9 @@ void RoutingPanel::paintRouting(Canvas &c) {
     else if (glow.strength <= 0.0f)
         radarGlow_.strength = 0.0f;
     paintRadar(c, radarGlow_);
-    c.text({kHintX, kRouting.y + 10.0f, kRouting.right() - 16.0f - kHintX, 22.0f},
-           tr(Str::HintRouting), kTextLabel, kFaint, Align::Right);
+    if (hintShown({Kind::Node, Kind::Port})) // a node's edge is what it drags
+        c.text({kHintX, kRouting.y + 10.0f, kRouting.right() - 16.0f - kHintX, 22.0f}, tr(Str::HintRouting), kTextLabel,
+               kFaint, Align::Right);
     if (gridShown()) { // Ctrl held: the grid's points, under everything, the one a node dragged lands on lit
         const Point target = drag_.kind == DragKind::Node ? routing_.nodeCenter(drag_.widget.a) : Point{};
         paintGridMarks(c, kGraph, kRoutingGridCols, kRoutingGridRows, drag_.kind == DragKind::Node ? &target : nullptr);
@@ -900,8 +952,9 @@ void RoutingPanel::paintRouting(Canvas &c) {
     paintOutCore(c, busTarget);
 
     // The operators' halos and unison copies, under the wires, so an arrowhead coming in at a node's side shows over
-    // the copies peeking out there.
-    const std::vector<int> on = routing_.enabledNodes();
+    // the copies peeking out there. A node shown dim, which is off, and its wires, in and out, are drawn faint.
+    const std::vector<int> on = routing_.shownNodes();
+    auto dim = [&](int node) { return node < kNodes && !routing_.nodeOn(node) ? kDimNode : 1.0f; };
     for (int node : on)
         if (node < kOps)
             paintOpBacking(c, node, routing_.nodeCenter(node));
@@ -921,7 +974,7 @@ void RoutingPanel::paintRouting(Canvas &c) {
             continue;
         const float out = shownAmount(param);
         const OutWire w = outWireOf(node, routing_.nodeCenter(node), routing_.wireBend(param));
-        const Color color = focused(param) ? kText : nodeColor(node).alpha(0.35f + 0.65f * out);
+        const Color color = focused(param) ? kText : nodeColor(node).alpha((0.35f + 0.65f * out) * dim(node));
         c.curve(w.start, w.control, w.end, color, 1.2f + 2.4f * out);
         arrowHead(c, w.end, w.dir, color);
     }
@@ -933,7 +986,8 @@ void RoutingPanel::paintRouting(Canvas &c) {
                 continue;
             const float amount = shownAmount(param);
             const Color base = routeColor(from, to);
-            const Color color = focused(param) ? kText : base.alpha(0.35f + 0.65f * amount);
+            const Color color =
+                focused(param) ? kText : base.alpha((0.35f + 0.65f * amount) * std::min(dim(from), dim(to)));
             const float width = 1.2f + 2.4f * amount;
             if (from == to) {
                 c.strokeCircle(loopCenter(from, routing_.nodeCenter(from)), 9.0f, color, width);
@@ -950,7 +1004,8 @@ void RoutingPanel::paintRouting(Canvas &c) {
 void RoutingPanel::paintMatrixLabels(Canvas &c) {
     // A node that is off has its name greyed out, like its row and column of cells; the name under the mouse
     // lights up. The node the inspector shows has its names on a plate, like its tab: a click on them switches
-    // it off or on again, as on the tab, and a click on another name selects that node (switching it on).
+    // it off or on again, as on the tab, and a click on another name selects that node (switching it on, unless
+    // the graph shows it dim).
     const int selected = controller().layout().selectedNode;
     auto nameColor = [&](int node) {
         if (const std::optional<Widget> &hover = host_.hovered();
@@ -958,7 +1013,7 @@ void RoutingPanel::paintMatrixLabels(Canvas &c) {
             return kText;
         // In a flat theme an operator's name takes its own color too, as its cells, its tab and its plate do.
         const Color color = isBoxNode(node) || look.flat ? nodeColor(node) : (node == selected ? kText : kDim);
-        return routing_.nodeOn(node) ? color : (isBoxNode(node) ? color.alpha(0.35f) : kFaint);
+        return routing_.nodeOn(node) ? color : (isBoxNode(node) ? color.alpha(kDimOpacity) : kFaint);
     };
     const Color plate = nodeColor(selected).alpha(routing_.nodeOn(selected) ? 0.22f : 0.1f);
     const Rect first = gridCell(selected, 0), top = gridCell(0, selected); // the first cells of its row and column
@@ -1030,12 +1085,24 @@ void RoutingPanel::paintMatrixLabels(Canvas &c) {
         const int lines = wrapped(kLegendX + 24.0f, y, width - 24.0f, e.text, kTextBody, kDim);
         y += 26.0f + static_cast<float>(lines - 1) * kLineH;
     }
+    // How to work it: hints, as every panel's (its rows, its cells and its names), a line each.
+    if (!hintShown({Kind::GridCell, Kind::MatrixLabel}))
+        return;
     y += 8.0f;
-    for (const Str note : {Str::MatrixClick, Str::MatrixClickThen})
-        y += static_cast<float>(wrapped(kLegendX, y, width, tr(note), kTextBody, kFaint)) * kLineH + 4.0f;
-    y += 8.0f;
-    for (const Str hint : {Str::HintMatrixRows, Str::HintMatrixDrag, Str::HintMatrixToggle})
+    for (const Str hint :
+         {Str::HintMatrixRows, Str::HintMatrixDrag, Str::HintMatrixToggle, Str::MatrixClick, Str::MatrixClickThen})
         y += static_cast<float>(wrapped(kLegendX, y, width, tr(hint), kTextLabel, kFaint)) * kLineH;
+}
+
+bool RoutingPanel::hintShown(std::initializer_list<WidgetKind> kinds) const {
+    const std::optional<Widget> &hover = host_.hovered();
+    if (hover && std::find(kinds.begin(), kinds.end(), hover->kind) != kinds.end())
+        return true;
+    for (int from = 0; from < kNodes; ++from)
+        for (int to = 0; to < kNodes; ++to)
+            if (from != to && value(routeParam(from, to)) > 0.0)
+                return false;
+    return true;
 }
 
 bool RoutingPanel::opHeard(int op) const {
@@ -1052,6 +1119,7 @@ bool RoutingPanel::opHeard(int op) const {
 // modulation takes them now: one an LFO opens from 0 % lights up too), and with unison a stack of copies peeking out
 // on both sides, past the selection ring, outlined as the node is.
 void RoutingPanel::paintOpBacking(Canvas &c, int op, Point center) {
+    const float fade = routing_.nodeOn(op) ? 1.0f : kDimNode; // shown dim
     const Color color = nodeColor(op);
     if (const float level = nodeGlow_[op]; level > 0.01f) {
         if (glowing > 0.0f) // feathered, as strongly as the glow is set
@@ -1060,11 +1128,10 @@ void RoutingPanel::paintOpBacking(Canvas &c, int op, Point center) {
             c.fillCircle(center, kNodeRadius + 7.0f, color.alpha(0.22f * level));
     }
     if (std::lround(value(paramIndex(op, OpParam::Unison))) > 1 && !isNoise(op)) {
-        const Color outline = opHeard(op) ? color : color.alpha(0.45f);
         for (const float dx : {-9.0f, 9.0f}) {
             const Point copy{center.x + dx, center.y};
             c.fillCircle(copy, kNodeRadius, kPanel);
-            c.strokeCircle(copy, kNodeRadius, outline.alpha(0.6f), 1.5f);
+            c.strokeCircle(copy, kNodeRadius, color.alpha((opHeard(op) ? 0.6f : 0.27f) * fade), 1.5f);
         }
     }
 }
@@ -1077,7 +1144,8 @@ void RoutingPanel::paintNode(Canvas &c, const Widget &w, bool hover) {
     if (isBoxNode(w.a)) { // a filter's box with its type, or a shaper's, squarer, with its curve's name
         const bool shaper = isShaperNode(w.a);
         const float corner = shaper ? kRadiusMark : kRadiusControl;
-        const Color color = nodeColor(w.a);
+        const float fade = routing_.nodeOn(w.a) ? 1.0f : kDimNode; // faint while it is shown dim, being off
+        const Color color = nodeColor(w.a).alpha(fade);
         const bool live = routing_.boxHasInput(w.a);
         // Its halo, as an operator's: as bright as what goes through it and on to the output (see nodeGlowTarget()),
         // feathered as the glow setting says, a plain ring of light with it off.
@@ -1089,7 +1157,9 @@ void RoutingPanel::paintNode(Canvas &c, const Widget &w, bool hover) {
         }
         // Filled with the panel's color and outlined in its own, faintly while nothing goes into it; the node the
         // inspector shows filled solid with its color, its name and type in the panel's, and ringed in it.
-        c.fillRect(w.rect, nodeFace(color, selected, hovered), corner);
+        // Shown dim, its face is too, solid as an operator's (see below).
+        const Color face = nodeFace(nodeColor(w.a), selected, hovered);
+        c.fillRect(w.rect, fade < 1.0f && selected ? mix(kPanel, face, fade) : face, corner);
         if (!selected)
             c.strokeRect(w.rect, live ? color : color.alpha(0.45f), 1.5f, corner);
         else
@@ -1101,24 +1171,29 @@ void RoutingPanel::paintNode(Canvas &c, const Widget &w, bool hover) {
             shaper ? clipModeName(clipMode(value(paramIndex(shaperOfNode(w.a), ShaperParam::Mode))))
                    : filterLabel(static_cast<FilterType>(std::lround(value(paramIndex(box, FilterParam::Type)))),
                                  value(paramIndex(box, FilterParam::Slope)));
-        c.text({w.rect.x, w.rect.y + 17.0f, w.rect.w, 14.0f}, kind, kTextLabel, selected ? kPanel.alpha(0.7f) : kDim);
+        c.text({w.rect.x, w.rect.y + 17.0f, w.rect.w, 14.0f}, kind, kTextLabel,
+               selected ? kPanel.alpha(0.7f) : kDim.alpha(fade));
         return;
     }
 
     const int op = w.a;
-    const Color color = nodeColor(op); // the accent, or in a theme that colors each operator its own
+    // The accent, or in a theme that colors each operator its own; faint while it is shown dim, being off.
+    const float fade = routing_.nodeOn(op) ? 1.0f : kDimNode;
+    const Color color = nodeColor(op).alpha(fade);
     // A silent one's outline: its color, faintly. (Its halo and unison copies are under the wires: see
     // paintOpBacking().)
-    const Color outline = opHeard(op) ? color : color.alpha(0.45f);
+    const Color outline = opHeard(op) ? color : nodeColor(op).alpha(0.45f * fade);
     // Filled with the panel's color and outlined in its own; the node the inspector shows filled solid with its color,
     // its wave, letter and ratio in the panel's, and ringed in it.
-    c.fillCircle(center, kNodeRadius, nodeFace(color, selected, hovered));
+    // Shown dim, its face is too: solid, so the wires under it stay hidden, the panel's color showing through its own.
+    const Color face = nodeFace(nodeColor(op), selected, hovered);
+    c.fillCircle(center, kNodeRadius, fade < 1.0f && selected ? mix(kPanel, face, fade) : face);
     if (!selected)
         c.strokeCircle(center, kNodeRadius, outline, 1.5f);
     else
         c.strokeCircle(center, kNodeRadius + kSelectedRing, color.alpha(0.8f), 1.5f);
     const Color ink = selected ? kPanel : color;
-    const Color caption = selected ? kPanel.alpha(0.7f) : kDim; // its ratio
+    const Color caption = selected ? kPanel.alpha(0.7f) : kDim.alpha(fade); // its ratio
     // Wave glyph above the letter, ratio below it.
     const auto wave = static_cast<OpWave>(std::lround(value(paramIndex(op, OpParam::Wave))));
     const std::vector<Point> glyph = waveIcon(wave, {center.x - 6.0f, center.y - 16.0f, 12.0f, 5.0f});
@@ -1248,20 +1323,19 @@ void RoutingPanel::paintDrag(Canvas &c) {
 }
 
 // The graph's nodes, ghosts, edges, arrowheads, wires' starts and labels, the matrix's cells and ALGORITHM with its
-// panel, wherever they are listed (a route's label on the operator page's INPUTS tab too).
+// panel, wherever they are listed (a route's label on the operator page's I/O tab too).
 bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     const bool active = host_.isActive(w);
     switch (w.kind) {
     case Kind::Node:
         paintNode(c, w, hovered);
         break;
-    case Kind::NodeDelete: { // as on the effects graph's nodes (see FxPanel::paintFxGraph())
+    case Kind::NodePower: { // as an effect's node's (see FxPanel::paintFxGraph()): its symbol in its color while on
         const Point x = w.rect.center();
         const Color ink = hovered ? kText : kDim;
-        c.fillCircle(x, 7.5f, hovered ? kRaised : kCardColor);
+        c.fillCircle(x, 7.5f, nodeDiscFill(hovered));
         c.strokeCircle(x, 7.5f, ink, 1.2f);
-        c.line({x.x - 3.0f, x.y - 3.0f}, {x.x + 3.0f, x.y + 3.0f}, ink, 1.4f);
-        c.line({x.x + 3.0f, x.y - 3.0f}, {x.x - 3.0f, x.y + 3.0f}, ink, 1.4f);
+        nodePowerIcon(c, x, routing_.nodeOn(w.a) ? nodeColor(w.a) : ink);
         break;
     }
     case Kind::NodeGhost: {
@@ -1307,9 +1381,13 @@ bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     case Kind::OutLabel: {
         const double amount = value(w.param);
         const bool focused = hovered || active;
-        // Filled solid with its route's color (a line to OUT's with its node's), its depth in the panel's; a little
-        // lighter while the mouse is on its depth or drags it.
-        const Color color = w.kind == Kind::OutLabel ? nodeColor(w.a) : routeColor(w.a, w.b);
+        // Filled solid with its route's color (a line to OUT's with its node's), its depth in the panel's; tinted with
+        // the text's color while the mouse is on its depth or drags it: a little lighter in a dark theme, a little
+        // darker in a light one, its depth standing out the more either way.
+        // Faint where an end is off, as its wire is (a node shown dim).
+        const bool off = !routing_.nodeOn(w.a) || (w.kind != Kind::OutLabel && !routing_.nodeOn(w.b));
+        const Color color =
+            (w.kind == Kind::OutLabel ? nodeColor(w.a) : routeColor(w.a, w.b)).alpha(off ? kDimNode : 1.0f);
         // As a pill, it draws all of it, its parts' lines and its own lit part; its parts draw what is on them.
         const bool pill = w.group.w > 0.0f;
         const Rect body = pill ? w.group : w.rect;
@@ -1328,34 +1406,43 @@ bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         std::string text = percent(amount);
         if (w.kind == Kind::WireLabel && w.a == w.b)
             text = trf(Str::CaptionFeedback, {text});
+        // In the graph larger than on the operator page's I/O tab (see kWireLabelH), its glyph, text and ranges too.
+        const bool graph = kRouting.contains(w.rect.center());
+        const float glyphW = graph ? kLabelGlyphW : 18.0f;
         // Its ranges and handles are over and under it, and its text stays in the middle, its digits centered.
         constexpr float lift = -1.0f;
         Rect textRect{w.rect.x, w.rect.y + lift, w.rect.w, w.rect.h};
-        if (w.modeGlyph) { // its mode, other than Phase, at its left
-            const auto mode = routeMode(value(routeModeParam(w.a, w.b)));
-            routeModeIcon(c, {w.rect.x + 13.0f, w.rect.center().y}, mode, kPanel, 0.85f);
-            textRect = {w.rect.x + 18.0f, w.rect.y + lift, w.rect.w - 18.0f, w.rect.h}; // where it sits when open
+        if (w.modeGlyph) { // its mode, other than Phase (a feedback's, other than Smooth), at its left
+            const Point m{w.rect.x + (graph ? 15.0f : 13.0f), w.rect.center().y};
+            if (w.a == w.b)
+                feedbackModeIcon(c, m, feedbackMode(value(feedbackModeIndex(w.a))), kPanel, graph ? 1.0f : 0.85f);
+            else
+                routeModeIcon(c, m, routeMode(value(routeModeParam(w.a, w.b))), kPanel, graph ? 1.0f : 0.85f);
+            textRect = {w.rect.x + glyphW, w.rect.y + lift, w.rect.w - glyphW, w.rect.h}; // where it sits when open
         }
-        c.text(textRect, text, kTextLabel, kPanel, Align::Center, true);
+        c.text(textRect, text, graph ? kTextBody : kTextLabel, kPanel, Align::Center, true);
         // Just above it, clear of its solid fill (the hovered one's, twice as thick, too); the handles go below.
-        host_.paintModRange(c, {w.rect.x + 7.0f, w.rect.y - 4.0f, w.rect.w - 14.0f, 1.5f}, w.param);
+        const Rect ranges = graph ? Rect{w.rect.x + 9.0f, w.rect.y - 5.0f, w.rect.w - 18.0f, 2.0f}
+                                  : Rect{w.rect.x + 7.0f, w.rect.y - 4.0f, w.rect.w - 14.0f, 1.5f};
+        host_.paintModRange(c, ranges, w.param);
         break;
     }
     case Kind::LabelMode: {
         // Its mode's glyph and a chevron, pointing up while its list is open; lit under the mouse and while open.
-        // On the pill's solid fill, in the panel's color; a little lighter under the mouse and while open.
+        // On the pill's solid fill, in the panel's color; tinted as its depth is under the mouse and while open.
         const bool open = host_.openList() == w.param;
         if (hovered || open) {
             c.pushClip(w.rect);
             c.fillRect(w.group, kText.alpha(open ? 0.26f : 0.18f), w.group.h * 0.5f);
             c.popClip();
         }
-        const Point m{w.rect.x + 11.0f, w.rect.center().y};
-        routeModeIcon(c, m, routeMode(value(w.param)), kPanel, 0.85f);
-        const Point v{w.rect.right() - 7.0f, w.rect.center().y};
-        const float dir = open ? -1.0f : 1.0f;
-        const Point chevron[] = {{v.x - 2.5f, v.y - 1.2f * dir}, {v.x, v.y + 1.5f * dir}, {v.x + 2.5f, v.y - 1.2f * dir}};
-        c.polyline(chevron, 3, kPanel, 1.4f);
+        const Point m{w.rect.x + 13.0f, w.rect.center().y};
+        if (isFeedbackModeParam(w.param))
+            feedbackModeIcon(c, m, feedbackMode(value(w.param)), kPanel, 1.0f);
+        else
+            routeModeIcon(c, m, routeMode(value(w.param)), kPanel, 1.0f);
+        paintChevron(c, {w.rect.right() - 8.5f, w.rect.center().y}, kPanel, open ? ChevronWay::Up : ChevronWay::Down,
+                     true);
         break;
     }
     case Kind::LabelRemove: {
@@ -1364,10 +1451,7 @@ bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
             c.fillRect(w.group, kText.alpha(0.18f), w.group.h * 0.5f);
             c.popClip();
         }
-        const Point m = w.rect.center();
-        const Color ink = kPanel;
-        c.line({m.x - 3.0f, m.y - 3.0f}, {m.x + 3.0f, m.y + 3.0f}, ink, 1.3f);
-        c.line({m.x - 3.0f, m.y + 3.0f}, {m.x + 3.0f, m.y - 3.0f}, ink, 1.3f);
+        paintCross(c, w.rect.center(), kPanel);
         break;
     }
     case Kind::GridCell: {
@@ -1379,7 +1463,7 @@ bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
                                : routeColor(w.a, out ? w.a : w.b).alpha(0.12f + (boxes ? 0.5f : 0.55f) * a);
         // The row and column of a node that is off are greyed out; their routes keep their amounts.
         const bool off = !routing_.nodeOn(w.a) || (!out && !routing_.nodeOn(w.b));
-        const float dim = off ? 0.35f : 1.0f;
+        const float dim = off ? kDimOpacity : 1.0f;
         c.fillRect(w.rect, (amount > 0.0 ? fill : kRaised).alpha(dim), kRadiusControl);
         if (w.a == w.b)
             c.strokeRect(w.rect, nodeColor(w.a).alpha(0.35f * dim), 1.0f, kRadiusControl); // feedback diagonal
@@ -1445,7 +1529,7 @@ bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     case Kind::AlgorithmSet: {
         const bool on = algorithmOps_ == w.b;
         host_.paintButtonFace(c, w, on, hovered, kAccent, 0.22f, kRadiusControl);
-        c.text(w.rect, std::to_string(w.b), kTextLabel, on ? litInk(kText) : kDim, Align::Center, on);
+        c.text(w.rect, std::to_string(w.b), kTextLabel, on ? litInk(kText) : hovered ? kText : kDim, Align::Center, on);
         break;
     }
     case Kind::AlgorithmItem: {
@@ -1482,15 +1566,18 @@ std::string RoutingPanel::tooltip(const Widget &w) const {
         return algorithmMenuOpen_ ? std::string() : std::string(tr(Str::TipAlgorithm));
     case Kind::WireStart:
         return tr(Str::TipWireStart);
-    case Kind::NodeDelete:
-        return trf(Str::MenuSwitchOff, {nodeTitle(w.a)});
+    case Kind::NodePower:
+        return trf(routing_.nodeOn(w.a) ? Str::MenuSwitchOff : Str::MenuSwitchOn, {nodeTitle(w.a)});
     case Kind::WireEnd:
         return tr(Str::TipWireEnd);
     case Kind::Port:
         return tr(Str::TipPort);
     case Kind::LabelMode:
-        return host_.openList() == w.param ? std::string()
-                                           : trf(Str::TipRouteMode, {routeModeName(routeMode(value(w.param)))});
+        if (host_.openList() == w.param)
+            return {};
+        if (isFeedbackModeParam(w.param))
+            return trf(Str::TipFeedbackMode, {feedbackModeName(feedbackMode(value(w.param)))});
+        return trf(Str::TipRouteMode, {routeModeName(routeMode(value(w.param)))});
     case Kind::LabelRemove:
         return tr(Str::TipRemoveRoute);
     case Kind::Wire:
@@ -1515,7 +1602,7 @@ std::optional<CursorKind> RoutingPanel::cursor(const Widget &w) const {
         return CursorKind::Move;
     case Kind::Port:
     case Kind::NodeGhost:
-    case Kind::NodeDelete:
+    case Kind::NodePower:
     case Kind::WireEnd:
     case Kind::WireStart:
     case Kind::LabelMode:
@@ -1574,8 +1661,8 @@ bool RoutingPanel::press(const Widget &w, Point p, Modifiers mods) {
     case Kind::Port:
         startDrag(DragKind::Connect, w, p, false);
         break;
-    case Kind::NodeDelete:
-        edit(enabledParam(w.a), 0.0); // switch it off, as its menu does
+    case Kind::NodePower: // switch it off, or a node shown dim on, as its menu does
+        edit(enabledParam(w.a), routing_.nodeOn(w.a) ? 0.0 : 1.0);
         host_.resetHover();
         break;
     case Kind::WireEnd:
@@ -1788,9 +1875,11 @@ bool RoutingPanel::wheelOn(const Widget &w, Point, float steps, Modifiers) {
     if (w.kind != Kind::LabelMode)
         return false;
     const int whole = host_.wheelNotches(w.param, steps);
-    const int to =
-        std::clamp(static_cast<int>(routeMode(value(w.param))) + whole, 0, static_cast<int>(RouteMode::Count) - 1);
-    if (whole != 0 && to != static_cast<int>(routeMode(value(w.param)))) {
+    const bool feedback = isFeedbackModeParam(w.param);
+    const int now = feedback ? static_cast<int>(feedbackMode(value(w.param))) : static_cast<int>(routeMode(value(w.param)));
+    const int to = std::clamp(now + whole, 0,
+                              (feedback ? static_cast<int>(FeedbackMode::Count) : static_cast<int>(RouteMode::Count)) - 1);
+    if (whole != 0 && to != now) {
         const UndoScope notches(controller(), true);
         edit(w.param, to);
     }
@@ -1802,34 +1891,48 @@ bool RoutingPanel::blocksPan(const Widget &w) const {
 }
 
 namespace {
-// A route into an operator lists its modes in a menu, the one in force checked.
+// The param holding a route's mode: a route into another operator's (RouteMode), an operator's feedback's
+// (FeedbackMode); -1 for none.
+int modeParamOf(int route) {
+    for (int op = 0; op < kOps; ++op)
+        if (route == routeParam(op, op))
+            return feedbackModeIndex(op);
+    return routeModeOfRoute(route);
+}
+
+// A route into an operator lists its modes in a menu, the one in force checked: a feedback its own.
 void addRouteModes(std::vector<MenuItem> &items, int route, double mode) {
-    if (routeModeOfRoute(route) < 0)
+    const int param = modeParamOf(route);
+    if (param < 0)
         return;
-    const auto now = routeMode(mode);
-    for (int m = 0; m < static_cast<int>(RouteMode::Count); ++m)
-        items.push_back({RoutingPanel::kRouteModeCommand + m, routeModeName(static_cast<RouteMode>(m)),
-                         static_cast<int>(now) == m});
+    const int now = static_cast<int>(std::lround(mode));
+    for (int m = 0; m < listCount(param); ++m)
+        items.push_back({RoutingPanel::kRouteModeCommand + m, listItemName(param, m), now == m});
     items.push_back({0, ""});
 }
 
 } // namespace
 
-// A node's (or its edge's): Switch Off. A label's mode or x, an arrowhead or a wire: the route's modes, Reset Bend for
-// a wire bent, and Disconnect.
+// A node's (or its edge's): Switch Off, or for a node shown dim, Switch On and Hide. A label's mode or x, an arrowhead
+// or a wire: the route's modes, Reset Bend for a wire bent, and Disconnect.
 bool RoutingPanel::contextMenu(const std::optional<Widget> &hit, Point, std::vector<MenuItem> &items) {
     menuRoute_ = menuNode_ = -1;
     if (!hit)
         return false;
     auto modeOf = [&](int route) {
-        const int mode = routeModeOfRoute(route);
+        const int mode = modeParamOf(route);
         return mode >= 0 ? value(mode) : 0.0;
     };
     switch (hit->kind) {
     case Kind::Node: // the node, or its edge
     case Kind::Port:
         menuNode_ = hit->a;
-        items.push_back({kMenuSwitchOff, trf(Str::MenuSwitchOff, {nodeTitle(hit->a)})});
+        if (routing_.nodeOn(hit->a)) {
+            items.push_back({kMenuSwitchOff, trf(Str::MenuSwitchOff, {nodeTitle(hit->a)})});
+        } else {
+            items.push_back({kMenuSwitchOn, trf(Str::MenuSwitchOn, {nodeTitle(hit->a)})});
+            items.push_back({kMenuHide, trf(Str::MenuHideNode, {nodeTitle(hit->a)})});
+        }
         return true;
     case Kind::LabelMode:
     case Kind::LabelRemove:
@@ -1857,9 +1960,9 @@ void RoutingPanel::paramMenu(const Widget &w, std::vector<MenuItem> &items) {
     menuRoute_ = w.param;
     if (!routing_.wired(w.param))
         return;
-    if (w.kind != Kind::OutLabel && routeModeOfRoute(w.param) >= 0) {
+    if (w.kind != Kind::OutLabel && modeParamOf(w.param) >= 0) {
         items.push_back({0, ""});
-        addRouteModes(items, w.param, value(routeModeOfRoute(w.param)));
+        addRouteModes(items, w.param, value(modeParamOf(w.param)));
         items.pop_back(); // Disconnect follows the modes without a line between
     }
     items.push_back({kMenuDisconnect, tr(Str::MenuDisconnect)});
@@ -1870,12 +1973,18 @@ bool RoutingPanel::menuCommand(int command) {
         routing_.disconnect(menuRoute_);
     } else if (command == kMenuSwitchOff && menuNode_ >= 0) {
         edit(enabledParam(menuNode_), 0.0); // switch a node off
+    } else if (command == kMenuSwitchOn && menuNode_ >= 0) {
+        edit(enabledParam(menuNode_), 1.0); // a node shown dim, where it is
+    } else if (command == kMenuHide && menuNode_ >= 0) {
+        routing_.hideNode(menuNode_); // docked as a ghost under OUT
+        host_.resetHover();
     } else if (command >= kRouteModeCommand && command < kRouteModeCommand + static_cast<int>(RouteMode::Count) &&
-               menuRoute_ >= 0 && routeModeOfRoute(menuRoute_) >= 0) {
-        edit(routeModeOfRoute(menuRoute_), command - kRouteModeCommand);
+               menuRoute_ >= 0 && modeParamOf(menuRoute_) >= 0 &&
+               command - kRouteModeCommand < listCount(modeParamOf(menuRoute_))) {
+        edit(modeParamOf(menuRoute_), command - kRouteModeCommand);
     } else if (command == kMenuResetBend && menuRoute_ >= 0) {
         const UndoScope step(controller());
-        routing_.setWireBend(menuRoute_, kDefaultWireBend);
+        routing_.setWireBend(menuRoute_, RoutingModel::defaultWireBend(menuRoute_)); // a line to OUT straight
     } else {
         return false;
     }

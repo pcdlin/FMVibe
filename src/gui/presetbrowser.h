@@ -1,11 +1,11 @@
 #pragma once
 
 // The editor's presets panel: the preset bar's info (the preset's name, category and author, the (i) beside them) and
-// what opens from it over the editor: the info card, the preset browser with its sidebar, list and search, the Save
-// dialog (which also edits a preset's info) and its New Category, New Folder and Rename forms, with the folders'
-// context menus. What the editor shows of the preset library and of a preset's info (see PresetInfo), through the
+// what opens from it over the editor: the info card, the preset browser with its sidebar, list and search (and its
+// folders' context menus), the Save sheet (which also edits a preset's info, and moves it) with its list of folders,
+// and the New Category, New Folder and Rename forms. What the editor shows of the preset library and of a preset's info (see PresetInfo), through the
 // controller's PresetStore. The preset bar's other buttons (Init, Load, Save, Save As and the arrows) are the View's,
-// which loads a preset of the library through openPreset() and opens the Save dialog through openSave().
+// which loads a preset of the library through openPreset() and opens the Save sheet through openSave().
 
 #include "controller.h"
 #include "panel.h"
@@ -28,18 +28,18 @@ public:
     static constexpr int kConfirmLoad = 1;
     static constexpr int kConfirmCategoryRemove = 8; // asking before one of the user's own categories goes
     static constexpr int kConfirmFolderDelete = 9;   // asking before a preset folder goes to the Recycle Bin
-    // The Save dialog's folder tree's context menu (and the browser's): a new folder in the folder the menu was opened
-    // on, that folder in Explorer, renaming it and deleting it (see View::menuCommand(), which numbers the others).
+    // The browser's folder tree's context menu: a new folder in the folder the menu was opened on, that folder in Explorer, renaming it and deleting it (see View::menuCommand(), which numbers the others).
     static constexpr int kNewFolderCommand = 44;
     static constexpr int kOpenFolderCommand = 45;
     static constexpr int kRenameFolderCommand = 46;
     static constexpr int kDeleteFolderCommand = 47;
 
-    // What the preset browser, the info card and the Save dialog show: whether each is open, the presets the browser
+    // What the preset browser, the info card and the Save sheet show: whether each is open, the presets the browser
     // lists (in its order) and the one picked.
     bool browserShown() const { return browserOpen_; }
     bool infoCardShown() const { return infoCardOpen_; }
     bool saveShown() const { return saveMode_ != SaveMode::None; }
+    bool saveFolderListShown() const { return saveMode_ != SaveMode::None && saveFolderList_; }
     bool nameMenuShown() const { return nameMenu_ != 0; }
     std::vector<int> browserListed() const { return browserRows(); }
     int browserPicked() const { return browserPick_; }
@@ -47,8 +47,8 @@ public:
     std::vector<int> browserCategoryCounted() const { return browserCategoryCounts(); } // by browserCategoryList()'s rows
     // Loads a preset of the library, asking first if the patch changed since the last.
     void openPreset(int index, bool close = true);
-    // Opens the Save dialog: to save the patch as a preset (Save As), or to edit the info of the library's preset
-    // `index`.
+    // Opens the Save sheet: to save the patch as a preset (Save As), or to edit the info of the library's preset
+    // `index` and move it to another folder.
     void openSave(int index = -1);
 
     bool modal() const override;
@@ -111,26 +111,29 @@ private:
     // Scrolls the list so the preset's row shows: about in the middle, or just inside the list.
     void revealBrowserRow(int preset, bool middle);
 
-    // The preset bar's info, the info card, the browser and the Save dialog.
+    // The preset bar's info, the info card, the browser and the Save sheet.
     void paintPresetBar(Canvas &c, const Widget &w, bool hovered);
     std::vector<Widget> infoCardWidgets() const;
     void paintInfoCard(Canvas &c);
     // Opens the browser on the preset loaded, in its folder; or on `preset`.
     void openBrowser(int preset = -1);
-    void rememberBrowserPlace(); // the sidebar's entry picked, kept in the user's settings for the next browser
+    void dropLostCategories(); // the filters by a category it no longer lists, which nothing would take off
     // Save Here: offered while the browser shows a folder presets can be saved in, and on as Save As is.
     bool saveHereShown() const;
     bool saveHereOn() const;
-    void openSaveIn(const std::string &folder); // the Save dialog, that folder picked and its row in sight
+    void openSaveIn(const std::string &folder); // the Save sheet, that folder picked
     Rect browserListArea() const;
     int browserVisible() const;
+    int browserListEnd() const;      // how many rows the list scrolls past, at most
+    Rect browserListTrack() const;   // its scrollbar's track, at its right
+    Rect browserListThumb() const;   // and thumb, at least as tall as the sidebar's
     std::vector<TreeRow> browserTree() const;
     std::vector<CategoryRow> browserCategoryList() const;
     static bool ownCategory(const CategoryRow &row);
     int presetsInCategory(const std::string &name) const; // of all of the library's, whatever the case
     int presetsInFolder(const std::string &folder) const;
     std::vector<int> browserCategoryCounts() const;
-    // The category rows the Save dialog offers: the built-in ones and the user's own.
+    // The category rows the Save sheet offers: the built-in ones and the user's own.
     std::vector<CategoryRow> saveCategoryList() const;
     // How the browser's sidebar lays out its rows, scrolled: each its kind, its row and where it is.
     struct SideItem {
@@ -150,13 +153,27 @@ private:
     void saveKey(Key key);
     void stepSaveField(int step);
     void runSave();
+    // Whether saving writes over a preset: one of the name in the folder picked, which isn't the one whose info is
+    // edited.
+    bool saveReplaces() const;
     struct SaveLayout {
-        Rect panel, name, author, description, folders, warning, toFile, cancel, save, close;
+        Rect panel, name, author, description, folder, warning, toFile, cancel, save, close;
         std::vector<Rect> chips; // saveCategoryList(), then None, then + New
+        // The list of folders while it is open: its panel, where its rows scroll (Factory's, then saveFolders()'s) and
+        // New Folder under them.
+        Rect list, listRows, listNew;
     };
     SaveLayout saveLayout() const;
-    // The folders the Save dialog lists: the preset folder ("") first, then presetFolders().
+    // The folders the Save sheet lists: the preset folder ("") first, then presetFolders().
     std::vector<std::string> saveFolders() const;
+    // Opens the list of folders (or closes it), the folder picked in sight.
+    void toggleSaveFolderList();
+    // How far the list's rows scroll, at most.
+    float saveFolderListEnd() const;
+    // Its scrollbar's track, at the rows' right (which stop short of it), and thumb, while it scrolls.
+    Rect saveFolderTrack(const SaveLayout &l) const;
+    Rect saveFolderThumb(const SaveLayout &l) const;
+    void paintSaveFolderList(Canvas &c, const SaveLayout &l);
     // The New Category or New Folder form.
     void openNameMenu(int mode, Point at);
     std::vector<Widget> nameMenuWidgets() const;
@@ -170,8 +187,51 @@ private:
     // A preset's pill: its category's in capitals, on its color; nothing for none. Its width.
     float paintCategoryPill(Canvas &c, Point at, float height, const std::string &category, float textSize);
 
+    // What the browser works out from the whole library, kept from one paint, hit test and poll to the next while
+    // nothing it comes from changes: a library of thousands of presets would otherwise be gone through many times a
+    // frame. Each part is worked out when first asked for. What it comes from is the library itself (the store's entries
+    // and libraryEdits_, which every edit through the store bumps, and its revision, which another instance's edits and
+    // scans move), the preset loaded, and for the rows what the browser
+    // shows (its place, the search, the filters) and for the tree the folders opened in it.
+    struct Memo {
+        unsigned edits = ~0u;
+        uint64_t revision = ~uint64_t{0}; // the store's (see PresetStore::presetsRevision())
+        const PresetEntry *entries = nullptr;
+        size_t count = 0;
+        std::wstring presetFile;
+        std::optional<std::vector<CategoryRow>> categories;
+        std::optional<std::vector<std::string>> folders;
+        std::optional<std::vector<char>> favorites; // by preset
+        std::optional<int> favoriteCount;
+        std::optional<std::vector<int>> recent;
+        std::optional<int> loaded;
+        std::set<std::string> treeOpen;
+        std::optional<std::vector<TreeRow>> tree;
+        std::optional<bool> treeSubfolders;
+        std::optional<std::vector<int>> treeCounts; // by tree row
+        BrowserScope scope = BrowserScope::Factory;
+        std::string folder, search;
+        bool subfolders = true;
+        std::set<std::string> filters;
+        std::optional<std::vector<int>> rows, rowsAll, categoryCounts;
+    };
+    Memo &memo() const; // the memo, what has changed since taken out of it
+    // The store, for an edit through it, after which the library may differ: what the memo kept of it goes.
+    PresetStore &editStore() {
+        ++libraryEdits_;
+        return presetStore();
+    }
+    bool favorite(int preset) const;
+    int favoriteCount() const;
+    std::vector<int> recentPresets() const;
+    int loadedPreset() const;
+    std::vector<std::string> presetFolders() const;
+    std::vector<int> browserTreeCounts() const; // how many presets each of browserTree()'s rows holds
+
     PanelHost &host_;
-    std::optional<std::string> menuFolder_;  // the Save dialog's folder the open context menu was opened on
+    mutable Memo memo_;
+    unsigned libraryEdits_ = 0;
+    std::optional<std::string> menuFolder_;  // the browser's folder the open context menu was opened on
     Rect menuFolderRow_;                     // and where its row is
     std::string confirmFolder_;              // the folder kConfirmFolderDelete asks about, by its parts joined by '/'
     std::string renameFolder_;               // the folder the name form renames (nameMenu_ 4)
@@ -186,18 +246,22 @@ private:
     bool browserSubfolders_ = true;             // a folder lists its subfolders' presets too
     float browserSideScroll_ = 0.0f;            // how far the sidebar is scrolled, in px
     float sideDragFrom_ = 0.0f;                 // its thumb dragged: where it was scrolled to as it was grabbed
+    int listDragFrom_ = -1;                     // the list's thumb dragged: the row it was scrolled to, or -1 (the sidebar's)
     mutable std::vector<std::pair<int, Rect>> browserCrumbRects_; // where the folder's parts were painted
     mutable std::vector<std::pair<int, Rect>> browserChipRects_;  // and the category filters
     bool infoCardOpen_ = false;
     enum class SaveMode { None, Save, Info };
     SaveMode saveMode_ = SaveMode::None;
     int saveIndex_ = -1;          // editing info: the library's preset
-    std::string saveFolder_;      // saving: where
+    std::string saveFolder_;      // where it goes (editing info, where it is to begin with)
     std::string saveCategory_;    // the category picked, as stored ("" for None)
-    float saveFolderScroll_ = 0.0f;
+    bool saveFolderList_ = false; // the list of folders open
+    float saveFolderScroll_ = 0.0f; // how far its rows are scrolled, in px
+    float saveFolderDragFrom_ = -1.0f; // its thumb dragged: where it was scrolled to as it was grabbed, or -1
+    bool saveAuthorTyped_ = false;  // the author typed into since the sheet opened, which saving then remembers
     TextField saveName_, saveAuthor_, saveDescription_, newName_;
     Field saveFocus_ = Field::SaveName;
-    int nameMenu_ = 0; // the form open: 1 New Category, 2 New Folder from the browser, 3 from the Save dialog, 4 Rename
+    int nameMenu_ = 0; // the form open: 1 New Category, 2 New Folder from the browser, 3 from the Save sheet, 4 Rename
     Point nameMenuAt_;
     int nameColor_ = kBuiltInCategories;
     int browserScroll_ = 0;                  // rows scrolled past, before clamping

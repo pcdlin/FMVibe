@@ -36,6 +36,7 @@ void Effects::prepare(double sampleRate) {
         slot.widener.prepare(sampleRate);
         slot.flanger.prepare(sampleRate);
         slot.chorus.prepare(sampleRate);
+        slot.disperser.prepare(sampleRate);
         Analyzer::prepare(slot.analyzed, static_cast<int>(&slot - slots_.data()), kFxSlots + kFilters);
         if (!slot.amp)
             slot.amp = std::make_unique<fx::AmpFx>();
@@ -46,11 +47,28 @@ void Effects::prepare(double sampleRate) {
     eqCrossovers_ = fx::Eq::crossovers(sampleRate);
     if (!lags_)
         lags_ = std::make_unique<Lags>();
-    for (int kind = 0; kind < FxLag::kKinds; ++kind)
+    for (int kind = 0; kind < FxLag::kUpDowns; ++kind)
         for (UpDown &side : lags_->fresh[kind])
             side.prepare(sampleRate, FxLag::factorOf(kind));
-    for (SlotDry &dry : lags_->dry) // none, to take one designed for this rate (see slotDry())
+    // The waits' lines, two for each pool path and four for each slot's dry sound.
+    const int wait = throughZeroWaitSamples(sampleRate);
+    lags_->waitLines.assign(static_cast<size_t>(wait) * 2 * (kPoolPaths + 2 * kFxSlots));
+    float *line = &lags_->waitLines[0];
+    auto place = [&](Wait &w) {
+        w = {line, wait, 0};
+        line += wait;
+    };
+    for (auto &path : lags_->poolWait)
+        for (Wait &side : path)
+            place(side);
+    for (SlotDry &dry : lags_->dry) { // none, to take one designed for this rate (see slotDry())
         dry.now = dry.was = {};
+        dry.lag = dry.wasLag = {};
+        for (Wait &side : dry.nowWait)
+            place(side);
+        for (Wait &side : dry.wasWait)
+            place(side);
+    }
     reset();
 }
 
@@ -65,6 +83,7 @@ void Effects::reset() {
     }
     tail_ = 0;
     flushing_ = false;
+    flushHeld_ = 0;
     clearGraph();
     for (auto &node : wires_)
         node.fill(Wire{});
@@ -134,6 +153,9 @@ void Effects::start(int slot, const fx::Context &ctx) {
         break;
     case FxType::Utility:
         s.utility.start(ctx);
+        break;
+    case FxType::LoFi:
+        s.lofi.start(ctx);
         break;
     case FxType::Amp:
         s.amp->start(ctx);
@@ -226,8 +248,10 @@ void Effects::process(float *left, float *right, uint32_t frames, const ParamVal
             if (std::abs(io[0][s]) > 1e-6f || std::abs(io[1][s]) > 1e-6f)
                 keep = static_cast<int64_t>(0.05 * sampleRate_);
         tail_ = std::max(tail_ - static_cast<int64_t>(n), keep);
-        // Flushed, once every effect has faded out: they start again cleared, and so does what the graph holds.
-        if (flushing_ && std::all_of(slots_.begin(), slots_.end(), [](const Slot &s) { return s.fade <= 0.0; })) {
+        // Flushed, once every effect has faded out and kFlushHold has passed: they start again cleared, and so does
+        // what the graph holds.
+        flushHeld_ = std::max<int64_t>(flushHeld_ - static_cast<int64_t>(n), 0);
+        if (flushing_ && flushHeld_ == 0 && std::all_of(slots_.begin(), slots_.end(), [](const Slot &s) { return s.fade <= 0.0; })) {
             flushing_ = false;
             clearGraph();
         }
@@ -321,8 +345,9 @@ void Effects::runSlot(int slot, float *const *io, uint32_t n, const ParamValues 
     const bool ampMix = fx.running == FxType::Amp && fx.fade > 0.0 &&
                         (fx.amp->mix < 1.0 || p[paramIndex(slot, FxParam::AmpMix)] < 1.0);
     float dry[2][kChunk];
-    slotDry(slot, io, dry, n, p, !(on && fx.fade >= 1.0) || ampMix);
+    const int dryWait = slotDry(slot, io, dry, n, p, !(on && fx.fade >= 1.0) || ampMix);
     if (!on && fx.fade <= 0.0) {
+        fx.prime = 0; // started again from the start
         reduction_[slot] = {};
         bandLevel_[slot] = {};
         bandGain_[slot] = {};
@@ -332,8 +357,11 @@ void Effects::runSlot(int slot, float *const *io, uint32_t n, const ParamValues 
         return;
     }
     const auto ctx = context(slot, p, tempo, pitch); // an fx::Context (`fx` here is the slot)
-    if (fx.fade <= 0.0)
+    if (fx.fade <= 0.0 && fx.prime <= 0) {
         start(slot, ctx);
+        // A flanger through zero puts out nothing until its dry sound's wait has filled.
+        fx.prime = fxSlotWaits([&p](int i) { return p[i]; }, slot) ? throughZeroWaitSamples(sampleRate_) : 0;
+    }
     // Each type's run, by the type it processes as: a static dispatch, every type's state held in the slot.
     switch (fx.running) {
     case FxType::Shaper:
@@ -372,6 +400,9 @@ void Effects::runSlot(int slot, float *const *io, uint32_t n, const ParamValues 
     case FxType::Utility:
         fx.utility.run(ctx, io, n);
         break;
+    case FxType::LoFi:
+        fx.lofi.run(ctx, io, n);
+        break;
     case FxType::Reverb:
     case FxType::Phaser:
     case FxType::Flanger:
@@ -404,7 +435,12 @@ void Effects::runSlot(int slot, float *const *io, uint32_t n, const ParamValues 
         return;
     orderStale_ = true; // fading: an effect taken away is in the graph until it has faded out (see nodeWanted())
     for (uint32_t s = 0; s < n; ++s) {
-        fx.fade = std::clamp(fx.fade + (on ? fadeStep : -fadeStep), 0.0, 1.0);
+        if (on && fx.prime > 0)
+            --fx.prime; // its wet sound still silent: the dry one goes on
+        else if (!on && static_cast<int>(s) < dryWait)
+            ; // its dry sound still silent (a new path's wait filling): the wet one goes on
+        else
+            fx.fade = std::clamp(fx.fade + (on ? fadeStep : -fadeStep), 0.0, 1.0);
         for (int c = 0; c < 2; ++c)
             io[c][s] = static_cast<float>(dry[c][s] + (io[c][s] - dry[c][s]) * fx.fade);
     }
@@ -463,6 +499,7 @@ void Effects::setEnd(WireEnd &e, int port, double level, double fade, const FxLa
     e.port = port;
     e.level = level;
     e.fade = fade;
+    e.prime = 0;
     e.pad = port >= 0 ? pad : FxLag{};
     if (!lags_ || e.pad.none() || e.pad.count() > kEndPaths)
         return;
@@ -478,7 +515,14 @@ void Effects::setEnd(WireEnd &e, int port, double level, double fade, const FxLa
         for (int j = 0; j < e.pad.paths[kind]; ++j) {
             const int i = e.path[k++];
             lags_->taken[i] = true;
-            lags_->pool[i] = lags_->fresh[kind]; // cleared, at that factor
+            lags_->kind[i] = static_cast<uint8_t>(kind);
+            if (kind == FxLag::kWait) {
+                for (Wait &side : lags_->poolWait[i])
+                    side.reset();
+                e.prime = std::max(e.prime, lags_->poolWait[i][0].size); // silent until it has filled
+            } else {
+                lags_->pool[i] = lags_->fresh[kind]; // cleared, at that factor
+            }
         }
     e.paths = found;
 }
@@ -489,27 +533,50 @@ void Effects::padEnd(const WireEnd &e, const float *const *from, float (*out)[kC
             std::copy_n(from[c], n, out[c]);
         else
             std::fill_n(out[c], n, 0.0f); // a node not running: its silence, through the pad as anything else
-        for (int k = 0; k < e.paths; ++k)
-            lags_->pool[e.path[k]][c].run(out[c], static_cast<int>(n));
+        for (int k = 0; k < e.paths; ++k) {
+            const int i = e.path[k];
+            if (lags_->kind[i] == FxLag::kWait)
+                lags_->poolWait[i][c].run(out[c], static_cast<int>(n));
+            else
+                lags_->pool[i][c].run(out[c], static_cast<int>(n));
+        }
     }
 }
 
-void Effects::slotDry(int slot, const float *const *io, float (*dry)[kChunk], uint32_t n, const ParamValues &p,
-                      bool needed) {
+int Effects::slotDry(int slot, const float *const *io, float (*dry)[kChunk], uint32_t n, const ParamValues &p,
+                     bool needed) {
     std::copy_n(io[0], n, dry[0]);
     std::copy_n(io[1], n, dry[1]);
     SlotDry &d = lags_->dry[slot];
-    const int factor = fxSlotFactor([&p](int i) { return p[i]; }, slot);
-    if (factor != d.now[0].factor() && d.wasFade <= 0.0) { // another path: the one it had fades out
+    const auto get = [&p](int i) { return p[i]; };
+    // Another path: the one it had fades out.
+    if (const FxLag lag = fxSlotLag(get, slot); lag != d.lag && d.wasFade <= 0.0) {
         d.was = d.now;
+        std::swap(d.wasWait, d.nowWait);
+        d.wasLag = d.lag;
+        d.lag = lag;
+        const int factor = fxSlotFactor(get, slot);
         for (int c = 0; c < 2; ++c)
             d.now[c] = factor >= 2 ? lags_->fresh[FxLag::kindOf(factor)][c] : UpDown{};
+        for (Wait &side : d.nowWait)
+            side.reset();
+        d.prime = d.lag.paths[FxLag::kWait] ? d.nowWait[0].size : 0;
         d.wasFade = d.live ? 1.0 : 0.0;
     }
-    if (!needed) { // the effect fully in: its dry sound isn't heard, and starts again from silence when it is
+    int prime = d.prime; // of this chunk's samples, how many the wait has yet to fill
+    d.prime = std::max(d.prime - static_cast<int>(n), 0);
+    if (!needed) {
+        // The effect fully in: its dry sound isn't heard, and starts again from silence when it is. All but a wait,
+        // which goes on filling: as long as the effect would fade out in, it would leave a gap to fade into.
+        if (d.lag.paths[FxLag::kWait])
+            for (int c = 0; c < 2; ++c) {
+                float waited[kChunk];
+                std::copy_n(io[c], n, waited);
+                d.nowWait[c].run(waited, static_cast<int>(n));
+            }
         d.live = false;
         d.wasFade = 0.0;
-        return;
+        return prime;
     }
     if (!d.live) {
         for (UpDown &side : d.now)
@@ -522,22 +589,37 @@ void Effects::slotDry(int slot, const float *const *io, float (*dry)[kChunk], ui
         if (crossing) {
             std::copy_n(dry[c], n, was[c]);
             d.was[c].run(was[c], static_cast<int>(n));
+            if (d.wasLag.paths[FxLag::kWait])
+                d.wasWait[c].run(was[c], static_cast<int>(n));
         }
         d.now[c].run(dry[c], static_cast<int>(n));
+        if (d.lag.paths[FxLag::kWait])
+            d.nowWait[c].run(dry[c], static_cast<int>(n));
     }
     if (!crossing)
-        return;
+        return prime;
     const double fadeStep = 1.0 / (0.005 * sampleRate_);
     for (uint32_t s = 0; s < n; ++s) {
-        d.wasFade = std::max(d.wasFade - fadeStep, 0.0);
+        if (prime > 0)
+            --prime; // the new path's wait still silent: the one it had goes on
+        else
+            d.wasFade = std::max(d.wasFade - fadeStep, 0.0);
         const float w = static_cast<float>(0.5 - 0.5 * std::cos(std::numbers::pi * d.wasFade));
         for (int c = 0; c < 2; ++c)
             dry[c][s] += (was[c][s] - dry[c][s]) * w;
     }
+    return 0; // the path it had heard meanwhile
 }
 
 void Effects::idleSlot(int slot) {
     slots_[slot].fade = 0.0; // so start() clears it when it runs again
+    if (lags_) { // and its dry sound: what its wait held is long gone
+        SlotDry &d = lags_->dry[slot];
+        d.live = false;
+        for (Wait &side : d.nowWait)
+            side.reset();
+        d.prime = 0;
+    }
     reduction_[slot] = {};
     bandLevel_[slot] = {};
     bandGain_[slot] = {};
@@ -561,6 +643,8 @@ bool Effects::graphParamsChanged(const ParamValues &p) {
     for (int slot = 0; slot < kFxSlots; ++slot) {
         take(p[paramIndex(slot, FxParam::Type)]);
         take(p[paramIndex(slot, FxParam::AmpOversampling)]);
+        take(p[paramIndex(slot, FxParam::ShaperOversampling)]);
+        take(p[paramIndex(slot, FxParam::FlangerThroughZero)]);
     }
     for (int split = 0; split < kFxSplits; ++split)
         take(p[paramIndex(split, SplitParam::Used)]);
@@ -738,6 +822,10 @@ void Effects::mixInputs(int node, float (*mix)[kChunk], uint32_t n, const ParamV
             from[1] = padded[1];
             heard = true;
         }
+        if (e.prime > 0) { // its pad's wait still filling: it waits to fade in, as long as this chunk is silent
+            fadeTo = std::min(fadeTo, e.fade);
+            e.prime = std::max(e.prime - static_cast<int>(n), 0);
+        }
         const double step = rampStep(e.level, target, n, rampShortest_);
         const double end = rampEnds(e.level, target, n, rampShortest_) ? target : e.level + step * n;
         double level = e.level, fade = e.fade;
@@ -789,8 +877,9 @@ void Effects::mixInputs(int node, float (*mix)[kChunk], uint32_t n, const ParamV
             }
         }
         const bool asSet = w.now.port == set && w.now.pad == pad;
+        const bool priming = w.now.prime > 0; // what it came from goes on until what it comes from is heard
         add(w.now, asSet ? wireTarget(node, input, p) : w.now.level, asSet ? 1.0 : 0.0);
-        add(w.was, w.was.level, 0.0);
+        add(w.was, w.was.level, priming ? w.was.fade : 0.0);
     }
 }
 
@@ -823,10 +912,8 @@ void Effects::splitCoefs(SplitFilters &f, double lowNorm, double highNorm) const
     }
     const double low = std::min(hz[0], 0.3 * sampleRate_); // as crossoverCoefs() keeps it
     if (f.mode == 24) {
-        const Coefs lp = biquad(BiquadType::LowPass, low, sampleRate_);
-        const Coefs hp = biquad(BiquadType::HighPass, low, sampleRate_);
-        f.coefs.lp1 = {lp.b0, lp.b1, lp.b2, lp.a1, lp.a2};
-        f.coefs.hp1 = {hp.b0, hp.b1, hp.b2, hp.a1, hp.a2};
+        f.coefs.lp1 = biquadCoefs(biquad(BiquadType::LowPass, low, sampleRate_));
+        f.coefs.hp1 = biquadCoefs(biquad(BiquadType::HighPass, low, sampleRate_));
         return;
     }
     onePoles(low, f.onePoleLow, f.onePoleHigh, nullptr);

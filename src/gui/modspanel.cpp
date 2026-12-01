@@ -212,6 +212,18 @@ ModsPanel::MenuNode ModsPanel::cascadeTreeNow() const {
     return found;
 }
 
+std::vector<int> ModsPanel::cascadeOffers() const {
+    std::vector<int> picks;
+    auto walk = [&](auto &self, const MenuNode &node) -> void {
+        if (node.pick != -2)
+            picks.push_back(node.pick);
+        for (const MenuNode &child : node.children)
+            self(self, child);
+    };
+    walk(walk, cascadeCategories());
+    return picks;
+}
+
 ModsPanel::MenuNode ModsPanel::cascadeCategories() const {
     MenuNode root;
     if (!cascade_)
@@ -257,6 +269,15 @@ ModsPanel::MenuNode ModsPanel::cascadeCategories() const {
         if (!node.children.empty())
             root.children.push_back(std::move(node));
     };
+    // A list of sources longer than a column holds (every place holding an LFO, say) goes on in columns beside it, about
+    // as tall, so it stays inside the editor.
+    auto inColumns = [](MenuNode node) {
+        const size_t columns = (node.children.size() + kCascadeColumnRows - 1) / kCascadeColumnRows;
+        const size_t rows = columns > 1 ? (node.children.size() + columns - 1) / columns : node.children.size();
+        for (size_t i = rows; i < node.children.size(); i += rows)
+            node.children[i].newColumn = true;
+        return node;
+    };
 
     if (menu.kind != CascadeKind::Target) {
         // A source can't take a modulation it has already, nor one past its slots; an aux can't be the row's own source.
@@ -296,9 +317,9 @@ ModsPanel::MenuNode ModsPanel::cascadeCategories() const {
              : mods_.sourceTypeOf(source) == SourceType::Env ? envs
                                                              : others)
                 .children.push_back(sourcePick(source));
-        keep(std::move(lfos));
-        keep(std::move(envs));
-        keep(std::move(others));
+        keep(inColumns(std::move(lfos)));
+        keep(inColumns(std::move(envs)));
+        keep(inColumns(std::move(others)));
         MenuNode macros = category(tr(Str::CascadeMacros));
         for (int macro = 0; macro < kMacros; ++macro)
             macros.children.push_back(sourcePick(kMaxSources + macro));
@@ -332,8 +353,9 @@ ModsPanel::MenuNode ModsPanel::cascadeCategories() const {
         }
         return node;
     };
+    // A field the patch leaves unused (see fieldInUse()) isn't listed, unless it is what the row modulates now.
     auto add = [&](MenuNode &to, int index, const std::string &prefix) {
-        if (isModTarget(index))
+        if (isModTarget(index) && (fieldInUse(get, index) || index == target))
             to.children.push_back(targetPick(afterPrefix(table_[index].name, prefix), index));
     };
 
@@ -352,7 +374,7 @@ ModsPanel::MenuNode ModsPanel::cascadeCategories() const {
                         : tr(Str::CascadeOff);
         const std::string prefix = trf(Str::ParamOp, {kNodeNames[op]});
         // In two columns, about as tall: the pitch, level, phase (and the warp's amount) and unison, then the envelope
-        // and the noise.
+        // (the fields its mode plays: the AHDSR's, the drawn envelope's or the Rate/Level envelope's) and the noise.
         const std::pair<Str, std::vector<OpParam>> sections[] = {
             {Str::CascadePitch, {OpParam::Ratio, OpParam::Transpose, OpParam::Detune, OpParam::FixedFreq}},
             {Str::CascadeLevel, {OpParam::Out, OpParam::Pan}},
@@ -361,14 +383,26 @@ ModsPanel::MenuNode ModsPanel::cascadeCategories() const {
              {OpParam::UnisonDetune, OpParam::UnisonSpread, OpParam::UnisonBlend, OpParam::PhaseRandom}},
             {Str::CascadeEnvelope,
              {OpParam::Attack, OpParam::Hold, OpParam::Decay, OpParam::Sustain, OpParam::Release, OpParam::AttackCurve,
-              OpParam::DecayCurve, OpParam::ReleaseCurve}},
-            {Str::CascadeNoise, {OpParam::NoiseSlope}}};
+              OpParam::DecayCurve, OpParam::ReleaseCurve, OpParam::EnvLength, OpParam::EnvSlew, OpParam::EnvRate1,
+              OpParam::EnvRate2, OpParam::EnvRate3, OpParam::EnvRate4, OpParam::EnvLevel1, OpParam::EnvLevel2,
+              OpParam::EnvLevel3, OpParam::EnvLevel4, OpParam::EnvRateScale, OpParam::EnvOut, OpParam::EnvAtten}},
+            {Str::CascadeNoise, {OpParam::NoiseSlope}},
+            {Str::CascadeKeys, {OpParam::KeyBreak, OpParam::KeyLeftDepth, OpParam::KeyRightDepth}},
+            {Str::CascadeTable, {OpParam::TablePos}},
+            {Str::CascadeSample,
+             {OpParam::SampleStart, OpParam::SampleRoot, OpParam::LoopStart, OpParam::LoopEnd, OpParam::LoopFade}}};
         for (const auto &[title, fields] : sections) {
+            // A section none of whose fields the operator plays (a Wavetable's or a Sample's on another wave) is left
+            // out, heading and all.
+            MenuNode section;
+            for (OpParam field : fields)
+                add(section, paramIndex(op, field), prefix);
+            if (section.children.empty() && (title == Str::CascadeTable || title == Str::CascadeSample))
+                continue;
             node.children.push_back(heading(title));
             node.children.back().newColumn = title == Str::CascadeEnvelope;
-            for (OpParam field : fields)
-                if (field != OpParam::Ratio || !isDataWave(opWave(value(paramIndex(op, OpParam::Wave))))) // none of its own
-                    add(node, paramIndex(op, field), prefix);
+            for (MenuNode &child : section.children)
+                node.children.push_back(std::move(child));
         }
         operators.children.push_back(std::move(node));
     }
@@ -401,7 +435,8 @@ ModsPanel::MenuNode ModsPanel::cascadeCategories() const {
         MenuNode node = category(kNodeNames[kOps + filter]);
         const std::string prefix = trf(Str::ParamFilter, {std::to_string(filter + 1)});
         for (FilterParam field :
-             {FilterParam::Cutoff, FilterParam::Resonance, FilterParam::KeyTrack, FilterParam::Drive, FilterParam::Mix})
+             {FilterParam::Cutoff, FilterParam::Resonance, FilterParam::Vowel, FilterParam::Morph, FilterParam::KeyTrack,
+              FilterParam::Drive, FilterParam::Mix})
             add(node, paramIndex(filter, field), prefix);
         filters.children.push_back(std::move(node));
     }
@@ -484,7 +519,7 @@ ModsPanel::MenuNode ModsPanel::cascadeCategories() const {
         }
         modulation.children.push_back(std::move(node));
     }
-    keep(std::move(modulation));
+    keep(inColumns(std::move(modulation)));
 
     // Then the macros' knobs, by their names and in their colors.
     MenuNode macroKnobs = category(tr(Str::CascadeMacros));
@@ -493,6 +528,12 @@ ModsPanel::MenuNode ModsPanel::cascadeCategories() const {
                                                  paramIndex(macro, MacroParam::Value),
                                                  kSourceColors[kMaxSources + macro]));
     keep(std::move(macroKnobs));
+
+    // And the sequencer's Swing, Gate, Velocity and Humanize (see isSeqFeel()).
+    MenuNode sequencer = category(tr(Str::CascadeSequencer));
+    for (int k = 0; k < kSeqFeelCount; ++k)
+        add(sequencer, seqFeelIndex(k), std::string(tr(Str::CascadeSequencer)));
+    keep(std::move(sequencer));
     markHolds(root);
     return root;
 }
@@ -662,8 +703,6 @@ void ModsPanel::paintCascade(Canvas &c) {
     for (size_t k = 0; k < levels.size(); ++k) {
         const MenuNode &level = *levels[k];
         const Rect r = rects[k];
-        if (!look.flat) // a flat menu's panel brings its own, softer one
-            c.fillRect({r.x + 2.0f, r.y + 4.0f, r.w, r.h}, kBackground.alpha(0.5f), kRadiusCard); // a shadow
         paintMenuPanel(c, r);
         const bool searching = k == 0 && cascadeSearches();
         if (searching) { // its search, and the x that empties it
@@ -674,9 +713,7 @@ void ModsPanel::paintCascade(Canvas &c) {
                 const std::optional<Widget> &hover = host_.hovered();
                 const bool on = hover && hover->kind == Kind::SearchClear &&
                                 hover->a == static_cast<int>(Field::CascadeSearch);
-                const Point m = x.center();
-                c.line({m.x - 3.5f, m.y - 3.5f}, {m.x + 3.5f, m.y + 3.5f}, on ? kText : kDim, 1.3f);
-                c.line({m.x - 3.5f, m.y + 3.5f}, {m.x + 3.5f, m.y - 3.5f}, on ? kText : kDim, 1.3f);
+                paintCross(c, x.center(), on ? kText : kDim);
             }
         }
         // While it finds targets, the match Up and Down picked is lit as the mouse lights one.
@@ -692,7 +729,8 @@ void ModsPanel::paintCascade(Canvas &c) {
             const std::optional<Widget> &hover = host_.hovered();
             const bool hovered = hover && hover->kind == Kind::CascadeItem && hover->a == static_cast<int>(k) &&
                                  hover->b == static_cast<int>(i);
-            paintMenuRow(c, at, opened || ((hovered || picked == static_cast<int>(i)) && item.enabled), false);
+            // The row it has picked shaded as every menu's is, and checked.
+            paintMenuRow(c, at, opened || ((hovered || picked == static_cast<int>(i)) && item.enabled), item.checked);
             const Color ink = item.enabled ? kText : kFaint;
             float x = at.x + 8.0f;
             if (item.color) {
@@ -710,9 +748,7 @@ void ModsPanel::paintCascade(Canvas &c) {
                 c.fillCircle({x + labelW + 7.0f, at.center().y}, 2.5f, kText);
             float right = at.right() - 8.0f;
             if (!item.children.empty()) { // a chevron for a category
-                const Point m{right - 3.0f, at.center().y};
-                const Point chevron[] = {{m.x - 2.0f, m.y - 4.0f}, {m.x + 2.0f, m.y}, {m.x - 2.0f, m.y + 4.0f}};
-                c.polyline(chevron, 3, opened ? kText : kDim, 1.4f);
+                paintChevron(c, {right - 3.0f, at.center().y}, opened ? kText : kDim, ChevronWay::Right, true);
                 right -= 12.0f;
             }
             if (item.checked) {
@@ -793,15 +829,21 @@ void ModsPanel::paintBack(Canvas &c) {
                           hover->a == m.source && hover->b == m.slot && kModsList.contains(host_.mouse()) &&
                           host_.isHovered(*hover)) ||
                          (cascade_ && cascade_->source == m.source && cascade_->slot == m.slot);
-        c.fillRect(r, lit ? kTrack.alpha(0.7f) : kRaised, kRadiusControl);
-        const Rect arrow = modsCell(r, kModsArrow);
-        const Color faint = kFaint;
-        c.line({arrow.x + 1.0f, arrow.center().y}, {arrow.right() - 3.0f, arrow.center().y}, faint, 1.3f);
-        const Point tip{arrow.right() - 2.0f, arrow.center().y};
-        const Point head2[] = {{tip.x - 4.0f, tip.y - 3.5f}, tip, {tip.x - 4.0f, tip.y + 3.5f}};
-        c.polyline(head2, 3, faint, 1.3f);
+        c.fillRect(r, lit ? kTrack.alpha(0.7f) : kRaised, kRadiusControl); // no arrow before the target: a route's has one
         if (m.slot < 0) // an empty modulation: a hollow dot, until it has a source and a target
             c.strokeCircle(modsCell(r, kModsBypass).center(), 3.2f, kFaint, 1.2f);
+    }
+    // A source's rows joined by a line in its color between their bypass dots, from its first row's to its last's;
+    // from the row above the list's top, whose source may go on. It stops at the dots' edges, so a hollow one (a
+    // bypassed modulation, an empty one) stays hollow; the dots are widgets, but for an empty modulation's above.
+    const int lineEnd = std::min(top + static_cast<int>(kModsList.h / kModsRowStep) + 2, static_cast<int>(rows.size()));
+    for (int row = std::max(top - 1, 0); row + 1 < lineEnd; ++row) {
+        const int source = rows[row].source;
+        if (source < 0 || rows[row + 1].source != source)
+            continue;
+        const Point from = modsCell(modsRow(static_cast<float>(row) - first), kModsBypass).center();
+        const Point to = modsCell(modsRow(static_cast<float>(row + 1) - first), kModsBypass).center();
+        c.line({from.x, from.y + 3.2f}, {to.x, to.y - 3.2f}, kSourceColors[source].alpha(0.45f), 1.6f);
     }
     c.popClip();
 }
@@ -924,9 +966,10 @@ bool ModsPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     case Kind::SearchClear: // the target menu's search's, drawn with its menu
         return w.a == static_cast<int>(Field::CascadeSearch);
     case Kind::ModsSource: {
-        // The first of a source's rows has its handle's look and its name, the others a line in its color; under the
-        // mouse, or while its menu is open, a chevron says it opens one. An empty modulation without a source has a
-        // dashed handle and asks for one.
+        // The first of a source's rows has its handle's look and its name; the others nothing (their bypass dots, in
+        // its color, are joined by a line drawn with the rows' backgrounds) but, under the mouse or while its menu is
+        // open, its name dimly. Then a chevron after the name says it opens one. An empty modulation without a source
+        // has a dashed handle and asks for one.
         const bool open = cascade_ && cascade_->kind == CascadeKind::Source && cascade_->source == w.a &&
                           cascade_->slot == w.b;
         if (w.a < 0) {
@@ -936,9 +979,7 @@ bool ModsPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
             c.text({w.rect.x + 20.0f, w.rect.y, w.rect.w - 34.0f, w.rect.h}, ask, kTextBody, hovered || open ? kText : kDim,
                    Align::Left);
             const float x = w.rect.x + 24.0f + std::min(c.textWidth(ask, kTextBody), w.rect.w - 40.0f);
-            const Point m{x + 4.0f, w.rect.center().y};
-            const Point chevron[] = {{m.x - 3.5f, m.y - 1.5f}, {m.x, m.y + 2.0f}, {m.x + 3.5f, m.y - 1.5f}};
-            c.polyline(chevron, 3, kDim, 1.3f);
+            paintChevron(c, {x + 4.0f, w.rect.center().y}, kDim, ChevronWay::Down, true);
             break;
         }
         const Color color = kSourceColors[w.a];
@@ -952,16 +993,15 @@ bool ModsPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
                    Align::Left, true);
             if (hovered || open) {
                 const float x = w.rect.x + 24.0f + std::min(c.textWidth(name, kTextBody, true), w.rect.w - 40.0f);
-                const Point m{x + 4.0f, w.rect.center().y};
-                const Point chevron[] = {{m.x - 3.5f, m.y - 1.5f}, {m.x, m.y + 2.0f}, {m.x + 3.5f, m.y - 1.5f}};
-                c.polyline(chevron, 3, kDim, 1.3f);
+                paintChevron(c, {x + 4.0f, w.rect.center().y}, kDim, ChevronWay::Down, true);
             }
         } else {
-            c.line({w.rect.x + 7.0f, w.rect.y - 2.0f}, {w.rect.x + 7.0f, w.rect.bottom() + 2.0f}, color.alpha(0.35f),
-                   2.0f);
-            if (hovered || open)
-                c.text({w.rect.x + 20.0f, w.rect.y, w.rect.w - 20.0f, w.rect.h}, mods_.sourceName(w.a), kTextBody, kDim,
-                       Align::Left);
+            if (hovered || open) {
+                const std::string name = mods_.sourceName(w.a);
+                c.text({w.rect.x + 20.0f, w.rect.y, w.rect.w - 34.0f, w.rect.h}, name, kTextBody, kDim, Align::Left);
+                const float x = w.rect.x + 24.0f + std::min(c.textWidth(name, kTextBody), w.rect.w - 40.0f);
+                paintChevron(c, {x + 4.0f, w.rect.center().y}, kDim, ChevronWay::Down, true);
+            }
         }
         break;
     }
@@ -976,9 +1016,7 @@ bool ModsPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         c.text({w.rect.x + 6.0f, w.rect.y, w.rect.w - 24.0f, w.rect.h}, name, kTextBody,
                target < 0 || (w.b >= 0 && mods_.slotBypassed(w.a, w.b)) ? kDim : kText, Align::Left);
         if (hovered || open || target < 0) {
-            const Point m{w.rect.right() - 10.0f, w.rect.center().y};
-            const Point chevron[] = {{m.x - 3.5f, m.y - 1.5f}, {m.x, m.y + 2.0f}, {m.x + 3.5f, m.y - 1.5f}};
-            c.polyline(chevron, 3, kDim, 1.3f);
+            paintChevron(c, {w.rect.right() - 10.0f, w.rect.center().y}, kDim, ChevronWay::Down, true);
         }
         break;
     }
@@ -993,7 +1031,7 @@ bool ModsPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         c.fillCircle({w.rect.x + static_cast<float>(amount) * w.rect.w, cy}, hovered || active ? 4.5f : 3.5f,
                      hovered || active ? kText : color);
         char text[16];
-        std::snprintf(text, sizeof(text), "%.0f%%", amount * 100.0);
+        std::snprintf(text, sizeof(text), "%.0f %%", amount * 100.0);
         c.text({w.rect.right() + 4.0f, w.rect.y, 38.0f, w.rect.h}, text, kTextLabel, kDim, Align::Right);
         break;
     }
@@ -1062,8 +1100,7 @@ bool ModsPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     case Kind::ModsScroll: {
         const Rect track = modsScrollTrack();
         const bool lit = hovered || active;
-        c.fillRect(track, kTrack.alpha(0.5f), kRadiusMark);
-        c.fillRect(modsThumb(), lit ? kDim : kFaint, kRadiusMark);
+        paintScrollbar(c, track, modsThumb(), lit);
         break;
     }
     case Kind::CascadeMenu:

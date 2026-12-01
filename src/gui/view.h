@@ -152,14 +152,23 @@ public:
     void endTyping(bool commit);
     // A dialog over the editor (a confirm dialog, the settings) takes Enter, which presses its lit button, and Escape,
     // which cancels it or closes the settings; the panel of algorithms takes Escape, which closes it. While one is open
-    // the window should send it those keys: true if one was taken.
+    // the window should send it those keys: true if one was taken. With no dialog open, an open list or menu (a list
+    // button's, the list of effects or of source types, a pill's, a MODS row's cascading menu) takes Escape, which
+    // closes it: while one is open and nothing is dragged or typed (popupTakesEscape()), the window should send it
+    // Escape too.
     bool dialogOpen() const;
+    bool popupOpen() const;
+    bool popupTakesEscape() const;
     // What the preset browser, the info card and the Save dialog show: whether each is open, the presets the browser
     // lists (in its order) and the one picked (see PresetBrowser).
     bool browserShown() const { return presets_.browserShown(); }
     bool infoCardShown() const { return presets_.infoCardShown(); }
     bool confirmShown() const { return confirm_ >= 0; }
+    bool settingsShown() const { return settingsOpen_; }
+    bool moreMenuShown() const { return moreMenuOpen_; } // the overflow menu after Init and Save
+    int settingsTabShown() const { return settingsTab_; } // detail::kSettingsVisualTab or kSettingsEngineTab
     bool saveShown() const { return presets_.saveShown(); }
+    bool saveFolderListShown() const { return presets_.saveFolderListShown(); }
     bool nameMenuShown() const { return presets_.nameMenuShown(); }
     std::vector<int> browserListed() const { return presets_.browserListed(); }
     int browserPicked() const { return presets_.browserPicked(); }
@@ -183,13 +192,33 @@ public:
     // node): a test may hand it a clock of its own.
     using Clock = double (*)();
     void setClock(Clock clock) { clock_ = clock; }
+    // How many cards the editor keeps where it last painted them, for the mouse to find (see noteCard()): a test checks
+    // that partial paints don't pile them up.
+    size_t cardsNoted() const { return cardRects_.size(); }
+    // What a MODS row's open cascading menu offers to pick (see ModsPanel::cascadeOffers()): a test checks that its
+    // target menu lists every target.
+    std::vector<int> cascadeOffers() const { return modsPanel_.cascadeOffers(); }
+
+    // The sysex files picked in Import sysex's dialog: where a folder of their presets exists already, asks in the
+    // confirm dialog before importing them over the folders' files, and says true; else false, for the editor to import
+    // them.
+    bool askImportOverwrite(const std::vector<std::wstring> &paths);
+    // What an import of `picked` sysex files says, `imported` of them saved (see PresetStore::importDx7()): none saved,
+    // or some left out; empty where every one was.
+    static std::string importDx7Said(int imported, size_t picked);
 
 private:
     using Kind = WidgetKind;
 
     // Save writes the patch over its preset's file (asking first), and is only on while a preset with a file has
     // changed; Save As picks a file in the dialog, and is off for Init until it changes.
-    enum class PresetAction { Init, Load, Save, SaveAs };
+    // ImportDx7 (the overflow menu's Import sysex, whose first voice replaces the patch as Load's file does), and
+    // ImportOverwrite (the sysex files picked, into the folders earlier imports of them made: see askImportOverwrite()),
+    // numbered past the panels' questions, which the confirm dialog tells apart from these (see confirm_).
+    enum class PresetAction { Init, Load, Save, SaveAs, ImportDx7 = 11, ImportOverwrite = 12 };
+    // Init, Load, Save, Save As or Import DX7 pressed, on the title bar or in the overflow menu: does nothing while it is greyed
+    // out, and asks first where it would throw changes away or overwrite a preset's file.
+    void pressPreset(PresetAction action);
 
     using Widget = gui::Widget;
 
@@ -315,7 +344,7 @@ private:
     int listShown(int param) const;
     // Steps a list's choice to the entry before (dir -1) or after (1) the one shown, round its ends (its button's
     // arrows).
-    void stepList(int param, int dir);
+    void stepList(int param, int dir, bool model = false);
     // Effects (see FxPanel). The FX view takes the place of the routing panel and the inspector.
     bool fxWide() const;
     // The slots that hold an effect, in the line's order (see FxGraphModel::chain()), kept while a scope goes on.
@@ -345,7 +374,7 @@ private:
     enum class ScrollArea { Fx, Sources, FxGraph };
     // What the middle button drags along: the source cards, a pill's list's, or a panel's own part (drag_.panel,
     // drag_.widget.b its part): the preset browser's list or sidebar, the SEQ view's roll, the MODS view's rows, the FX
-    // view's row and graph or the INPUTS tab's rows, say.
+    // view's row and graph or the I/O tab's rows, say.
     enum class PanArea { Sources, Panel, ModList };
     void applyPan(Point p);
     // What the middle button (or a finger) would pan at `p`, and where it is scrolled to now; none over a dialog, an
@@ -400,22 +429,26 @@ private:
     // The FX view, the shaper's curve editor that opens from it, or an LFO's shape editor takes the inspector's
     // place (see InspectorPanel::covered()).
     bool inspectorCovered() const;
+    // The SEQ view reaches down over the modulation panel too: while it shows, the source cards and the panel's title
+    // row are hidden (a full-size editor over the panels' row leaves them in view).
+    bool sourcesHidden() const;
+    // The band the panels' row keeps to: kPanelsBand, or kSeqBand while the SEQ view shows.
+    Rect panelsBand() const;
     void flipSwitch(int param); // as a click on its switch flips it
     // While an LFO's or envelope's handle, or a card of the row, is dragged near either end of a row of cards, the
     // row scrolls that way.
     bool edgeScroll();
-    // A source's handle held over a view's tab, or over a node's tab in the inspector or the node or its name in the
-    // routing graph or the matrix, for
-    // kDwellSeconds shows that view, or that node in the inspector: what dwellTarget() finds under it (a node's edge as
-    // its node), and once it has stayed there long enough, dwellStep() shows it, once, whether the mouse moves or a
-    // poll comes. Whether it showed something.
+    // A source's handle held over a view's tab, an operator page's tab, or over a node's tab in the inspector or the
+    // node or its name in the routing graph or the matrix, for kDwellSeconds shows that view or tab, or that node in
+    // the inspector: what dwellTarget() finds under it (a node's edge as its node), and once it has stayed there long
+    // enough, dwellStep() shows it, once, whether the mouse moves or a poll comes. Whether it showed something.
     static constexpr double kDwellSeconds = 0.5;
     std::optional<Widget> dwellTarget(const std::optional<Widget> &at) const;
     bool dwellStep();
     void flash(std::string message) override;
     // The MIDI note under the keyboard's first key.
     int keyboardBase() const;
-    // The MIDI velocity a key (its rect) struck at `p` plays at: 1 at its top, 127 at its bottom.
+    // The MIDI velocity a key (its rect) struck at `p` plays at: 1 at its top, 127 over its bottom tenth.
     static int keyVelocity(const Rect &key, Point p);
     // Modulation sources. The places that hold one, in the order they show (kept while a scope goes on); shown,
     // with the card being dragged already moved to where it would land.
@@ -437,8 +470,8 @@ private:
     // editor and widened card the place had let go.
     int addSource(SourceType type, int copyOf = -1); // the place it fills, or -1 with none free
     void removeSource(int source);
-    // Where an LFO of the newest voice is now, and its output there; with no voice, a free or anchored one's shared
-    // clock.
+    // Where an LFO of the newest voice is now, and its shape there; with no voice, a free or anchored one's shared
+    // clock. What it puts out is lfoLevelNow() (see PanelHost).
     double lfoPhaseNow(int lfo) const;
     double lfoValueNow(int lfo) const;
     // Whether an LFO's dot shows where it is: while a note plays, or, free or anchored, while none does too, and
@@ -453,7 +486,15 @@ private:
     LfoClock lfoClockOf(int lfo) const;
     // How many clock modes its card offers: a random one only Retrigger and Free.
     int lfoClockCount(int lfo) const;
+    // How many entries a list offers: a clock list as many as its source's clock modes (see lfoClockCount()).
+    int listItems(int param, int shown = 0, bool model = false) const;
     void setLfoClock(int lfo, LfoClock clock);
+    // An operator's ADSR | Curve, picked by a click or the wheel: its Curve drawn from its AHDSR the first time (see
+    // ShapeEditor::drawEnvelope()), its AHDSR shutting its drawn envelope's editor.
+    void pickEnvMode(int op, OpEnvMode mode);
+    // What a list's entry (or its arrows, or the wheel) picks: its param's value, or a Curve's clock mode through
+    // setLfoClock() (see detail::isCurveClock()).
+    void pickListValue(int param, int to);
     // Whether a widget is one of an LFO's clock modes (a Choice on its Free, a = the LFO, b = the mode).
     static bool isLfoClockChoice(const Widget &w) {
         return w.kind == Kind::Choice && sourceFieldOf(w.param) == SourceParam::Free;
@@ -465,6 +506,8 @@ private:
     // operator's for its page's ENVELOPE tab, which the inspector lists, a mod envelope's on its card.
     void envelopeWidgets(std::vector<Widget> &list, int env) const override;
     std::optional<Widget> hitTest(Point p) const;
+    std::optional<Widget> hitIn(const std::vector<Widget> &list, Point p, bool lists) const;
+    static bool isOpenList(const Widget &w); // an open list's, painted and hit over everything else
     Rect envRect(int env) const;
     static Point knobCenter(const Widget &w);
     // An operator's Ratio, a knob drawn as a 7-segment readout (see kRatioBox).
@@ -485,6 +528,11 @@ private:
     // Whether `p` is on the number widget `w` shows, where a double-click starts typing.
     static bool onValue(const Widget &w, Point p);
     void startTyping(const Widget &w);
+    // A param's value as the editor shows it, formatParam()'s, but a Curve's Rate as its curve's length while its
+    // places read as times (see ModulationModel::curveTime()); and what typing it takes back: a length there ("1.2 s",
+    // "800 ms", or a rate given in Hz), else what parseParam() takes.
+    std::string shownValue(int index, double v) const;
+    bool parseShown(int index, const std::string &text, double *out) const;
     // Where the value being typed shows, over the number it replaces.
     Rect typingField() const;
     // Pixels per unit of normalized time: what fills the display, or while its zoom is held (see envZoom_), the held
@@ -519,6 +567,7 @@ private:
     void paintDisperser(Canvas &c, Rect r, int slot);
     void paintWidener(Canvas &c, Rect r, int slot);
     void paintUtility(Canvas &c, Rect r, int slot);
+    void paintLoFi(Canvas &c, Rect r, int slot);
     // Where the utility's handle `handle` sits on its display `r`: at the params' values, or (`live`) where modulation
     // has them now.
     Point utilityHandlePoint(Rect r, int handle, bool live, int slot) const;
@@ -566,6 +615,7 @@ private:
     double liveValue(int param) const override;
     // Under a route's label or matrix cell: each modulation's range, as on a knob's ring, and where it is now.
     void paintModRange(Canvas &c, Rect bar, int param) override;
+    float modulatedBy(int param) const override { return liveOffset(param); }
     // A pill's list: every modulation of its target, a row each, under the pill (or over it, short of room), kept
     // inside the editor. It opens from a click on the pill, or under a source's handle dragged over the pill (then it
     // closes again unless the handle is let go of on a row); a click anywhere else but on a source's handle closes it,
@@ -587,6 +637,8 @@ private:
     // Whether the pill the open list belongs to still shows; if not, the list closes.
     bool modListPillShown() const;
     void openModList(const Widget &pill, bool sprung);
+    // Every open list and menu closing, as a click around it closes it (see popupOpen()).
+    void closeMenus();
     void paintModPill(Canvas &c, const Widget &w, bool hovered);
     void paintModList(Canvas &c, const Widget &w);
     void paintModListRow(Canvas &c, const Widget &w);
@@ -604,6 +656,9 @@ private:
     void paintTooltip(Canvas &c);
     // The settings dialog: while it is open it takes every click.
     std::vector<Widget> settingsWidgets() const;
+    // Whether the theme picked tints its cards with tinted cards on (Spectrum, Porcelain): the settings' CARDS is
+    // disabled in the others.
+    bool cardsTintable() const;
     std::vector<Widget> confirmWidgets() const;
     // The confirm dialog's button `button` pressed (0 Cancel, 1 the way ahead, 2 to 4 the bands' and the split's others).
     void answerConfirm(int button);
@@ -651,6 +706,7 @@ private:
     void closeGoneLists() override;
     void shapeGone(int shape) override { shapes_.shapeGone(shape); }
     void noteCard(int id, Rect card, Rect shown) override;
+    bool cardFoldShown(int card) const override;
     void paintCardFace(Canvas &c, Rect card, Color color, bool on, int id, bool dragged, float edge,
                        Rect shown) override;
     void cardWidgets(std::vector<Widget> &list, int card, Rect r) const override {
@@ -664,6 +720,7 @@ private:
     bool scoped() const override { return derivedDepth_ > 0; }
     const Telemetry &telemetry() const override { return telemetry_; }
     Point mouse() const override { return hoverPoint_; }
+    double now() const override { return clock_(); }
     const std::optional<Widget> &hovered() const override { return hover_; }
     bool shapeEditorOpen() const override { return shapeEditing() >= 0; }
     bool partialEditorOpen() const override { return partialEditing() >= 0; }
@@ -672,9 +729,19 @@ private:
     Rect shapeHome(int shape) const override;
     void revealCard(int card) override { revealSource(card); }
     std::optional<std::pair<double, double>> lfoNow(int lfo) const override;
+    double lfoLevelNow(int lfo) const override;
     std::vector<Widget> listedWidgets() const override { return widgets(); }
     int openList() const override { return listMenu_; }
-    void showList(int param) override { listMenu_ = param; }
+    bool openListModel() const override { return listMenu_ >= 0 && listModel_; }
+    bool openListInEditor() const override { return listMenu_ >= 0 && listEditor_; }
+    void showList(int param) override {
+        listMenu_ = param;
+        listModel_ = false;
+        listEditor_ = false;
+    }
+    // Whether `w` (a list's button or arrow) is of the list open: a filter's Model list or its type's, a Curve's clock
+    // list on its card or in its full-size editor.
+    bool listOpenFor(const Widget &w) const;
 
     Controller &controller_;
     // The preset library and the patch as a file (see Controller::presetStore()).
@@ -704,16 +771,27 @@ private:
     ParamValues seen_{};
     uint64_t seenStamp_ = 0; // the controller's valuesStamp() when seen_ was taken (0: not yet)
     Telemetry telemetry_{};
+    // Where the synth's tuning comes from, as poll() last asked (none while MTS-ESP is off): the title bar's MTS mark
+    // and the settings' TUNING show it.
+    TuningStatus tuning_{};
     std::optional<Widget> hover_;
     Point hoverPoint_; // where the mouse is
     // Where the effect and source cards were last painted, as much of each as shows (a source by its number, an effect
-    // by kMaxSources + its slot), and the one the mouse is over (-1 for none): a theme whose cards go without an
-    // outline outlines that one alone.
-    std::vector<std::pair<int, Rect>> cardRects_;
+    // by kMaxSources + its slot), in the order they were painted, each with the paint that noted it, and the one the
+    // mouse is over (-1 for none): a theme whose cards go without an outline outlines that one alone. A card noted
+    // again by a later paint takes the place of where an earlier one noted it, so partial paints don't pile them up.
+    struct NotedCard {
+        int id;
+        Rect rect;
+        uint32_t paint;
+    };
+    std::vector<NotedCard> cardRects_;
+    uint32_t cardPaint_ = 0; // counts the paints, for cardRects_
     int hoverCard_ = -1;
+    bool touched_ = false;   // a finger has touched the editor: the cards' folds show without a mouse over them
+    bool mouseOver_ = false; // the mouse is over the editor (since it last moved there, until it left)
     int cardAt(Point p) const;
     bool cardOutlined(int id, bool dragged) const;
-    Color cardFaceUnder(const Widget &w) const;
     // The switched-off cards' bodies below their title rows, and the inspector's page of a switched-off node: what is in
     // them is dimmed. A card's displays under an overlay of its own face (`face`, within `clip`), which leaves its
     // face as it is; the page under a layer (paintInspector(), no face here); the widgets in both under a layer.
@@ -752,12 +830,16 @@ private:
     float sourceScroll_ = 0.0f;              // how many source cards are scrolled past, before clamping
     std::optional<FileDropTarget> fileDrag_; // where a file dragged in from outside would land, lit (fileDragOver())
     int listMenu_ = -1;                      // the param whose list (ListButton) is open, or -1
+    bool listModel_ = false;                 // and whether it is a filter's Model list (see kModelList)
+    bool listEditor_ = false;                // or opened from a full-size shape editor's title row (see kEditorList)
     int peqMenu_ = -1;                       // the band type param whose list of shapes is open, or -1
     bool sourceMenuOpen_ = false;            // the list of source types, opened from the dashed card after the sources
     Point sourceMenuAt_{0.0f, 0.0f};         // its top left: where the mouse clicked that card; x < 0 under + SOURCE
     float modListScroll_ = 0.0f;             // rows a pill's open list is scrolled to, before clamping
     int octave_ = 0;                         // the keyboard's shift, -2..2 octaves from C1
     bool settingsOpen_ = false;
+    bool moreMenuOpen_ = false;              // the overflow menu, under its button after Init and Save
+    int settingsTab_ = 0;                    // the settings dialog's tab shown: 0 VISUAL, 1 ENGINE (see layout.h)
     int theme_ = 0;                          // the theme painted last
     // A running random LFO's last cycles, for its display: each one's glide (from, to) at its place in a
     // round of kRandomGlides, and how many have come since it started running (the newest is the last). The
@@ -783,7 +865,7 @@ private:
     mutable std::array<std::array<char, 32>, kMacros> macroLabels_{};
     // What the macros and the mod wheel add to each param, worked out from their settings at each paint, so it shows
     // with no note playing too, while the host may have let the plugin sleep.
-    std::vector<float> macroOffsets_ = std::vector<float>(kModulatedCount, 0.0f);
+    std::vector<float> macroOffsets_ = std::vector<float>(kParamCount, 0.0f); // the sequencer's past kModulatedCount too
     std::array<float, kAllSources * kSlots> macroSlotOffsets_{}; // their slots', as a share of each target's range
     // Where the macros' and the mod wheel's slots on the macros' knobs take those knobs, against their set values, and
     // the macros a source of each voice moves (see MacroGraph), worked out with them.
@@ -799,6 +881,9 @@ private:
         if (isMacroKnob(index))
             return telemetry_.seqMacro[macroOf(index)] +
                    (telemetry_.voices > 0 ? telemetry_.macroOffset[macroOf(index)] : macroKnobOffsets_[macroOf(index)]);
+        if (const int k = seqFeelOf(index); k >= 0) // as the sequencer plays it, while the synth runs it
+            return telemetry_.voices > 0 || telemetry_.fxTail || telemetry_.seqPosition >= 0.0f ? telemetry_.seqFeel[k]
+                                                                                               : macroOffsets_[index];
         if (index < 0 || index >= kModulatedCount)
             return 0.0f;
         if (telemetry_.voices > 0)
@@ -839,13 +924,18 @@ private:
     bool ctrlHeld_ = false; // see setCtrl()
     // The PresetAction the confirm dialog asks about, a panel's kind, or -1. The panels' kinds are numbered apart from
     // the View's: the preset browser's 1, 8 and 9 (PresetBrowser::kConfirmLoad and on), the FX view's 4 to 6
-    // (FxPanel::kConfirmFxClear and on), the SEQ view's 7 (SeqPanel::kConfirmClear), the inspector's 10
-    // (InspectorPanel::kConfirmFrameSize).
+    // (FxPanel::kConfirmFxClear and on), the SEQ view's 7 and 10 (SeqPanel::kConfirmClear and kConfirmOverwrite),
+    // the View's Import DX7 11 and Import overwrite 12, and the inspector's 13 (InspectorPanel::kConfirmFrameSize).
     int confirm_ = -1;
+    std::vector<std::wstring> importPaths_; // the sysex files ImportOverwrite asks about
+    std::string importFolder_;              // and the folder they overwrite (such as ":import/rom1a", see kImportFolder), where one
+    int importFolders_ = 0;                 // how many they overwrite
+    bool seqTabPressedShown_ = false; // the SEQ view showed as a view tab was last pressed (see doubleClick())
     Panel *confirmFrom_ = nullptr; // the panel that asked (see askConfirm()), or none for the View's own questions
     static_assert(FxPanel::kConfirmFxClear > static_cast<int>(PresetAction::SaveAs) &&
                   SeqPanel::kConfirmClear > FxPanel::kConfirmSplitRemove &&
-                  SeqPanel::kConfirmClear < PresetBrowser::kConfirmCategoryRemove);
+                  SeqPanel::kConfirmClear < PresetBrowser::kConfirmCategoryRemove &&
+                  static_cast<int>(PresetAction::ImportDx7) > SeqPanel::kConfirmOverwrite);
     std::string flash_;
     int flashTicks_ = 0;
     // What a source's handle is held over (see dwellTarget()), since when, and whether that showed already.
