@@ -3811,10 +3811,14 @@ void SeqPanel::paintBack(Canvas &c) {
                    outside ? kFaint : rows[i] % 12 == root % 12 ? kText : kDim, Align::Right);
         }
     } else {
-        const Color white = lightTheme() ? Color::hex(0xFFFFFF) : Color::hex(0xD6D9E4);
-        const Color blackKey = Color::hex(0x1B1C25);
-        const Color seam = Color::hex(0x8E92A6);
+        // In the theme's keys' colors, as the keyboard strip's (View::paintKey()); the seams between them, and the
+        // strip's edge, halfway to their labels' color, so the strip keeps its shape where the theme's white keys are
+        // the panel's white.
+        const Color white = look.whiteKey;
+        const Color blackKey = look.blackKey;
+        const Color seam = mix(look.whiteKey, look.keyLabel, 0.5f);
         c.fillRect(roll().keys, white);
+        c.strokeRect(roll().keys.inset(0.5f), seam, 1.0f);
         const float bw = roll().keys.w * 0.6f;
         for (size_t i = 0; i < rows.size(); ++i) {
             const int pitch = rows[i];
@@ -3827,7 +3831,7 @@ void SeqPanel::paintBack(Canvas &c) {
                 c.fillRect({roll().keys.x - 3.0f, y + 0.6f, bw + 3.0f, rh - 1.2f}, blackKey, kRadiusMark);
             }
             if (pc == 0)
-                c.text({roll().keys.x, y, roll().keys.w - 4.0f, rh}, pitchName(pitch), kTextSmall, Color::hex(0x5D6075),
+                c.text({roll().keys.x, y, roll().keys.w - 4.0f, rh}, pitchName(pitch), kTextSmall, look.keyLabel,
                        Align::Right, true);
         }
     }

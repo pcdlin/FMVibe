@@ -1370,8 +1370,9 @@ bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     case Kind::OutLabel: {
         const double amount = value(w.param);
         const bool focused = hovered || active;
-        // Filled solid with its route's color (a line to OUT's with its node's), its depth in the panel's; a little
-        // lighter while the mouse is on its depth or drags it.
+        // Filled solid with its route's color (a line to OUT's with its node's), its depth in the panel's; tinted with
+        // the text's color while the mouse is on its depth or drags it: a little lighter in a dark theme, a little
+        // darker in a light one, its depth standing out the more either way.
         // Faint where an end is off, as its wire is (a node shown dim).
         const bool off = !routing_.nodeOn(w.a) || (w.kind != Kind::OutLabel && !routing_.nodeOn(w.b));
         const Color color =
@@ -1417,7 +1418,7 @@ bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     }
     case Kind::LabelMode: {
         // Its mode's glyph and a chevron, pointing up while its list is open; lit under the mouse and while open.
-        // On the pill's solid fill, in the panel's color; a little lighter under the mouse and while open.
+        // On the pill's solid fill, in the panel's color; tinted as its depth is under the mouse and while open.
         const bool open = host_.openList() == w.param;
         if (hovered || open) {
             c.pushClip(w.rect);

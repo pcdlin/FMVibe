@@ -910,11 +910,11 @@ STR(HintCtrlFree, "free")
 STR(HintPartials, "drag to draw  ·  double-click to silence")
 STR(HintNoSources, "No modulators yet.")
 
-// The matrix's legend.
-STR(LegendFm, "FM between operators")
+// The matrix's legend: a cell takes the color of its row, what the route comes from (OUT's column its own).
+STR(LegendFm, "From an operator")
 STR(LegendFeedback, "Diagonal: feedback")
-STR(LegendFilter, "Filter input or output")
-STR(LegendShaper, "Shaper input or output")
+STR(LegendFilter, "From a filter")
+STR(LegendShaper, "From a shaper")
 STR(LegendOut, "Straight to the output")
 STR(MatrixClick, "Click a name to open it in the inspector.")
 STR(MatrixClickThen, "Click again to toggle.")

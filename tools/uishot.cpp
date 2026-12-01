@@ -4210,33 +4210,134 @@ void renderNewEffects(const std::filesystem::path &dir, Renderer &renderer) {
     }
 }
 
-// In Porcelain, whose displays are nearly the inspector's lens's own face, a filter's response and a shaper's curve on
-// the lens are drawn a shade apart from it, as in the other themes (read off the rendered pixels).
+// How far apart two pixels are: their channels' differences, summed.
+int pixelsApart(uint32_t a, uint32_t b) {
+    int sum = 0;
+    for (int shift = 0; shift < 24; shift += 8)
+        sum += std::abs(static_cast<int>((a >> shift) & 0xFF) - static_cast<int>((b >> shift) & 0xFF));
+    return sum;
+}
+
+// And a pixel from a color.
+int pixelApart(uint32_t a, Color color) {
+    return std::abs(static_cast<int>(a >> 16 & 0xFF) - static_cast<int>(std::lround(color.r * 255.0f))) +
+           std::abs(static_cast<int>(a >> 8 & 0xFF) - static_cast<int>(std::lround(color.g * 255.0f))) +
+           std::abs(static_cast<int>(a & 0xFF) - static_cast<int>(std::lround(color.b * 255.0f)));
+}
+
+// In Porcelain and Light, whose displays are nearly the inspector's lens's own face, an operator's tab's display (its
+// I/O tab's), a filter's response and a shaper's curve on the lens are drawn a shade apart from it, as in the other
+// themes (read off the rendered pixels).
 void checkLensDisplays(const std::filesystem::path &dir, Renderer &renderer) {
-    auto apart = [](uint32_t a, uint32_t b) {
-        int sum = 0;
-        for (int shift = 0; shift < 24; shift += 8)
-            sum += std::abs(static_cast<int>((a >> shift) & 0xFF) - static_cast<int>((b >> shift) & 0xFF));
-        return sum;
-    };
     for (const char *theme : {"Porcelain", "Spectrum", "Midnight", "Light"}) {
         FakeController model;
         model.themeName = theme;
         View view(model);
         int least = 1000;
-        for (const int node : {kOps, kOps + kFilters}) { // F1, then S1: switched on, its page shown
-            click(view, nodeTab(node));
+        for (const int node : {0, kOps, kOps + kFilters}) { // A, shown to begin with, then F1 and S1: switched on, shown
+            if (node == 0) {
+                model.ui.opTab = InspectorTab::Inputs;
+                view.poll();
+            } else {
+                click(view, nodeTab(node));
+            }
             view.mouseMove({600.0f, 900.0f}, {});
             if (!renderer.save(view, dir / (std::string("14x-lens-display-") + theme + ".png")))
                 least = 0;
+            // Just inside the display's corner, clear of its grid, curve and rows, and on the lens left of it.
+            if (node == 0) {
+                const Rect well = detail::kOpWellTall;
+                least = std::min(least, pixelsApart(renderer.pixel({well.x + 5.0f, well.bottom() - 5.0f}),
+                                                    renderer.pixel({well.x - 6.0f, well.bottom() - 30.0f})));
+                continue;
+            }
             const Rect display = node == kOps ? detail::kFilterDisplay : detail::kShaperDisplay;
-            // Just inside the display's top left corner, clear of its grid and curve, and on the lens left of it.
-            least = std::min(least, apart(renderer.pixel({display.x + 5.0f, display.y + 5.0f}),
-                                          renderer.pixel({display.x - 6.0f, display.y + 30.0f})));
+            least = std::min(least, pixelsApart(renderer.pixel({display.x + 5.0f, display.y + 5.0f}),
+                                                renderer.pixel({display.x - 6.0f, display.y + 30.0f})));
         }
         std::printf("      %s: the lens's displays %d apart from its face\n", theme, least);
         check(least >= 18, (std::string("in ") + theme +
-                            ", a filter's and a shaper's display stand apart from the inspector's lens").c_str());
+                            ", an operator's, a filter's and a shaper's display stand apart from the inspector's lens")
+                               .c_str());
+    }
+}
+
+// Where a theme's colors would melt into what is under them, they are kept apart (read off the rendered pixels): in
+// every theme, a switch set on the inspector's display (the WARP tab's scope cycles) and the header's output scope
+// stand apart from what they sit on, and the SEQ roll's keys take the theme's keys' colors, the strip's edge apart
+// from the panel around it; in Spectrum and Porcelain an operator's page is lit in its operator's color (B's wave
+// button), as its node is; and in a light theme the effects graph's IN glows in a color rather than greying the ground.
+void checkThemeContrast(const std::filesystem::path &dir, Renderer &renderer) {
+    auto spread = [](uint32_t c) {
+        const int r = static_cast<int>(c >> 16 & 0xFF), g = static_cast<int>(c >> 8 & 0xFF), b = static_cast<int>(c & 0xFF);
+        return std::max({r, g, b}) - std::min({r, g, b});
+    };
+    for (const char *theme : {"Spectrum", "Porcelain", "Midnight", "Light"}) {
+        const detail::Palette &palette = detail::kThemes[detail::themeIndex(theme)];
+        const std::string name = theme;
+        FakeController model;
+        model.themeName = theme;
+        model.glowLevel = 0.5;
+        View view(model);
+        const Point away{600.0f, 900.0f};
+        // The WARP tab's 1 (2 is lit) on the scope, and the output scope in the header.
+        model.ui.opTab = InspectorTab::Warp;
+        view.poll();
+        view.mouseMove(away, {});
+        renderer.save(view, dir / ("14y-display-switch-" + name + ".png"));
+        const Rect one = detail::scopeCycleButton(0);
+        const int onDisplay = pixelsApart(renderer.pixel({one.x + 3.0f, one.center().y}),
+                                          renderer.pixel({one.x + 3.0f, detail::kScopeRect.y + 2.0f}));
+        // Inside its corner, or by its outline where controls are outlined.
+        const uint32_t header = renderer.pixel({kOutScopeX - 4.0f, kOutScopeY + kOutScopeH * 0.5f});
+        int scope = pixelsApart(renderer.pixel({kOutScopeX + 3.0f, kOutScopeY + 3.0f}), header);
+        for (const float dx : {-1.0f, 0.0f, 1.0f})
+            scope = std::max(scope, pixelsApart(renderer.pixel({kOutScopeX + dx, kOutScopeY + kOutScopeH * 0.5f}), header));
+        // The roll's keys, on a D's row (white, unnamed), the sequencer on so they aren't dimmed.
+        model.set(paramIndex(SeqParam::Enabled), 1.0);
+        click(view, {308.0f, 116.0f});
+        view.mouseMove(away, {});
+        renderer.save(view, dir / ("14y-seq-keys-" + name + ".png"));
+        const float rh = detail::kSeqGrid.h / std::floor(detail::kSeqGrid.h / detail::kSeqRowH);
+        const float y = detail::kSeqGrid.y + detail::kSeqGrid.h - (50 - 48 + 0.5f) * rh;
+        const Rect keys = detail::kSeqKeys;
+        const int white = pixelApart(renderer.pixel({keys.right() - 6.0f, y}), palette.whiteKey);
+        const uint32_t around = renderer.pixel({keys.x - 3.0f, y});
+        const int edge = std::max(pixelsApart(renderer.pixel({keys.x, y}), around),
+                                  pixelsApart(renderer.pixel({keys.x + 1.0f, y}), around));
+        // Operator B shown (switched on by its tab), its Sine lit.
+        click(view, kRoutingTab);
+        click(view, nodeTab(1));
+        view.mouseMove(away, {});
+        renderer.save(view, dir / ("14y-op-color-" + name + ".png"));
+        const Rect sine = detail::waveButton(0);
+        const int opLit = pixelApart(renderer.pixel({sine.x + 3.0f, sine.center().y}), palette.ops[1]);
+        std::printf("      %s: a switch on a display %d apart from it, the output scope %d from the header; a roll's "
+                    "white key %d from the theme's, its edge %d from the panel; B's lit wave %d from its color\n",
+                    theme, onDisplay, scope, white, edge, opLit);
+        check(onDisplay >= 18 && scope >= 18, ("in " + name + ", a switch on the inspector's display and the output "
+                                               "scope in the header stand apart from what they sit on").c_str());
+        check(white <= 6 && edge >= 30,
+              ("in " + name + ", the SEQ roll's keys take the theme's keys' colors, their edge apart from the panel").c_str());
+        if (palette.flat)
+            check(opLit <= 24, ("in " + name + ", an operator's page is lit in its operator's color").c_str());
+        if (palette.background.r + palette.background.g + palette.background.b > 1.5f) { // a light theme
+            // The effects graph with nothing in it, its input loud: IN's glow, above it, tinted, not grey.
+            model.ui.view = RoutingView::Fx;
+            model.ui.fxGraphView = true;
+            model.live.fxPortLevels[kFxPortIn] = 0.5f;
+            for (int i = 0; i < 60; ++i)
+                view.poll();
+            view.mouseMove(away, {});
+            renderer.save(view, dir / ("14y-fx-in-glow-" + name + ".png"));
+            const Point in = detail::fxGridCell(0, 0, 0.0f);
+            const uint32_t halo = renderer.pixel({in.x, in.y - detail::kFxEndHalfH - 5.0f});
+            const uint32_t ground = renderer.pixel({in.x, in.y - detail::kFxEndHalfH - 40.0f});
+            std::printf("      %s: IN's glow %06X (spread %d) over the ground %06X (spread %d)\n", theme,
+                        halo & 0xFFFFFFu, spread(halo), ground & 0xFFFFFFu, spread(ground));
+            check(halo != ground && spread(halo) >= spread(ground) + 6,
+                  ("in " + name + ", the effects graph's IN glows in a color, not grey").c_str());
+        }
     }
 }
 
@@ -18752,6 +18853,7 @@ void run(const std::filesystem::path &dir, float scale) {
     checkAlgorithms(dir, renderer);
     checkAlgorithmMenu(dir, renderer);
     checkLensDisplays(dir, renderer);
+    checkThemeContrast(dir, renderer);
     renderLfoOnLfo(dir, renderer);
     testFxParamNames(dir, renderer);
     testDelayTimeLabels(dir, renderer);
@@ -18844,6 +18946,7 @@ void run(const std::filesystem::path &dir, float scale) {
     renderPresetThemes(dir, renderer);
     testTempo(dir, renderer);
 }
+
 
 int main(int argc, char **argv) {
     if (argc < 2) {

@@ -2603,6 +2603,10 @@ void View::paint(Canvas &c, Rect area) {
         c.fillRect(d.area, d.face.alpha(1.0f - kDimOpacity), kRadiusCard - 1.0f);
         c.popClip();
     }
+    // An operator's page in the inspector is painted in its operator's color, its widgets as its displays (see
+    // InspectorPanel::paintBack()).
+    const int opPage = panelsShown ? inspector_.opPageShown() : -1;
+    auto onOpPage = [&](const Widget &w) { return opPage >= 0 && kInspector.contains(w.rect.center()); };
     // The open lists (of effects, curves, EQ shapes, waves) go over everything else, the dimmed cards included.
     auto paintWidgets = [&](bool lists) {
         for (const Widget &w : list) {
@@ -2617,7 +2621,10 @@ void View::paint(Canvas &c, Rect area) {
             const bool idleOnly = dim && !lists && knobIdle(w) && !w.disabled && !w.faint &&
                                   std::none_of(dimmed.begin(), dimmed.end(), inDimmedArea);
             if (dim)
-                c.pushLayer({0.0f, 0.0f}, idleOnly ? kIdleOpacity : kDimOpacity, w.rect.inset(-kWidgetReach));
+                c.pushLayer({0.0f, 0.0f}, idleOnly ? idleOpacity() : kDimOpacity, w.rect.inset(-kWidgetReach));
+            std::optional<AccentAs> accent;
+            if (onOpPage(w))
+                accent.emplace(opColor(opPage));
             paintWidget(c, w);
             if (dim)
                 c.popLayer();
@@ -2631,6 +2638,9 @@ void View::paint(Canvas &c, Rect area) {
         if ((w.kind == Kind::EnvPoint || w.kind == Kind::EnvCurve) && (isHovered(w) || isActive(w))) {
             if (w.clip.w > 0.0f)
                 c.pushClip(w.clip);
+            std::optional<AccentAs> accent;
+            if (onOpPage(w))
+                accent.emplace(opColor(opPage));
             paintEnvReadout(c, w);
             if (w.clip.w > 0.0f)
                 c.popClip();
@@ -2769,7 +2779,9 @@ void View::paintHeader(Canvas &c) {
 
     // The output scope: the last span the audio thread took (see kOutScopeBins), its level (see followScopeLevel()) at
     // the display's edges (but lifted by no more than 24 dB, so a fading tail shrinks away), over a faint middle line.
-    c.fillRect(kOutScope, kDisplayColor, kRadiusControl);
+    // On a dark flat theme's header, whose bottom is about the displays' color, it is lifted off it, raised, as the
+    // header's buttons are (see paintButtonFace()).
+    c.fillRect(kOutScope, look.flat && !lightTheme() ? kRaised : kDisplayColor, kRadiusControl);
     if (outlined())
         c.strokeRect(kOutScope, kBorder, 1.0f, kRadiusControl);
     const Rect inner{kOutScope.x + 5.0f, kOutScope.y + 4.0f, kOutScope.w - 10.0f, kOutScope.h - 8.0f};
@@ -4310,11 +4322,11 @@ void View::paintSource(Canvas &c, float card, int s) {
 
 // A switch's face: lit, a tint of `color` (`tint` strong) outlined in it; hot (under the mouse, say), the track's; else
 // raised. In a flat theme, a well without an outline, lit filled solid with `color`, hot a little darker or lighter;
-// on a dark flat theme's header, whose bottom is about the wells' color, lifted off it instead (raised, hot the track's),
-// as the browser's footer buttons are.
+// on a dark flat theme's header, whose bottom is about the wells' color, and on the inspector's displays, which are the
+// wells' color, lifted off it instead (raised, hot the track's), as the browser's footer buttons are.
 void View::paintButtonFace(Canvas &c, const Widget &w, bool lit, bool hot, Color color, float tint, float radius) {
     if (look.flat) {
-        const bool lifted = !lightTheme() && w.rect.bottom() <= kHeaderH;
+        const bool lifted = !lightTheme() && (w.rect.bottom() <= kHeaderH || inspector_.onPageWell(w.rect));
         const Color face = lit ? color : lifted ? (hot ? kTrack : kRaised) : hot ? wellHover() : wellColor();
         if (w.group.w <= 0.0f) {
             c.fillRect(w.rect, face, radius);

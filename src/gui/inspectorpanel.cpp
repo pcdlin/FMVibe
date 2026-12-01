@@ -65,6 +65,26 @@ int InspectorPanel::scopeShown() const {
     return node < kOps && !covered() && opTabShown(node) == InspectorTab::Warp ? node : -1;
 }
 
+int InspectorPanel::opPageShown() const {
+    const int node = controller().layout().selectedNode;
+    return node >= 0 && node < kOps && !covered() ? node : -1;
+}
+
+Rect InspectorPanel::opWell(int op) const {
+    const InspectorTab shown = opTabShown(op);
+    return shown == InspectorTab::Inputs                              ? kOpWellTall
+           : shown == InspectorTab::Envelope && opEnvRates(op) ? kOpRateWell
+                                                                     : kOpWell;
+}
+
+bool InspectorPanel::onPageWell(Rect r) const {
+    if (covered())
+        return false;
+    const int node = controller().layout().selectedNode;
+    const Rect well = node < kOps ? opWell(node) : kBoxIoWell;
+    return well.contains(r.center());
+}
+
 void InspectorPanel::forgetScoped() {
     assignments_.forget();
 }
@@ -488,7 +508,8 @@ void InspectorPanel::paintBack(Canvas &c) {
                 c.popLayer();
         }
     };
-    // A filter's response and a shaper's curve are drawn in the lens's own shade of the displays (inspectorDisplay()).
+    // A page's displays (an operator's tabs', a filter's response, a shaper's curve, their I/O lists) are drawn in the
+    // lens's own shade of the displays (inspectorDisplay()).
     struct LensDisplay {
         Color saved = look.display;
         LensDisplay() { look.display = inspectorDisplay(); }
@@ -538,13 +559,13 @@ void InspectorPanel::paintBack(Canvas &c) {
             summary += dot + trf(Str::SummaryTo, {feeds});
         paintPageTitle(c, node, summaryRect, head, summary);
         const PageDim page(c, !routing_.nodeOn(node));
+        const LensDisplay display;
+        const AccentAs accent(opColor(op)); // its widgets too (see View::paint())
         // The line between the operator's sound and its tabs, then the well: the tabs along its top edge, on a line
         // the shown one's accent sits on, and the display under them.
         c.line({kInspector.x + 16.0f, kOpRuleY}, {kInspector.right() - 16.0f, kOpRuleY}, kBorder, 1.0f);
         const InspectorTab shown = opTabShown(op);
-        const Rect well = shown == InspectorTab::Inputs                              ? kOpWellTall
-                          : shown == InspectorTab::Envelope && opEnvRates(op) ? kOpRateWell
-                                                                                    : kOpWell;
+        const Rect well = opWell(op);
         c.fillRect(well, kDisplayColor, kRadiusCard);
         c.line({well.x, kOpTabsY + kOpTabH - 0.5f}, {well.right(), kOpTabsY + kOpTabH - 0.5f}, kBorder, 1.0f);
         switch (shown) {

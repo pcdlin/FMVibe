@@ -31,6 +31,9 @@ constexpr float kDimOpacity = 0.4f;
 // read in every theme.
 constexpr float kIdleOpacity = 0.65f;
 constexpr float kIdleHandleOpacity = 0.45f;
+// A light flat theme's knobs (Porcelain's) are pale tints on white already: dimmed as far, they all but vanish, so an
+// idle one there is dimmed less (see idleOpacity()).
+constexpr float kIdleOpacityPale = 0.85f;
 // The note source's and velocity's curves behind their readouts in the keyboard strip, once they modulate something
 // (faint until then, as their handles are): lit, but still under the text drawn over them.
 constexpr float kLiveCurveOpacity = 0.8f;
@@ -250,6 +253,16 @@ Color fxTypeColor(FxType type);
 inline Color opColor(int op) {
     return look.flat && op >= 0 && op < kOps ? look.ops[op] : look.accent;
 }
+// While it lives, the accent is `color`: what is painted meanwhile in the accent (a page's displays, knobs and switches)
+// takes that color instead. An operator's page in the inspector is painted so in its operator's color (opColor()), as
+// its node, its tab and its letter are.
+struct AccentAs {
+    Color saved = look.accent;
+    explicit AccentAs(Color color) { look.accent = color; }
+    ~AccentAs() { look.accent = saved; }
+    AccentAs(const AccentAs &) = delete;
+    AccentAs &operator=(const AccentAs &) = delete;
+};
 // What is drawn on a lit switch: in its color, or on a flat theme's, filled solid with it, in the panels' (dark in a
 // dark theme, white in a light one).
 inline Color litInk(Color color) {
@@ -266,6 +279,10 @@ inline Color wellColor() {
 }
 inline Color wellHover() {
     return lightTheme() ? Color{0.0f, 0.0f, 0.0f, 0.11f} : look.track;
+}
+// How far an idle control is dimmed (see kIdleOpacity).
+inline float idleOpacity() {
+    return look.flat && lightTheme() ? kIdleOpacityPale : kIdleOpacity;
 }
 // The displays on the routing inspector's lens (a filter's response, a shaper's curve): the displays' color, unless it
 // is so near the lens's raised face (its channels apart by less than kDisplayClash all told, as Porcelain's are) that

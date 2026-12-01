@@ -1586,12 +1586,15 @@ void FxPanel::paintFxGraph(Canvas &c) {
 
     // How strongly the nodes glow as loud as they are: a quarter less in a flat theme, on its tinted nodes.
     const float nodeGlow = look.flat ? 0.75f : 1.0f;
+    // The nodes without a color of their own (IN and OUT, the splits and joins) glow in the text's color; in a light
+    // theme, where that would darken the ground like a shadow, in the accent, as a grey wire's glow does there.
+    const Color plainGlow = lightTheme() ? kAccent : kText;
 
     // IN and OUT.
     for (const auto &[p, name] : {std::pair{at.in, Str::NodeFxIn}, std::pair{at.out, Str::NodeFxOut}}) {
         const Rect r = boxAround(p, kFxEndHalfW, kFxEndHalfH);
         if (const float glow = name == Str::NodeFxIn ? fxGlow(kFxPortIn) : outGlow; glow > 0.01f)
-            featherRect(c, r, kRadiusControl, 14.0f, kText.alpha(0.18f * glow * nodeGlow));
+            featherRect(c, r, kRadiusControl, 14.0f, plainGlow.alpha(0.18f * glow * nodeGlow));
         paintNodeShadow(c, r, kRadiusControl);
         c.fillRect(r, look.flat ? kTrack : kCardColor, kRadiusControl);
         if (!look.flat)
@@ -1648,7 +1651,7 @@ void FxPanel::paintFxGraph(Canvas &c) {
                                   : std::max({fxGlow(fxBandPort(sum, kHighBand)), fxGlow(fxBandPort(sum, kLowBand)),
                                               three ? fxGlow(fxBandPort(sum, 1)) : 0.0f});
         if (glow > 0.01f)
-            featherRect(c, r, kRadiusControl, 16.0f, kText.alpha(0.18f * glow * nodeGlow));
+            featherRect(c, r, kRadiusControl, 16.0f, plainGlow.alpha(0.18f * glow * nodeGlow));
         if (isSelected) // as an effect's: its ring 5 px out, its corners as much rounder
             c.strokeRect(r.inset(-5.0f), color.alpha(0.5f), 1.5f, kRadiusControl + 5.0f);
         // Its upper half in the high band's color, its lower half in the low band's, parted by a slight slant (rising
