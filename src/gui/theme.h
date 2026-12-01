@@ -84,7 +84,7 @@ struct Palette {
     // filled with a tint of their color.
     bool flat = false;
     Color ops[kOps]{};         // A to F: its node, its tab and the routes it sends
-    float cardTint = 0.0f;     // how strongly a split's container shows its band, and a card its color while tinted
+    float cardTint = 0.0f;     // how strongly a card shows its color while tinted
     Color nodeTop{}, nodeBottom{};
     float capShadow = 0.0f;    // a shadow under each knob cap, this dark
     float panelShadow = 0.0f;  // a soft shadow under the panels and the tab shown, this dark, which then go unoutlined

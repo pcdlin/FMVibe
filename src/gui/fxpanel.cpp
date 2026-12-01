@@ -2122,13 +2122,8 @@ void FxPanel::paintFx(Canvas &c, std::optional<Rect> only) {
         const float bandX = column.right();
         paintCardShadow(c, outer, kFxBoxRadius); // as the cards beside it
         c.fillRect(outer, splitFill(), kFxBoxRadius);
-        c.fillRect({bandX, outer.y, outer.right() - bandX, outer.h}, kPanel, kFxBoxRadius);
-        c.fillRect({bandX, outer.y, kFxBoxRadius, outer.h}, kPanel);
-        if (look.flat) { // without its outline, the band shown faintly behind its cards, in the band's color
-            c.pushClip({bandX, outer.y, outer.right() - bandX, outer.h});
-            c.fillRect(outer, laneColor(box.lane).alpha(look.cardTint * 0.7f), kFxBoxRadius);
-            c.popClip();
-        }
+        c.fillRect({bandX, outer.y, outer.right() - bandX, outer.h}, splitBandFill(), kFxBoxRadius);
+        c.fillRect({bandX, outer.y, kFxBoxRadius, outer.h}, splitBandFill());
         // Outlined as a card is: always, or in a theme whose cards go without one, while the mouse is over it.
         if (!look.flat || hot || (!host_.dragging() && outer.contains(host_.mouse())))
             c.strokeRect(outer, outline, held ? 1.6f : 1.3f, kFxBoxRadius);
@@ -2141,6 +2136,12 @@ void FxPanel::paintFx(Canvas &c, std::optional<Rect> only) {
                                 ? kSoloedOutAlpha
                                 : 1.0f;
         const Color band = laneColor(box.lane).alpha(heard);
+        // A rail along the lane's foot, under its cards, in the band's color: which band a card is on shows wherever
+        // the row is scrolled, the split's controls out of sight.
+        const float railX = bandX + kFxBoxPad, railEnd = outer.right() - kFxBoxRadius;
+        if (railEnd > railX)
+            c.fillRect({railX, outer.bottom() - 0.5f * kFxBoxPad - 1.0f, railEnd - railX, 2.0f}, band.alpha(0.8f),
+                       kRadiusMark);
         int k = 0;
         for (const FxRowCard &card : row.cards)
             if (card.at.lane == box.lane && card.at.item == box.item) {

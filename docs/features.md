@@ -1739,7 +1739,7 @@ what it started goes on.
 
     A **split** shows in the row as a container card holding its bands, its grey outline a little outside the cards
     in it, so they line up with the row's, and as much more room before and after it as the outline stands out, so
-    the arrows on either side are as far from its outline as from any card. At its left, on grey, a card place wide: its title (the split's icon and
+    the arrows on either side are as far from its outline as from any card. Its band's cards stand on the panel's ground (in Spectrum and Porcelain, whose container goes without its outline but under the mouse, on a lane sunk a step toward the window's), in no band's color, a thin rail in the band's color along its foot under them (faint while the other band is soloed), so a card's band shows wherever the row is scrolled. At its left, on grey, a card place wide: its title (the split's icon and
     name, Split 1, then the **2 | 3** switch, which splits it in two bands or three: its tooltip says which, and the
     wheel switches it too), which drags the split with its bands and its join along the line (between the main line's
     cards only), the chevron left of its × folding the container to a strip as an effect card folds, and its ×
