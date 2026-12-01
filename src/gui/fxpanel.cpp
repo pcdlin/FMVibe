@@ -1846,7 +1846,7 @@ void FxPanel::paintSplitControls(Canvas &c, int split, Rect card, bool row) {
     c.fillRect(display, kDisplayColor, kRadiusCard);
     for (double hz : {100.0, 1000.0, 10000.0}) {
         const float x = display.x + static_cast<float>(normFromCutoff(hz)) * display.w;
-        c.line({x, display.y + 4.0f}, {x, display.bottom() - 4.0f}, kBorder, 1.0f, true);
+        c.line({x, display.y + 4.0f}, {x, display.bottom() - 4.0f}, kBorder.alpha(0.5f), 1.0f, true); // as a filter's
     }
     const std::array<double, 2> crossovers =
         splitCrossovers(value(paramIndex(split, SplitParam::Low)), value(paramIndex(split, SplitParam::High)));
@@ -1880,8 +1880,7 @@ void FxPanel::paintSplitControls(Canvas &c, int split, Rect card, bool row) {
         c.line({h.x, display.y + 2.0f}, {h.x, display.bottom() - 2.0f}, kText.alpha(0.3f), 1.0f);
         const bool hot = (hover() && hover()->kind == Kind::SplitPoint && hover()->a == split && hover()->b == which) ||
                          (drag_.kind == DragKind::SplitPoint && drag_.widget.a == split && drag_.widget.b == which);
-        c.fillCircle(h, hot ? 7.0f : 6.0f, kText);
-        c.strokeCircle(h, hot ? 7.0f : 6.0f, kDisplayColor, 1.5f);
+        paintCurvePoint(c, h, kText, hot, false); // as every display's point, in the text's color (the bands have two)
         const double hz = crossovers[which];
         char text[24];
         std::snprintf(text, sizeof(text), hz >= 1000.0 ? "%.1f kHz" : "%.0f Hz", hz >= 1000.0 ? hz / 1000.0 : hz);
@@ -2303,8 +2302,8 @@ bool FxPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
             c.strokeRect(w.rect, band.alpha(0.8f), 1.2f, kRadiusControl);
         }
         c.line({w.rect.x, base - 0.5f}, {w.rect.right(), base - 0.5f}, mix(kCardColor, kDim, 0.25f), 1.0f);
-        if (shown)
-            c.line({w.rect.x + 8.0f, base - 1.0f}, {w.rect.right() - 8.0f, base - 1.0f}, band, 2.0f);
+        if (shown) // marked as every tab is (paintTab()), in its band's color
+            c.line({w.rect.x + 4.0f, base - 1.0f}, {w.rect.right() - 4.0f, base - 1.0f}, band, 2.0f);
         if (soloed) {
             const Point badge{x - 11.0f, y};
             c.fillCircle(badge, 6.0f, band);

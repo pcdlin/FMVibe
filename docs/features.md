@@ -1335,12 +1335,12 @@ what it started goes on.
     bend goes with it: copied, cut, pasted, duplicated and carried as a copy with Ctrl, as the pattern is copied or
     pasted, stretched by ×2 and ÷2, and removed with it; moved or transposed, it bends from where it lands.
   - **The lane** under the roll, a slight line parting the two: a stem for each note at its start, as high as its velocity or its chance, as the
-    **Velocity | Chance | Bend | Mod Wheel** tabs under it pick, a note picked ringed there too. After the tabs,
+    **Velocity | Chance | Bend | Mod Wheel** tabs under it pick (the one picked marked by a line along its foot, as every tab is), a note picked ringed there too. After the tabs,
     a **Macro** tab, with a dot in its macro's color (faint while the macro has no curve in this pattern, here and in the
     list) and that macro's number, in two parts lit apart under the mouse: its label, a click on which shows the macro
     it names (the macro last shown), and at its right end its arrow (pointing down, and up while the list is open), a thin line parting the two while either is lit,
     a click on which opens the list of the eight over it ("Choose macro" its tooltip): each with its color, its name and its curve in this pattern drawn small (a faint line
-    without one). A row picked shows that macro's curve in the lane, the tab lit as a tab picked is; a click around the list or Escape closes it, and the wheel over the tab steps along the macros. With **Draw**, dragged
+    without one). A row picked shows that macro's curve in the lane, its label marked as a tab picked is; a click around the list or Escape closes it, and the wheel over the tab steps along the macros. With **Draw**, dragged
     across, the notes there take the height of the mouse (the cursor a pen, and up and down over a dot and while one is
     dragged); with more than one note picked, a drag from one of their dots moves them all up or down together, each
     from where it was. With **Select**, the dots are picked as their notes are in the roll, picking the notes: a drag
@@ -1733,7 +1733,7 @@ what it started goes on.
     Under the display, a chip for each band: its power symbol and its number (in the band's color while it plays),
     which together switch the band on and off, and its shape's icon, which opens the list of shapes over the
     display. Either part of a chip, or a band's handle, picks the band the row of knobs under the chips (Freq, Gain
-    and Q, as large as a one-row card's) sets; its chip and handle are ringed in its color. Amount, the row's fourth knob, is the whole EQ's. The band picked isn't saved: a card shows its first band to begin with.
+    and Q, as large as a one-row card's) sets; its chip is ringed in its color, and its handle filled and ringed, as a point picked on any display is. Amount, the row's fourth knob, is the whole EQ's. The band picked isn't saved: a card shows its first band to begin with.
 
     A **split** shows in the row as a container card holding its bands, its grey outline a little outside the cards
     in it, so they line up with the row's, and as much more room before and after it as the outline stands out, so
@@ -2756,7 +2756,7 @@ what it started goes on.
       the presets keep it, nothing written to their files, and it lists among the categories presets have that the
       list doesn't know, in grey, until it is added again. The sidebar scrolls under the wheel, by its scrollbar at its right edge (the thumb dragged, or the track clicked to
       jump there) and dragged with the middle button.
-    - The **list** shows the folder's presets, and with **Subfolders** on (the switch in the search row, on to begin
+    - The **list** shows the folder's presets, and with **Subfolders** on (the switch in the search row, lit while on as every switch is, on to begin
       with, greyed out for All, Favorites, Recent and Factory) its subfolders' too, each then with its folder's name before it; the folder's path over it leads back up,
       a click on a part showing that folder, and the category filters show beside it as chips, a click taking one off.
       With more presets than fit, a scrollbar at its right shows where the list is, its thumb never shorter than the

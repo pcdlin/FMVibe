@@ -5174,7 +5174,7 @@ void testSeqNoteBend(const std::filesystem::path &dir, Renderer &renderer) {
     click(view, rectCenter(detail::seqToolButton(2)));
     view.mouseMove({600.0f, 40.0f}, {});
     renderer.save(view, dir / "36v-seq-bend-unpicked.png");
-    const Point ringAt{at(6.0, 62.0).x - 6.0f, at(6.0, 62.0).y};
+    const Point ringAt = at(6.0, 62.0); // a point picked is filled, and ringed (paintCurvePoint())
     const int unringed = lit(renderer.pixel(ringAt));
     view.mouseDown(at(3.5, 63.5), {});
     view.mouseMove(at(5.0, 61.0), {});
@@ -5412,7 +5412,7 @@ void testSeqCurvePick(const std::filesystem::path &dir, Renderer &renderer) {
     // off the rendered pixels), the 4th not.
     view.mouseMove(bendAt(14.5, 0.9), {});
     renderer.save(view, dir / "36p-seq-curve-unpicked.png");
-    auto ring = [&](int i) { return Point{bendAt(xs[i], ys[i]).x, bendAt(xs[i], ys[i]).y - 6.0f}; };
+    auto ring = [&](int i) { return Point{bendAt(xs[i], ys[i]).x, bendAt(xs[i], ys[i]).y - 7.0f}; };
     const uint32_t before = lit(renderer.pixel(ring(1)));
     view.mouseDown(bendAt(4.0, 0.9), {});
     view.mouseMove(bendAt(6.0, 0.0), {});
@@ -9821,8 +9821,8 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
         std::printf("      mod wheel lane: %.0f points drawn\n", count(SeqCurve::ModWheel));
         check(wheelShot && level && count(SeqCurve::Bend) == 1.0 && model.ui.seqLane == SeqLane::ModWheel,
               "the MOD WHEEL lane's Shift+drag with Draw draws its curve a point a step");
-        // The MACRO tab: as the tabs beside it, nothing behind it but the panel until it is picked, then the same highlight
-        // as a tab picked, out to its edge, no border of another color (read off the rendered pixels). Its label and its
+        // The MACRO tab: as the tabs beside it, nothing behind it but the panel, and marked by the line along its foot a
+        // tab picked has only while it is picked (read off the rendered pixels). Its label and its
         // arrow light apart under the mouse (read off the rendered pixels); a click on the label shows the macro it names,
         // the list left shut, and one on the arrow opens the list of macros over it; row 3 picks Macro 3's
         // curve, and with Draw a click puts a point down on it alone, an undo step. Open again, a macro with a curve shows it
@@ -9833,26 +9833,37 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
             const SeqCurve macroCurve = seqMacroCurve(2);
             auto laneOf = [](int macro) { return static_cast<SeqLane>(static_cast<int>(SeqLane::Macro1) + macro); };
             const Rect tab = detail::kSeqMacroTab, list = detail::kSeqMacroList;
-            const Point tabCorner{tab.x + 3.0f, tab.y + 3.0f}, tabEdge{tab.center().x, tab.y + 0.5f};
+            const Rect labelPart = detail::seqMacroLabel(tab), arrowPart = detail::seqMacroArrow(tab);
+            // A tab is marked by a line along its foot (paintTab()): the MACRO tab's, at its label's middle, and the
+            // MOD WHEEL tab's, picked, and CHANCE's, not, at their middles.
+            const float markY = tab.bottom() - 1.5f;
+            const Point tabMark{labelPart.center().x, markY}, tabCorner{tab.x + 3.0f, tab.y + 3.0f};
             const Point listInside{list.x + 60.0f, list.y + 3.0f};
             auto shotInk = [&](const char *name, Point p) {
                 view.mouseMove({600.0f, 600.0f}, {});
                 renderer.save(view, dir / name);
                 return renderer.pixel(p);
             };
-            const uint32_t panelInk = renderer.pixel({kSeqGrid.x + 76.0f + 3.0f, detail::kSeqLaneTabs.y + 5.0f}); // CHANCE's corner
-            const uint32_t litTabInk = renderer.pixel({kSeqGrid.x + 3.0f * 76.0f + 3.0f, detail::kSeqLaneTabs.y + 5.0f});
-            const uint32_t restInk = renderer.pixel(tabCorner), noListInk = renderer.pixel(listInside);
-            const bool plainAtRest = restInk == panelInk && renderer.pixel(tabEdge) == panelInk && litTabInk != panelInk;
+            auto region = [&](Rect r) { // every pixel in `r`, to tell its ink lit from at rest
+                std::vector<uint32_t> pixels;
+                for (float y = r.y + 1.0f; y < r.bottom() - 1.0f; y += 1.0f)
+                    for (float x = r.x + 1.0f; x < r.right() - 1.0f; x += 1.0f)
+                        pixels.push_back(renderer.pixel({x, y}));
+                return pixels;
+            };
+            const uint32_t panelInk = renderer.pixel({kSeqGrid.x + 76.0f + 34.0f, markY}); // CHANCE's foot
+            const uint32_t litTabInk = renderer.pixel({kSeqGrid.x + 3.0f * 76.0f + 34.0f, markY}); // MOD WHEEL's mark
+            const uint32_t restInk = renderer.pixel(tabMark), noListInk = renderer.pixel(listInside);
+            const bool plainAtRest = restInk == panelInk && renderer.pixel(tabCorner) == renderer.pixel({kSeqGrid.x + 76.0f + 3.0f, tab.y + 3.0f}) &&
+                                     litTabInk != panelInk;
+            const std::vector<uint32_t> labelRest = region(labelPart), arrowRest = region(arrowPart);
 
-            const Rect labelPart = detail::seqMacroLabel(tab), arrowPart = detail::seqMacroArrow(tab);
-            const Point arrowCorner{arrowPart.right() - 3.0f, arrowPart.y + 3.0f};
             view.mouseMove(rectCenter(labelPart), {});
             renderer.save(view, dir / "36h-seq-macro-label-hot.png");
-            const bool labelHot = renderer.pixel(tabCorner) != panelInk && renderer.pixel(arrowCorner) == panelInk;
+            const bool labelHot = region(labelPart) != labelRest && region(arrowPart) == arrowRest;
             view.mouseMove(rectCenter(arrowPart), {});
             renderer.save(view, dir / "36h-seq-macro-arrow-hot.png");
-            const bool arrowHot = renderer.pixel(arrowCorner) != panelInk && renderer.pixel(tabCorner) == panelInk;
+            const bool arrowHot = region(arrowPart) != arrowRest && region(labelPart) == labelRest;
             click(view, rectCenter(labelPart));
             const bool labelShows = model.ui.seqLane == laneOf(0) &&
                                     shotInk("36h-seq-macro-label.png", listInside) == noListInk;
@@ -9885,7 +9896,7 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
             const bool undoneMacro = count(macroCurve) == 0.0;
             const uint32_t tabDotBare = shotInk("36h-seq-macro-bare.png", tabDot);
             view.redo();
-            const bool tabLit = shotInk("36h-seq-macro.png", tabCorner) == litTabInk && renderer.pixel(tabEdge) == litTabInk;
+            const bool tabLit = shotInk("36h-seq-macro.png", tabMark) == litTabInk;
             const bool tabDotFull = brightness(renderer.pixel(tabDot)) > brightness(tabDotBare) + 60;
 
             click(view, rectCenter(arrowPart));
@@ -9924,7 +9935,7 @@ void testSeq(const std::filesystem::path &dir, Renderer &renderer) {
             const bool knobMoved = knobPixels() != knobRest && model.value(paramIndex(2, MacroParam::Value)) == knobWas;
             model.live.seqMacro[2] = 0.0f;
             view.poll();
-            check(plainAtRest && tabLit, "the MACRO tab looks as the lane's other tabs do, lit only while picked, with no border");
+            check(plainAtRest && tabLit, "the MACRO tab looks as the lane's other tabs do, marked only while picked");
             check(labelHot && arrowHot && labelShows && opened,
                   "the MACRO tab's label and arrow light apart; the label shows its macro and only the arrow opens the list");
             check(downShut && upOpen, "the MACRO tab's arrow points down while its list is shut and up while it is open");

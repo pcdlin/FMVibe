@@ -693,8 +693,6 @@ void ModsPanel::paintCascade(Canvas &c) {
     for (size_t k = 0; k < levels.size(); ++k) {
         const MenuNode &level = *levels[k];
         const Rect r = rects[k];
-        if (!look.flat) // a flat menu's panel brings its own, softer one
-            c.fillRect({r.x + 2.0f, r.y + 4.0f, r.w, r.h}, kBackground.alpha(0.5f), kRadiusCard); // a shadow
         paintMenuPanel(c, r);
         const bool searching = k == 0 && cascadeSearches();
         if (searching) { // its search, and the x that empties it
@@ -705,9 +703,7 @@ void ModsPanel::paintCascade(Canvas &c) {
                 const std::optional<Widget> &hover = host_.hovered();
                 const bool on = hover && hover->kind == Kind::SearchClear &&
                                 hover->a == static_cast<int>(Field::CascadeSearch);
-                const Point m = x.center();
-                c.line({m.x - 3.5f, m.y - 3.5f}, {m.x + 3.5f, m.y + 3.5f}, on ? kText : kDim, 1.3f);
-                c.line({m.x - 3.5f, m.y + 3.5f}, {m.x + 3.5f, m.y - 3.5f}, on ? kText : kDim, 1.3f);
+                paintCross(c, x.center(), on ? kText : kDim);
             }
         }
         // While it finds targets, the match Up and Down picked is lit as the mouse lights one.
@@ -723,7 +719,8 @@ void ModsPanel::paintCascade(Canvas &c) {
             const std::optional<Widget> &hover = host_.hovered();
             const bool hovered = hover && hover->kind == Kind::CascadeItem && hover->a == static_cast<int>(k) &&
                                  hover->b == static_cast<int>(i);
-            paintMenuRow(c, at, opened || ((hovered || picked == static_cast<int>(i)) && item.enabled), false);
+            // The row it has picked shaded as every menu's is, and checked.
+            paintMenuRow(c, at, opened || ((hovered || picked == static_cast<int>(i)) && item.enabled), item.checked);
             const Color ink = item.enabled ? kText : kFaint;
             float x = at.x + 8.0f;
             if (item.color) {
@@ -1099,7 +1096,7 @@ bool ModsPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     case Kind::ModsScroll: {
         const Rect track = modsScrollTrack();
         const bool lit = hovered || active;
-        paintScrollbar(c, track, modsThumb(), kTrack.alpha(0.5f), lit ? kDim : kFaint, lit);
+        paintScrollbar(c, track, modsThumb(), lit);
         break;
     }
     case Kind::CascadeMenu:

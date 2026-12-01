@@ -362,9 +362,9 @@ void paintMenuPanel(Canvas &c, Rect r, float radius = kRadiusCard);
 // row's icon alone taking a color.
 void paintMenuRow(Canvas &c, Rect r, bool hovered, bool selected);
 
-// A scrollbar, every one alike: its track (the bar at its widest, 6 px across) and its thumb, drawn a pixel thinner each
-// side but while the mouse is over it or drags it (lit).
-void paintScrollbar(Canvas &c, Rect track, Rect thumb, Color trackColor, Color thumbColor, bool lit);
+// A scrollbar, every one alike: its track (the bar at its widest, 6 px across), a faint shade of the track's color, and
+// its thumb, faint, dim while the mouse is over it or drags it (lit), and drawn a pixel thinner each side but then.
+void paintScrollbar(Canvas &c, Rect track, Rect thumb, bool lit);
 
 // A flat theme's add button: a filled pill, round at its ends, tinted with the accent while `lit`.
 void paintPill(Canvas &c, Rect r, bool lit);
@@ -396,6 +396,39 @@ void paintTitleActionFace(Canvas &c, Rect r, bool hovered);
 // a row (a MODS row's, a menu's category, a tree's).
 enum class ChevronWay { Down, Up, Left, Right };
 void paintChevron(Canvas &c, Point m, Color ink, ChevronWay way = ChevronWay::Down, bool inRow = false);
+// A list button's face: in a flat theme a well, tinted with `color` while lit (under the mouse, or its list open); else
+// raised, outlined in `color` (faintly at rest), tinted while lit. One that does nothing for now (`relevant` false, a
+// comb's slope) is outlined fainter still. Its chevron points up while its list is open.
+void paintListFace(Canvas &c, Rect r, bool lit, Color color, bool relevant = true);
+// A tab: its name, in the text's color while it is shown or under the mouse, the one shown marked by a line under it in
+// `mark` (the accent, or a split's band's color).
+void paintTab(Canvas &c, Rect r, std::string_view name, bool shown, bool hot, Color mark, float size = kTextLabel);
+// A cross (×) about `m`, its arms `arm` long each way: every remove, close and clear button's, kCrossArm long in a row,
+// a chip or a card's title, kCrossArmLarge in a dialog's corner.
+constexpr float kCrossArm = 3.5f, kCrossArmLarge = 5.0f;
+void paintCross(Canvas &c, Point m, Color ink, float arm = kCrossArm);
+// A plus, or a minus, about `m`: a stepper's, the zoom's, the octave's and the shape grid's buttons'.
+constexpr float kPlusArm = 4.0f;
+void paintPlusMinus(Canvas &c, Point m, bool plus, Color ink, float arm = kPlusArm);
+// A small button that steps something along (the octave, the roll's zoom, the shape grid's lines): set in a well in a
+// flat theme, whose raised face beside its arrows would read as one of them, else an action's face. Gives its ink.
+Color paintStepFace(Canvas &c, Rect r, bool hot);
+// A tooltip: its words on a popup's panel (paintMenuPanel()), 22 px tall and as wide as they are, centered on `centerX`
+// with its top at `top`, kept inside the editor.
+void paintTooltip(Canvas &c, float centerX, float top, std::string_view text);
+// A point to drag on a curve or a display (an envelope's, a shape's, a filter's response, the parametric EQ's bands, a
+// split's crossover, the SEQ view's curves and bends): a ring in `color` round the display's face, filled with its color
+// and a little larger under the mouse or while dragged (`focused`); picked (with others, to move together, or the band
+// whose knobs show), filled and ringed again, fainter, a little further out.
+constexpr float kPointRadius = 4.5f, kPointGrow = 1.5f;
+void paintCurvePoint(Canvas &c, Point p, Color color, bool focused, bool picked, float radius = kPointRadius);
+// The handle in a segment's middle that bends it: a small dot in a shade of `color`, larger and in the text's color
+// under the mouse or while dragged.
+constexpr float kBendRadius = 3.0f;
+void paintCurveBend(Canvas &c, Point p, Color color, bool focused, float radius = kBendRadius);
+// A meter's bar, every one alike: its well (meterWell()), and `fill` of it (0..1) in `color`, up from its foot, or down
+// from its top (`fromTop`, as a gain taken off).
+void paintMeter(Canvas &c, Rect r, float fill, Color color, bool fromTop = false);
 
 // The bar along the foot of an aux's chip (a MODS row's, a pill's list's row's): as far as the aux depth (0..1), in the
 // aux's color.
@@ -424,6 +457,8 @@ constexpr float kAddNameLift = 0.6f;
 // + EFFECT and + SOURCE, and a card that adds one (see theme.cpp); the latter gives the ink for what it says under
 // the plus.
 void paintMenuButton(Canvas &c, Rect r, const char *name, bool hovered, bool open, bool full);
+// Its face alone, which ALGORITHM shares: lit under the mouse and while its menu is open, unless `full`.
+void paintMenuButtonFace(Canvas &c, Rect r, bool lit);
 Color paintAddCard(Canvas &c, Rect r, Point m, float arm, bool hovered);
 
 // A name down a folded card's strip, `color`, as many characters as fit in `r`.

@@ -209,14 +209,76 @@ void paintMenuRow(Canvas &c, Rect r, bool hovered, bool selected) {
         c.fillRect(r, hovered ? kTrack : kTrack.alpha(0.5f), kRadiusControl);
 }
 
-void paintScrollbar(Canvas &c, Rect track, Rect thumb, Color trackColor, Color thumbColor, bool lit) {
+void paintScrollbar(Canvas &c, Rect track, Rect thumb, bool lit) {
     const float thin = lit ? 0.0f : 1.0f;
     const bool across = track.w > track.h;
     auto thinned = [&](Rect r) {
         return across ? Rect{r.x, r.y + thin, r.w, r.h - 2.0f * thin} : Rect{r.x + thin, r.y, r.w - 2.0f * thin, r.h};
     };
-    c.fillRect(thinned(track), trackColor, kRadiusMark - thin);
-    c.fillRect(thinned(thumb), thumbColor, kRadiusMark - thin);
+    c.fillRect(thinned(track), kTrack.alpha(0.5f), kRadiusMark - thin);
+    c.fillRect(thinned(thumb), lit ? kDim : kFaint, kRadiusMark - thin);
+}
+
+void paintListFace(Canvas &c, Rect r, bool lit, Color color, bool relevant) {
+    if (look.flat) { // filled dark, without an outline, tinted with its color under the mouse
+        c.fillRect(r, wellColor(), kRadiusControl);
+        if (lit)
+            c.fillRect(r, color.alpha(0.24f), kRadiusControl);
+        return;
+    }
+    c.fillRect(r, lit ? color.alpha(0.18f) : kRaised, kRadiusControl);
+    c.strokeRect(r, color.alpha(lit ? 0.9f : relevant ? 0.45f : 0.2f), 1.0f, kRadiusControl);
+}
+
+void paintTab(Canvas &c, Rect r, std::string_view name, bool shown, bool hot, Color mark, float size) {
+    c.text(r, name, size, shown || hot ? kText : kDim, Align::Center, true);
+    if (shown)
+        c.line({r.x + 4.0f, r.bottom() - 1.0f}, {r.right() - 4.0f, r.bottom() - 1.0f}, mark, 2.0f);
+}
+
+void paintCross(Canvas &c, Point m, Color ink, float arm) {
+    c.line({m.x - arm, m.y - arm}, {m.x + arm, m.y + arm}, ink, 1.5f);
+    c.line({m.x - arm, m.y + arm}, {m.x + arm, m.y - arm}, ink, 1.5f);
+}
+
+void paintPlusMinus(Canvas &c, Point m, bool plus, Color ink, float arm) {
+    c.line({m.x - arm, m.y}, {m.x + arm, m.y}, ink, 1.5f);
+    if (plus)
+        c.line({m.x, m.y - arm}, {m.x, m.y + arm}, ink, 1.5f);
+}
+
+Color paintStepFace(Canvas &c, Rect r, bool hot) {
+    if (!look.flat)
+        return paintActionFace(c, r, hot);
+    c.fillRect(r, hot ? wellHover() : wellColor(), kRadiusControl);
+    return hot ? kText : kDim;
+}
+
+void paintTooltip(Canvas &c, float centerX, float top, std::string_view text) {
+    const float width = std::min(std::ceil(c.textWidth(text, kTextBody)) + 24.0f, View::kWidth - 16.0f);
+    const float x = std::clamp(centerX - width * 0.5f, 8.0f, View::kWidth - 8.0f - width);
+    const Rect tip{x, top, width, 22.0f};
+    paintMenuPanel(c, tip);
+    c.text(tip, text, kTextBody, kText);
+}
+
+void paintCurvePoint(Canvas &c, Point p, Color color, bool focused, bool picked, float radius) {
+    const float r = focused ? radius + kPointGrow : radius;
+    if (picked)
+        c.strokeCircle(p, r + 3.0f, color.alpha(0.6f), 1.2f);
+    c.fillCircle(p, r, focused || picked ? color : kDisplayColor);
+    c.strokeCircle(p, r, color, 1.8f);
+}
+
+void paintCurveBend(Canvas &c, Point p, Color color, bool focused, float radius) {
+    c.fillCircle(p, focused ? radius + kPointGrow : radius, focused ? kText : color.alpha(0.6f));
+}
+
+void paintMeter(Canvas &c, Rect r, float fill, Color color, bool fromTop) {
+    c.fillRect(r, meterWell(), kRadiusMark);
+    const float h = r.h * std::clamp(fill, 0.0f, 1.0f);
+    if (h > 0.0f)
+        c.fillRect({r.x, fromTop ? r.y : r.bottom() - h, r.w, h}, color, kRadiusMark);
 }
 
 void paintPill(Canvas &c, Rect r, bool lit) {
@@ -321,20 +383,25 @@ static void paintAddPlus(Canvas &c, Point left, Color color) {
 // + EFFECT and + SOURCE: a plus and the name, then a chevron for the list it opens. Neutral at rest, in the theme's
 // accent under the mouse and while its list is open; dimmed while every place is taken (`full`). In a theme with pill
 // buttons, a filled pill without an outline, its plus and name in full text at rest and its chevron dim.
+void paintMenuButtonFace(Canvas &c, Rect r, bool lit) {
+    if (look.flat) {
+        paintPill(c, r, lit);
+        return;
+    }
+    c.fillRect(r, lit ? kAccent.alpha(0.18f) : kRaised, kRadiusControl);
+    c.strokeRect(r, lit ? kAccent.alpha(0.9f) : kBorder, 1.0f, kRadiusControl);
+}
+
 void paintMenuButton(Canvas &c, Rect r, const char *name, bool hovered, bool open, bool full) {
     const bool lit = (hovered || open) && !full;
     const bool pill = look.flat;
     const Color ink = full ? kFaint : (lit || pill ? kText : kDim);
-    if (pill) {
-        paintPill(c, r, lit);
-    } else {
-        c.fillRect(r, lit ? kAccent.alpha(0.18f) : kRaised, kRadiusControl);
-        c.strokeRect(r, lit ? kAccent.alpha(0.9f) : kBorder, 1.0f, kRadiusControl);
-    }
+    paintMenuButtonFace(c, r, lit);
     paintAddPlus(c, {r.x + 10.0f, r.center().y}, ink);
     c.text({r.x + 10.0f + kAddPlusW, r.y - kAddNameLift, r.w - 30.0f - kAddPlusW, r.h}, name, kTextLabel, ink,
            Align::Left, true);
-    paintChevron(c, {r.right() - 13.0f, r.center().y}, pill && !lit && !full ? kDim : ink);
+    paintChevron(c, {r.right() - 13.0f, r.center().y}, pill && !lit && !full ? kDim : ink,
+                 open && !full ? ChevronWay::Up : ChevronWay::Down);
 }
 
 // A card that adds one, its plus `arm` long each way about `m`: dashed and faint at rest, lit in the accent under the

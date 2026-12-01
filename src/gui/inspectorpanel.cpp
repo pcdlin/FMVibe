@@ -1285,10 +1285,7 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         const Str names[] = {isNoise(op) ? Str::TabSpectrum : Str::TabUnison, Str::TabEnvelope, Str::TabScope,
                              Str::TabIo, Str::TabWarp, Str::TabKeys};
         static_assert(std::size(names) == static_cast<size_t>(InspectorTab::Count));
-        c.text(w.rect, tr(names[w.a]), kTextLabel, selected || hovered ? kText : kDim, Align::Center, true);
-        if (selected)
-            c.line({w.rect.x + 4.0f, w.rect.bottom() - 1.0f}, {w.rect.right() - 4.0f, w.rect.bottom() - 1.0f},
-                   kAccent, 2.0f);
+        paintTab(c, w.rect, tr(names[w.a]), selected, hovered, kAccent);
         if (opTabModulated(op, tab))
             c.strokeCircle(opTabRing(w.a, isNoise(op)), kTabRingRadius, kAccent, kTabRingWidth);
         break;
@@ -1374,24 +1371,18 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     case Kind::InputsScroll: {
         const bool lit = hovered || active;
         const int node = controller().layout().selectedNode;
-        paintScrollbar(c, ioScrollTrack(ioTop(node)), ioThumb(node), kTrack.alpha(0.5f), lit ? kDim : kFaint, lit);
+        paintScrollbar(c, ioScrollTrack(ioTop(node)), ioThumb(node), lit);
         break;
     }
     case Kind::RateArea: // lit under the mouse by paintRateEnvelope()
         break;
-    case Kind::RatePoint: { // as an envelope's points are; the lit segment's filled
-        const Point center = w.rect.center();
-        const bool focused = hovered || active, picked = rateLit_ == w.b;
-        const float radius = focused ? 5.5f : 4.0f;
-        c.fillCircle(center, radius, focused || picked ? kAccent : kPanel);
-        c.strokeCircle(center, radius, kAccent, 1.8f);
+    case Kind::RatePoint: // as an envelope's points are; the lit segment's picked
+        paintCurvePoint(c, w.rect.center(), kAccent, hovered || active, rateLit_ == w.b);
         break; // its readout goes over the other handles (paintRateReadout())
-    }
     case Kind::KeyPoint: { // as an envelope's points are; the breakpoint's a ring with a dot in it
         const Point center = w.rect.center();
         const bool focused = hovered || active;
-        c.fillCircle(center, focused ? 5.5f : 4.0f, focused ? kAccent : kPanel);
-        c.strokeCircle(center, focused ? 5.5f : 4.0f, kAccent, 1.8f);
+        paintCurvePoint(c, center, kAccent, focused, false);
         if (w.b == 0 && !focused)
             c.fillCircle(center, 1.6f, kAccent);
         break; // its readout goes over the other handles (paintKeyReadout())
@@ -1437,9 +1428,7 @@ void InspectorPanel::paintOverWidgets(Canvas &c) {
     const char *name = w->kind == Kind::WaveButton ? waveName(static_cast<OpWave>(w->b))
                        : isMoreWave(picked)          ? waveName(picked)
                                                      : tr(Str::TipMoreWaves);
-    const Rect tip{w->rect.center().x - 40.0f, w->rect.bottom() + 3.0f, 80.0f, 16.0f};
-    paintMenuPanel(c, tip, kRadiusControl); // as a tooltip, which stands apart from a raised row too
-    c.text(tip, name, kTextLabel, kText);
+    paintTooltip(c, w->rect.center().x, w->rect.bottom() + 6.0f, name); // as every tooltip
 }
 
 std::string InspectorPanel::tooltip(const Widget &w) const {

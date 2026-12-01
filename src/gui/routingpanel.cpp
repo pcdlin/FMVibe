@@ -105,12 +105,7 @@ void paintAlgorithmButton(Canvas &c, Rect r, const std::string &badge, bool hove
     const bool lit = hovered || open;
     const bool pill = look.flat;
     const Color ink = lit || pill ? kText : kDim;
-    if (pill) {
-        paintPill(c, r, lit);
-    } else {
-        c.fillRect(r, lit ? kAccent.alpha(0.18f) : kRaised, kRadiusControl);
-        c.strokeRect(r, lit ? kAccent.alpha(0.9f) : kBorder, 1.0f, kRadiusControl);
-    }
+    paintMenuButtonFace(c, r, lit);
     const float x = r.x + 11.0f, y = r.center().y;
     const Point top{x, y - 4.0f}, bottom{x, y + 4.0f}, carrier{x + 9.0f, y};
     c.line(top, carrier, ink, 1.0f);
@@ -126,10 +121,10 @@ void paintAlgorithmButton(Canvas &c, Rect r, const std::string &badge, bool hove
     if (!badge.empty()) {
         const float w = 10.0f + 6.0f * static_cast<float>(badge.size());
         const Rect tag{r.right() - 26.0f - w, r.y + 5.0f, w, r.h - 10.0f};
-        c.fillRect(tag, kAccent.alpha(0.24f), kRadiusControl);
+        c.fillRect(tag, kAccent.alpha(0.24f), kRadiusMark); // a tag, as the browser's categories
         c.text(tag, badge, kTextSmall, lightTheme() ? kText : kAccent, Align::Center, true);
     }
-    paintChevron(c, {r.right() - 13.0f, y}, pill && !lit ? kDim : ink);
+    paintChevron(c, {r.right() - 13.0f, y}, pill && !lit ? kDim : ink, open ? ChevronWay::Up : ChevronWay::Down);
 }
 
 // The glow behind the routing graph: a bloom of the accent from OUT, strongest on the core and fading smoothly out to
@@ -1430,10 +1425,8 @@ bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
             feedbackModeIcon(c, m, feedbackMode(value(w.param)), kPanel, 1.0f);
         else
             routeModeIcon(c, m, routeMode(value(w.param)), kPanel, 1.0f);
-        const Point v{w.rect.right() - 8.5f, w.rect.center().y};
-        const float dir = open ? -1.0f : 1.0f;
-        const Point chevron[] = {{v.x - 3.0f, v.y - 1.4f * dir}, {v.x, v.y + 1.8f * dir}, {v.x + 3.0f, v.y - 1.4f * dir}};
-        c.polyline(chevron, 3, kPanel, 1.6f);
+        paintChevron(c, {w.rect.right() - 8.5f, w.rect.center().y}, kPanel, open ? ChevronWay::Up : ChevronWay::Down,
+                     true);
         break;
     }
     case Kind::LabelRemove: {
@@ -1442,10 +1435,7 @@ bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
             c.fillRect(w.group, kText.alpha(0.18f), w.group.h * 0.5f);
             c.popClip();
         }
-        const Point m = w.rect.center();
-        const Color ink = kPanel;
-        c.line({m.x - 3.5f, m.y - 3.5f}, {m.x + 3.5f, m.y + 3.5f}, ink, 1.5f);
-        c.line({m.x - 3.5f, m.y + 3.5f}, {m.x + 3.5f, m.y - 3.5f}, ink, 1.5f);
+        paintCross(c, w.rect.center(), kPanel);
         break;
     }
     case Kind::GridCell: {
