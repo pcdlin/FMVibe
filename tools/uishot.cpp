@@ -4262,6 +4262,62 @@ void checkLensDisplays(const std::filesystem::path &dir, Renderer &renderer) {
     }
 }
 
+// The views' hints show only while they help (read off the rendered pixels): the routing graph's and the matrix's
+// while no node feeds another, or while the mouse is over a node or a matrix cell; the effects' while there are some
+// and the mouse is over a card's title in the row, or a node of the graph.
+void checkHints(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    auto region = [&](Rect r) { // every pixel in `r`, to tell a hint drawn there from none
+        std::vector<uint32_t> pixels;
+        for (float y = r.y; y < r.bottom(); y += 1.0f)
+            for (float x = r.x; x < r.right(); x += 1.0f)
+                pixels.push_back(renderer.pixel({x, y}));
+        return pixels;
+    };
+    const Point away{600.0f, 900.0f};
+    auto shot = [&](const char *name, Point mouse, Rect r) {
+        view.mouseMove(mouse, {});
+        renderer.save(view, dir / name);
+        return region(r);
+    };
+    // The routing graph: a new patch has A going out alone, nothing wired between nodes.
+    const Rect routingHint{detail::kRouting.right() - 220.0f, detail::kRouting.y + 10.0f, 204.0f, 22.0f};
+    const std::vector<uint32_t> bare = shot("45a-hint-routing-new.png", away, routingHint);
+    model.set(matrixIndex(1, 0), 0.5); // B into A
+    view.poll();
+    const std::vector<uint32_t> wired = shot("45b-hint-routing-wired.png", away, routingHint);
+    const std::vector<uint32_t> overNode =
+        shot("45c-hint-routing-node.png", nodeCenter(model.layout(), 0), routingHint);
+    check(bare != wired && overNode == bare,
+          "the routing graph's hint shows while no node feeds another, or while the mouse is over a node");
+    // The matrix: its hints under the legend, likewise.
+    click(view, kMatrixTab);
+    const Rect matrixHints{detail::kRouting.right() - 300.0f, detail::kRouting.y + 160.0f, 290.0f, 200.0f};
+    const std::vector<uint32_t> matrixWired = shot("45d-hint-matrix-wired.png", away, matrixHints);
+    const std::vector<uint32_t> overCell =
+        shot("45e-hint-matrix-cell.png", rectCenter(detail::gridCell(2, 3)), matrixHints);
+    model.set(matrixIndex(1, 0), 0.0);
+    view.poll();
+    const std::vector<uint32_t> matrixBare = shot("45f-hint-matrix-new.png", away, matrixHints);
+    check(matrixWired != matrixBare && overCell == matrixBare,
+          "the matrix's hints show while no node feeds another, or while the mouse is over a cell");
+    // The effects: with a delay in the row, its hint only while the mouse is over its title.
+    click(view, kFxTab);
+    addFx(view, FxType::Delay);
+    const Rect fxHint{detail::kFxPanel.x + 200.0f, detail::kFxPanel.y + 10.0f,
+                      detail::fxClearButton().x - 12.0f - detail::kFxPanel.x - 200.0f, 22.0f};
+    const Rect card = detail::fxCard(0.0f);
+    const std::vector<uint32_t> rowRest = shot("45g-hint-fx-rest.png", away, fxHint);
+    const std::vector<uint32_t> rowTitle = shot("45h-hint-fx-title.png", {card.x + 70.0f, card.y + 17.0f}, fxHint);
+    click(view, detail::fxModeButton(1).center());
+    const std::vector<uint32_t> graphRest = shot("45i-hint-fx-graph-rest.png", away, fxHint);
+    const std::vector<uint32_t> graphNode =
+        shot("45j-hint-fx-graph-node.png", detail::fxGridCell(1, 0, 0.0f), fxHint);
+    check(rowRest != rowTitle && graphRest != graphNode,
+          "the effects' hint shows while the mouse is over a card's title, or a node of the graph");
+}
+
 // Where a theme's colors would melt into what is under them, they are kept apart (read off the rendered pixels): in
 // every theme, a switch set on the inspector's display (the WARP tab's scope cycles) and the header's output scope
 // stand apart from what they sit on, and the SEQ roll's keys take the theme's keys' colors, the strip's edge apart
@@ -18865,6 +18921,7 @@ void run(const std::filesystem::path &dir, float scale) {
     checkAlgorithmMenu(dir, renderer);
     checkLensDisplays(dir, renderer);
     checkThemeContrast(dir, renderer);
+    checkHints(dir, renderer);
     renderLfoOnLfo(dir, renderer);
     testFxParamNames(dir, renderer);
     testDelayTimeLabels(dir, renderer);

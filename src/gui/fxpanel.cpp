@@ -2041,7 +2041,13 @@ void FxPanel::paintFx(Canvas &c, std::optional<Rect> only) {
         c.text(count, std::to_string(chain.size()) + "/" + std::to_string(kFxSlots), kTextBody, full ? kText : kDim,
                Align::Left, full);
         const float hintX = count.right() + 8.0f;
-        if (!chain.empty()) // how to work the cards or the graph's nodes, while there are some
+        // How to work the cards or the graph's nodes, while there are some and the mouse is over what it tells how to
+        // work: a card's title, or a node or a wire.
+        const bool over =
+            hover() && (fxGraph() ? hover()->kind == Kind::FxNode || hover()->kind == Kind::FxWire ||
+                                        hover()->kind == Kind::FxGap || hover()->kind == Kind::FxSlot
+                                  : hover()->kind == Kind::FxGrip || hover()->kind == Kind::FxBoxGrip);
+        if (!chain.empty() && over)
             c.text({hintX, kFxPanel.y + 10.0f, fxClearButton().x - 12.0f - hintX, 22.0f},
                    tr(fxGraph() ? Str::HintFxGraph : Str::HintFx), kTextLabel, kFaint, Align::Right);
     }

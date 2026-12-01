@@ -1107,6 +1107,9 @@ the plain CMake commands and installing into a host are in the [README](README.m
     standing apart from what they sit on, and the SEQ roll's keys in the theme's keys' colors, the strip's edge apart
     from the panel; in Spectrum and Porcelain an operator's page lit in its operator's color (B's wave button); and in
     Porcelain and Light the effects graph's IN glowing in a color, not grey (read off the rendered pixels);
+  - the views' hints showing only while they help: the routing graph's and the matrix's while no node feeds another,
+    or while the mouse is over a node or a matrix cell, and the effects' while the mouse is over a card's title or a
+    node of the graph (read off the rendered pixels);
   - in Spectrum, a modulated knob's arc keeping the accent and a ring from a source of a like color (LFO 1's) drawn
     lighter, and Midnight's ring in its source's own color (read off the rendered pixels);
   - in the flat themes, every source in a color of its own and no effect in the dim text's, and an aux that is set

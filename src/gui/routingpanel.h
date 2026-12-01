@@ -188,6 +188,9 @@ private:
     void paintNode(Canvas &c, const Widget &w, bool hovered);
     void paintOpBacking(Canvas &c, int op, Point center);
     bool opHeard(int op) const;
+    // Whether the graph's and the matrix's hints show: while no node feeds another yet (its feedback aside), or while
+    // the mouse is over one of `kinds`, what they tell how to work.
+    bool hintShown(std::initializer_list<WidgetKind> kinds) const;
 
     PanelHost &host_;
     // The patch's routing, its model telling the editor why it refused an edit (see PanelHost::flash()).

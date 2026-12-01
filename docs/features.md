@@ -1413,7 +1413,9 @@ what it started goes on.
     type) and squarer boxes the shapers (with their curve), each filled with the panel's color and outlined in its own
     color (each operator's, the filters' purple, the shapers' red): fully while the node is heard, as its routes are
     set (a filter or shaper while something goes into it), and at 45 % while it isn't. Its letter or name, and an
-    operator's wave, take its color too, its ratio or type the dim text's. The graph sits on a radar: **OUT** is a
+    operator's wave, take its color too, its ratio or type the dim text's. While no node feeds another, or while the
+    mouse is over a node, a hint at the panel's top right says how to wire them ("drag an edge to connect"). The
+    graph sits on a radar: **OUT** is a
     disc at its right end, shading smoothly from the accent in its middle to a deeper accent at its
     edge, in a faint halo, and a bloom of the accent glowing out from it behind the graph, strongest on the core and
     feathering out further from it as light from a point does (1 / (1 + (u / 0.28)^2) of it, u the way out), steeply
@@ -1526,7 +1528,7 @@ what it started goes on.
   - **Matrix** (grid): each row is a source (an operator, filter or shaper), and its cells say how much of it goes
     to each column: the operators, F1 and F2, S1 and S2, and OUT. It always lists all ten nodes and fills the
     panel's height, as far from its top as from its bottom, its cells one and a half times as wide as they are tall
-    and its legend beside them; every cell is a route, in the color of its row (what it comes from, as its wire in
+    and its legend beside them (with how to work it under the legend while no node feeds another, or while the mouse is over a cell or a name); every cell is a route, in the color of its row (what it comes from, as its wire in
     the graph), OUT's column grey, which the legend names; the row and
     column of a node that is off are greyed out, its routes kept as they are. The diagonal is each node's feedback,
     outlined in its color; toggled on, it starts at 25 %. A route into an operator that isn't Phase shows its mode's
@@ -1694,8 +1696,8 @@ what it started goes on.
     and STEREO & PHASE (Widener, Phase Disp, Utility) down the right one. The
     one picked goes at the end of the chain, which scrolls to show it, and so does a copy. An arrow goes before each
     card, the first too, and turns into a plus under the mouse: a click opens the list over the cards there, and the
-    one picked goes in there. While there are effects, a hint at the panel's top right tells how to work the cards
-    ("drag a title to reorder"). The dashed card takes a
+    one picked goes in there. While there are effects and the mouse is over a card's title, a hint at the panel's top right tells
+    how to work the cards ("drag a title to reorder"). The dashed card takes a
     card place at the chain's end while there is room for another effect. Six cards fit across, the Param EQ's
     taking one and a half places for a wider spectrum (the 3-band dynamics' too, and the amp's 1.85); with more,
     a scrollbar under them (drag its thumb or click its track; drawn thinner while the mouse is away from it) or the
@@ -1786,8 +1788,8 @@ what it started goes on.
     left in the room the card leaves: beside a card one place wide the graph reaches further right, and a wide card
     (the Param EQ's, the 3-band dynamics') takes some of its room. The graph scrolls as far as it needs beside the
     widest card, so picking a node never moves it: scrolled to its end beside a narrow card, a little room shows
-    after OUT. Its hint at the top right reads "click a node to edit · drag
-    it to move · click a wire to insert". Behind it, as behind the routing graph, the accent glows from OUT (one and a
+    after OUT. While the mouse is over a node or a wire, its hint at the top right reads "click a
+    node to edit · drag it to move · click a wire to insert". Behind it, as behind the routing graph, the accent glows from OUT (one and a
     half times as strong, from the smaller box, with the same loudness, reach and Glow setting, its distances worked
     out again as OUT moves) inside its box's rounded corners, and three orbit rings go round OUT, closer together
     (108, 204 and 300 px out) and fainter on the box's darker ground; they move with OUT as the graph scrolls. The

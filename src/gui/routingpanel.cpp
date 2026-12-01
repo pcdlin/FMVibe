@@ -929,8 +929,9 @@ void RoutingPanel::paintRouting(Canvas &c) {
     else if (glow.strength <= 0.0f)
         radarGlow_.strength = 0.0f;
     paintRadar(c, radarGlow_);
-    c.text({kHintX, kRouting.y + 10.0f, kRouting.right() - 16.0f - kHintX, 22.0f},
-           tr(Str::HintRouting), kTextLabel, kFaint, Align::Right);
+    if (hintShown({Kind::Node, Kind::Port})) // a node's edge is what it drags
+        c.text({kHintX, kRouting.y + 10.0f, kRouting.right() - 16.0f - kHintX, 22.0f}, tr(Str::HintRouting), kTextLabel,
+               kFaint, Align::Right);
     if (gridShown()) { // Ctrl held: the grid's points, under everything, the one a node dragged lands on lit
         const Point target = drag_.kind == DragKind::Node ? routing_.nodeCenter(drag_.widget.a) : Point{};
         paintGridMarks(c, kGraph, kRoutingGridCols, kRoutingGridRows, drag_.kind == DragKind::Node ? &target : nullptr);
@@ -1084,10 +1085,23 @@ void RoutingPanel::paintMatrixLabels(Canvas &c) {
         y += 26.0f + static_cast<float>(lines - 1) * kLineH;
     }
     // How to work it: hints, as every panel's (its rows, its cells and its names), a line each.
+    if (!hintShown({Kind::GridCell, Kind::MatrixLabel}))
+        return;
     y += 8.0f;
     for (const Str hint :
          {Str::HintMatrixRows, Str::HintMatrixDrag, Str::HintMatrixToggle, Str::MatrixClick, Str::MatrixClickThen})
         y += static_cast<float>(wrapped(kLegendX, y, width, tr(hint), kTextLabel, kFaint)) * kLineH;
+}
+
+bool RoutingPanel::hintShown(std::initializer_list<WidgetKind> kinds) const {
+    const std::optional<Widget> &hover = host_.hovered();
+    if (hover && std::find(kinds.begin(), kinds.end(), hover->kind) != kinds.end())
+        return true;
+    for (int from = 0; from < kNodes; ++from)
+        for (int to = 0; to < kNodes; ++to)
+            if (from != to && value(routeParam(from, to)) > 0.0)
+                return false;
+    return true;
 }
 
 bool RoutingPanel::opHeard(int op) const {
