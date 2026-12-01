@@ -137,6 +137,8 @@ void polaritySign(Canvas &c, Point m, bool minus, Color color);
 // Two speakers facing apart, about 23 x 10 around `m`: STEREO, the phaser's and flanger's sides swept apart and the
 // amp's two sides played apart.
 void stereoIcon(Canvas &c, Point m, Color color);
+// A speaker facing right, sound going out of it, about 14 x 13 around `m`: the I/O list's line to OUT.
+void speakerIcon(Canvas &c, Point m, Color color);
 // An eighth note, about 9 x 12 around `m`: an operator's NOTE switch, its wave restarted with each cycle of the note.
 void noteIcon(Canvas &c, Point m, Color color);
 // How a route acts on the operator it goes into, about 10 x 10 around `m` (times `scale`): Phase a phi (a ring with a stroke through

@@ -833,6 +833,7 @@ void InspectorPanel::paintIo(Canvas &c, int node) {
         case K::Bus:
             c.text({left, y, inputsDepth(y).x - left - 6.0f, 18.0f}, tr(Str::BusOut), kTextBody, kDim, Align::Left,
                    true);
+            speakerIcon(c, inputsMode(y, 0).center(), kDim); // in the modes' column, where a route's buttons go
             break;
         }
     }

@@ -456,6 +456,19 @@ void stereoIcon(Canvas &c, Point m, Color color) {
     }
 }
 
+void speakerIcon(Canvas &c, Point m, Color color) {
+    // Its box at the left, its cone opening to the right, and two waves going out from it (an arc's angle runs
+    // clockwise from 12 o'clock, so 3 o'clock is half pi).
+    const Point body[] = {{m.x - 7.0f, m.y - 2.0f}, {m.x - 4.0f, m.y - 2.0f}, {m.x - 4.0f, m.y + 2.0f},
+                          {m.x - 7.0f, m.y + 2.0f}};
+    const Point cone[] = {{m.x - 4.0f, m.y - 2.0f}, {m.x, m.y - 5.0f}, {m.x, m.y + 5.0f}, {m.x - 4.0f, m.y + 2.0f}};
+    c.fillPolygon(body, std::size(body), color);
+    c.fillPolygon(cone, std::size(cone), color);
+    constexpr float kRight = kPi * 0.5f;
+    c.arc({m.x, m.y}, 3.5f, kRight - 0.75f, kRight + 0.75f, color, 1.3f);
+    c.arc({m.x, m.y}, 6.5f, kRight - 0.8f, kRight + 0.8f, color, 1.3f);
+}
+
 void noteIcon(Canvas &c, Point m, Color color) {
     // Its head an ellipse tilted up to the right, low and left of the middle; its stem up from the head's right; its
     // flag curling down to the right from the stem's top.

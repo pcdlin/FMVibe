@@ -2237,7 +2237,7 @@ what it started goes on.
       depth. Under an
       OUTPUTS heading, a row per node the operator is routed into, likewise: an operator's with the route's mode
       buttons and name, a filter's or a shaper's with its title in their place (a route into one takes no mode);
-      then its line to OUT, with its output's depth as the graph's OUT label. A section with no route has a line
+      then its line to OUT, a speaker in the modes' column, with its output's depth as the graph's OUT label. A section with no route has a line
       saying so ("No inputs", "No outputs"), fainter than the headings. The rows sit 30 px apart,
       room for a modulated depth's dots under it; past what the tab holds, they scroll, by the wheel over them, by
       dragging with the middle button held, or by the scrollbar at their right.

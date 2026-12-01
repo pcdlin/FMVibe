@@ -241,7 +241,7 @@ inline Point keyScaleKnob(int knob) {
 // bar at their right; drawn and hit within ioList(), which leaves room for the ranges on the first row's depth's top.
 constexpr float kInputsTop = kOpDisplay.y + 8.0f;
 constexpr float kBoxIoTop = kInspector.y + 246.0f;
-constexpr float kIoHeadH = 18.0f, kIoNoneH = 24.0f, kIoGap = 6.0f;
+constexpr float kIoHeadH = 22.0f, kIoNoneH = 24.0f, kIoGap = 6.0f;
 constexpr float kInputsBottom = kOpWellTall.y + kOpWellTall.h - 4.0f;
 constexpr float kInputsStep = 30.0f;
 constexpr float kInputsRowSpan = 28.0f; // a row and the handles under its depth
