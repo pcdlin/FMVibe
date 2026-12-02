@@ -1323,7 +1323,7 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         const Color ink = look.flat ? litInk(kText) : kBackground;
         c.text(w.rect, kNodeNames[w.a], kTextBody, selected ? ink : (enabled ? mix(kDim, color, 0.3f) : kFaint),
                Align::Center, true);
-        if (routing_.soundsOut(w.a))
+        if (enabled) // the dot says the node is switched on
             c.fillCircle(nodeTabDot(w.a), kTabDotRadius, selected ? ink : color);
         break;
     }

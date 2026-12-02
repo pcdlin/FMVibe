@@ -81,7 +81,7 @@ inline Rect nodeTabRect(int node) {
     return {kInspector.x + 16.0f + node * kNodeTabStep + group * kNodeTabGroupGap,
             kInspector.y + 0.5f * (kNodeTabBandH - 22.0f), kNodeTabStep - 1.0f, 22.0f};
 }
-// The dot in a node's tab's upper right while the node sounds out (kTabDotRadius).
+// The dot in a node's tab's upper right while the node is switched on (kTabDotRadius).
 inline Point nodeTabDot(int node) {
     const Rect r = nodeTabRect(node);
     return {r.x + r.w - 4.0f, r.y + 4.0f};

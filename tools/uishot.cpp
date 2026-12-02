@@ -17073,6 +17073,7 @@ void run(const std::filesystem::path &dir, float scale) {
     check(renderer.save(view, dir / "3c-play.png"), "render the play controls with a tooltip");
 
     // Switch filter 1 on and route A through it: A's output moves into the filter.
+    const uint32_t f1Off = tabDot(renderer, kOps); // switched off: no dot
     click(view, nodeTab(kOps));
     click(view, nodeCenter(layout, 0)); // A selected again, so the F1 tab below selects rather than switches
     view.mouseMove({400.0f, 328.0f}, {});
@@ -17095,9 +17096,11 @@ void run(const std::filesystem::path &dir, float scale) {
     check(model.value(sendIndex(0, 0)) == 1.0 && model.value(paramIndex(0, OpParam::Out)) == 0.0 &&
               model.value(f1Out) == 1.0,
           "connecting a carrier to a filter routes its output through the filter, which goes out in its place");
-    // The F1 tab then has the dot that says it goes out, in the filters' purple, as an operator's tab has.
-    check((unfed & 255) < 120 && (fed & 255) > 200 && (fed >> 8 & 255) < 170,
-          "a filter's tab shows a dot while it sounds out, as an operator's does");
+    // Once on, fed or not, the F1 tab has the dot that says it is switched on, in the filters' purple, as an
+    // operator's tab has.
+    check((f1Off & 255) < 120 && (unfed & 255) > 200 && (unfed >> 8 & 255) < 170 && (fed & 255) > 200 &&
+              (fed >> 8 & 255) < 170,
+          "a filter's tab shows a dot while it is switched on, as an operator's does");
 
     // Filter 1 in the inspector: switch types, drag the response handle to lower the cutoff.
     click(view, kF1Tab);
@@ -17485,9 +17488,10 @@ void run(const std::filesystem::path &dir, float scale) {
     click(view, nodeTab(s1));
     view.mouseMove({400.0f, 328.0f}, {});
     renderer.save(view, dir / "7a-shaper-on.png");
-    const uint32_t shaperAlone = tabDot(renderer, s1); // its tab, selected, red
-    check(model.value(paramIndex(0, ShaperParam::Enabled)) == 1.0 && layout.selectedNode == s1,
-          "the S1 tab switches shaper 1 on and shows it");
+    // Its tab, selected, red with the dot dark on it, though nothing goes in or out; S2's, off, without a dot.
+    check(model.value(paramIndex(0, ShaperParam::Enabled)) == 1.0 && layout.selectedNode == s1 &&
+              (tabDot(renderer, s1) >> 16 & 255) < 80 && !amber(tabDot(renderer, s1 + 1)),
+          "the S1 tab switches shaper 1 on and shows it, its dot saying it is on");
     drag(view, portOf(layout, 0), nodeCenter(layout, s1));
     check(model.value(shaperSendIndex(0, 0)) == 1.0, "dragging A's port onto S1 sends A into shaper 1");
     drag(view, portOf(layout, s1), nodeCenter(layout, 1));
@@ -17516,9 +17520,8 @@ void run(const std::filesystem::path &dir, float scale) {
           "a shaper's edge dragged onto itself feeds it back into itself");
     view.mouseMove({400.0f, 328.0f}, {});
     check(renderer.save(view, dir / "7b-shapers.png"), "render a shaper in the graph, and its page");
-    // Fed by A and going out, S1's tab (still selected) has the dot, dark on its red.
-    check((shaperAlone >> 16 & 255) > 150 && (tabDot(renderer, s1) >> 16 & 255) < 80,
-          "a shaper's tab shows a dot while it sounds out");
+    // Fed by A and going out, S1's tab (still selected) keeps its dot, dark on its red.
+    check((tabDot(renderer, s1) >> 16 & 255) < 80, "a shaper's tab shows a dot while it is switched on");
     click(view, kMatrixTab);
     check(renderer.save(view, dir / "7c-shapers-matrix.png"), "render the matrix with F switched off");
     model.set(shaperShaperIndex(0, 0), 0.0);

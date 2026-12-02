@@ -1199,7 +1199,7 @@ what it started goes on.
   theme's accent along its top; the others are their names, a tab's shape
   showing faintly under the mouse. FX shows a dot in its upper right while an effect in the line is switched on,
   and Seq while the sequencer is on. Tabs mark their upper right one of two ways, alike everywhere: a filled dot
-  says what the tab shows is at work and heard (these two, and a node's tab in the inspector), and a ring, as a
+  says what the tab shows is switched on (these two, and a node's tab in the inspector), and a ring, as a
   modulated knob has, says a control on the tab, shown or hidden, is modulated (an operator page's tabs). While the full-size shape, shaper curve or partial editor has the panels, no tab
   is shown, and clicking one closes the editor (a widened LFO card's shape stays in its card).
 - **Seq** (the sequencer, see [Sound engine](#sound-engine)): its settings on a card where the inspector floats, and
@@ -2120,8 +2120,7 @@ what it started goes on.
   dimmed, and clicking one switches its operator, filter or shaper on (a node the graph shows dim only shows,
   left off); the names of switched-on ones take a little
   of their node's color. A dot in a tab's top right corner says the
-  node's own sound goes out: its Out is up and it is switched on (a filter's or shaper's only while something goes
-  into it). Clicking the
+  node is switched on, whether it goes out or not. Clicking the
   selected tab switches it off, or on again (its
   tooltip says which). Under the tabs, the page's title: the node's letter, at the heading's size in its color,
   then a summary line that sums the node up in short: an operator's wave, ratio, unison copies (×4) and where it

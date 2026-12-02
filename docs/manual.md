@@ -130,8 +130,8 @@ window shorter.
 
 Tabs use two small marks in their top-right corner, with the same meaning everywhere:
 
-- A **filled dot** means what the tab shows is on and you hear it: FX while an effect is switched on, Seq while the
-  sequencer is on, and a node's tab in the inspector while the node is sent to the output.
+- A **filled dot** means what the tab shows is switched on: FX while an effect is switched on, Seq while the
+  sequencer is on, and a node's tab in the inspector while the node is switched on.
 - A **ring** means a control on that tab is being modulated, like the ring on a modulated knob. It shows whether
   the tab is open or not, so you can spot modulation on a tab you aren't looking at.
 
@@ -202,7 +202,7 @@ The inspector has a tab for each node: operators A–F, filters F1 and F2, and s
   is only shown, and stays off.
 - Clicking the selected tab switches its node off, or on again. The power switch on the page's title line does the
   same.
-- A dot in a tab's corner means the node is sent to the output (see [the tabs' marks](#4-the-plugin-window-at-a-glance)).
+- A dot in a tab's corner means the node is switched on (see [the tabs' marks](#4-the-plugin-window-at-a-glance)).
 
 Under the tabs, the page title shows the node's letter and a **summary line**, for example
 `A Saw · 1.20 · ×4 · to F1`: the wave, ratio, unison copies and destinations. On an operator's page, the letter is
