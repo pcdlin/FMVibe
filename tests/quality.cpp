@@ -16,10 +16,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <clocale>
 #include <cmath>
 #include <complex>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -8615,6 +8617,41 @@ void tuningChecks() {
                              !parseScl("Short\n3\n100.0\n", false, scale, short_) && short_ == Str::TuningNotScale;
         check(cents && refused, "a Scala scale reads its cents, ratios and whole numbers, and refuses too many notes or "
                                 "text that isn't one");
+    }
+    // Under a locale that writes a decimal comma, as a host may set (GTK and Qt apps set the desktop's), the files'
+    // numbers, written with a '.', still read as written: a scale's cents, a keyboard mapping's reference frequency,
+    // AnaMark's base frequency and cents, and Ableton's reference pitch. Left out where no such locale is installed.
+    {
+        const std::string localeWas = std::setlocale(LC_ALL, nullptr);
+        const char *comma = nullptr;
+        for (const char *name : {"de-DE", "de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8"})
+            if (std::setlocale(LC_ALL, name) && std::localeconv()->decimal_point[0] == ',') {
+                comma = name;
+                break;
+            }
+        if (!comma) {
+            std::setlocale(LC_ALL, localeWas.c_str());
+            std::printf("      (no locale with a decimal comma to be had: tuning files aren't read under one)\n");
+        } else {
+            const bool strtodStops = std::strtod("1.5", nullptr) == 1.0; // the locale is one that would trip strtod()
+            TuningScale scale, anaMark, ableton;
+            TuningMapping mapping;
+            Str why = Str::MenuSettings;
+            const bool scl = parseScl("Cents\n2\n701.955\n1200.0\n", false, scale, why) && scale.cents.size() == 2 &&
+                             std::abs(scale.cents[0] - 701.955) < 1e-9 && std::abs(scale.cents[1] - 1200.0) < 1e-9;
+            const bool kbm = parseKbm("0\n0\n127\n60\n69\n432.5\n0\n", mapping, why) && mapping.refHz == 432.5;
+            const bool tun = parseTun("[Exact Tuning]\nbasefreq = 8.5\nnote 0 = 0.5\nnote 69 = 6950.5\n", anaMark, why) &&
+                             std::abs(anaMark.cents[68] - 6950.0) < 1e-9 &&
+                             std::abs(anaMark.refHz - 8.5 * std::exp2(0.5 / 1200.0)) < 1e-9;
+            const bool abl = parseScl("! @ABL REFERENCE_PITCH 4 0 261.5\nOctaves\n1\n2/1\n", true, ableton, why) &&
+                             ableton.refHz == 261.5;
+            std::setlocale(LC_ALL, localeWas.c_str());
+            std::printf("      in %s: a scale's cents %s, a mapping's %s, AnaMark's %s, Ableton's %s\n", comma,
+                        scl ? "read" : "refused", kbm ? "read" : "refused", tun ? "read" : "refused",
+                        abl ? "read" : "refused");
+            check(strtodStops && scl && kbm && tun && abl,
+                  "a host's decimal comma leaves tuning files' numbers as they are written");
+        }
     }
     // The table (to a millionth of a semitone: the scales are written to a millionth of a cent): a 12-TET scale plays as 12-TET; 19-EDO from middle C, each key a 19th of an octave on; a keyboard
     // mapping's reference key at its frequency and its unmapped keys; an AnaMark tuning's keys at their cents; and

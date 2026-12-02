@@ -581,12 +581,13 @@ the plain CMake commands and installing into a host are in the [README](README.m
     with and without one at once, and with none while MPE is on; and in Key, the sequencer still taking an unmapped
     key, its notes tuned and asked on the first channel;
   - the patch's own tuning (`src/tuningfile.h`): a Scala scale's cents, ratios and whole numbers read, too many notes
-    and text that isn't one refused; its table playing a 12-TET scale as 12-TET and 19-EDO from middle C, a keyboard
-    mapping's reference key at its frequency, its x keys unmapped and its entries repeating by its octave (missing
-    entries refused), an AnaMark tuning's keys at their exact cents and Ableton's reference pitch tuning the scale;
-    through the synth, an A4 a .tun puts a quarter tone up playing there, over a stand-in for MTS SysEx and under one
-    for a master, and a key its mapping leaves unmapped playing nothing; and a sparse patch keeping the tuning and its
-    files' names.
+    and text that isn't one refused; under a locale writing a decimal comma (where one is installed), the files'
+    numbers (a scale's cents, a mapping's and AnaMark's frequencies, Ableton's reference pitch) read as written; its
+    table playing a 12-TET scale as 12-TET and 19-EDO from middle C, a keyboard mapping's reference key at its
+    frequency, its x keys unmapped and its entries repeating by its octave (missing entries refused), an AnaMark
+    tuning's keys at their exact cents and Ableton's reference pitch tuning the scale; through the synth, an A4 a .tun
+    puts a quarter tone up playing there, over a stand-in for MTS SysEx and under one for a master, and a key its
+    mapping leaves unmapped playing nothing; and a sparse patch keeping the tuning and its files' names.
 - **UI snapshots** (`tools/uishot.cpp`): renders the editor offscreen to PNGs in `build\<config>\ui-shots`, in Midnight,
   the theme its pixel checks were written in, but for the checks and examples that pick another (the README's
   screenshots in Spectrum). On the way it replays drags and clicks:
@@ -782,7 +783,7 @@ the plain CMake commands and installing into a host are in the [README](README.m
     (read off the rendered pixels);
   - the matrix's cells keeping their width-to-height ratio, the mouse finding a cell across its width and not in the
     gap after it, and the cells and legend staying inside the panel (read off the rendered pixels);
-  - the dot on a filter's and a shaper's tab while it sounds out, the output meter and its clip light, and the
+  - the dot on a filter's and a shaper's tab while it is switched on, the output meter and its clip light, and the
     output scope beside it, empty with nothing captured and drawing a span at its peak (read off the rendered
     pixels), its height easing down to a quieter span, and its spans too small to draw painting nothing again;
   - with no note playing, Volume's knob showing the last voice's modulation while the effects ring out, and not
