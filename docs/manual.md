@@ -1693,7 +1693,8 @@ your web browser. The dialog has two tabs: **Visual** and **Engine**.
 
 - **Theme**: **Spectrum** (deep indigo, default), **Porcelain** (Spectrum's light counterpart), **Midnight** or
   **Light**.
-- **Hue**: rotates the theme's accent color around the color wheel (Default keeps the theme's own).
+- **Hue**: rotates the theme's accent color around the color wheel (Default keeps the theme's own). In Spectrum and
+  Porcelain, the operators' colors rotate with it.
 - **Glow**: how strongly curves, sounding nodes and the effects graph glow (Off to 100 %, 50 % by default).
 - **Lines**: how strongly the dashed lines from a source's handle to its targets are drawn (75 % by default).
 - **Grid**: how strongly the sequencer's grid lines are drawn (50 % by default).

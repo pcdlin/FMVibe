@@ -226,7 +226,8 @@ int themeIndex(const std::string &name);
 float hueOf(Color color);
 Color withHue(Color color, float hue);
 // The theme `palette` with its main color, the accent (and the first operator's, where it is the accent), turned to
-// `hue`, 0 to 1; one below 0 leaves it its own.
+// `hue`, 0 to 1, as withHue() turns it, and there the other operators' turned as far round Oklab's wheel, keeping
+// how light and how colorful they look; one below 0 leaves it its own.
 Palette withAccentHue(const Palette &palette, double hue);
 
 // The theme being painted: View::paint() sets it from the controller first, so the names below always

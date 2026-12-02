@@ -4375,8 +4375,22 @@ void checkThemeContrast(const std::filesystem::path &dir, Renderer &renderer) {
                                                "scope in the header stand apart from what they sit on").c_str());
         check(white <= 6 && edge >= 30,
               ("in " + name + ", the SEQ roll's keys take the theme's keys' colors, their edge apart from the panel").c_str());
-        if (palette.flat)
+        if (palette.flat) {
             check(opLit <= 24, ("in " + name + ", an operator's page is lit in its operator's color").c_str());
+            // The hue turned a quarter of the wheel from the accent's: B's color turns as far with it.
+            model.hue = detail::hueOf(palette.accent) + 0.25;
+            model.hue -= std::floor(model.hue);
+            view.mouseMove(away, {});
+            renderer.save(view, dir / ("14y-op-color-hue-" + name + ".png"));
+            const Color turned = detail::withAccentHue(palette, model.hue).ops[1];
+            const uint32_t lit = renderer.pixel({sine.x + 3.0f, sine.center().y});
+            const int turnedLit = pixelApart(lit, turned), ownLit = pixelApart(lit, palette.ops[1]);
+            std::printf("      %s: with the hue turned, B's lit wave %d from its turned color, %d from its own\n", theme,
+                        turnedLit, ownLit);
+            check(turnedLit <= 24 && ownLit > 60,
+                  ("in " + name + ", the hue turns the operators' colors as far as the accent's").c_str());
+            model.hue = -1.0;
+        }
         if (palette.background.r + palette.background.g + palette.background.b > 1.5f) { // a light theme
             // The effects graph with nothing in it, its input loud: IN's glow, above it, tinted, not grey.
             model.ui.view = RoutingView::Fx;

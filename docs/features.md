@@ -2963,7 +2963,9 @@ what it started goes on.
   that name a theme no longer offered show the nearest one: Graphite and Machined as Midnight, Paper as Light.
   **Hue**, a slider under the themes along every hue, turns the theme's main color, its accent (and in Spectrum and
   Porcelain operator A's, which is the accent there), round the color wheel, as saturated and as light as the theme
-  has it: Default to begin with, the theme's own color, and its hue in degrees once one is picked. It is kept as the
+  has it; in Spectrum and Porcelain the other operators' colors turn as far round Oklab's wheel as the accent's hue
+  moved there, keeping their hues as far apart from A's and looking as light and as colorful as in the theme (their
+  chroma taken down only where the screen can't show it): Default to begin with, the theme's own color, and its hue in degrees once one is picked. It is kept as the
   theme changes, each theme taking it in its own saturation and lightness.
   **Glow**, a slider from Off to 100 % (50 % to begin with), makes the curves in the graphs (envelopes, LFOs, filter
   and effect responses) glow, drawing them a little thinner: the higher, the stronger and wider the halo. It sets the
