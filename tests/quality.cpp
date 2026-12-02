@@ -7684,7 +7684,8 @@ void dx7Checks() {
 // --- DC: the voices' sum going into the effects has its DC taken out. A square squeezed to a narrow pulse comes
 // out with none; a Ring route at unison (a sine squared: DC and the octave) goes into a hard shaper as the octave
 // alone, clipped evenly (no 4th harmonic of the note), not lifted onto one side of the curve; and the output falls
-// silent, exactly, once the note has rung out, so the effects can rest.
+// silent, exactly, once the note has rung out, so the effects can rest; with an effect in the line, the blocker's tail
+// ringing out first rather than stopping as the voice ends (which an upward compressor lifted into a click).
 void dcChecks() {
     {
         Engine e(2);
@@ -7733,6 +7734,62 @@ void dcChecks() {
         const bool silent = std::all_of(left.begin(), left.end(), [](float x) { return x == 0.0f; }) &&
                             std::all_of(right.begin(), right.end(), [](float x) { return x == 0.0f; });
         check(silent && !e.synth().effectsRinging(), "the DC blocker leaves silence once the note ends, and the effects rest");
+    }
+    {
+        // A squeezed square decaying away, through a three-band dynamics lifting the quiet by all it can (Range 36 dB,
+        // each band's Gain 12 and Output 24): what the DC blocker holds of its DC, far under hearing, rings out after
+        // the voice rather than stopping where it stands, which the lift made a click as loud as the note's end. The
+        // largest step from one sample to the next once the decay is over, the key let go later, against the note's
+        // peak; and silence, the effects resting, once the tail is under the blocker's floor.
+        Engine e(2);
+        e.p[paramIndex(0, OpParam::Wave)] = static_cast<double>(OpWave::Square);
+        e.p[paramIndex(0, OpParam::Warp)] = static_cast<double>(OpWarp::Squeeze);
+        e.p[paramIndex(0, OpParam::WarpAmount)] = 0.8;
+        e.p[paramIndex(0, OpParam::Decay)] = normFromTime(0.25);
+        e.p[paramIndex(0, OpParam::Sustain)] = 0.0;
+        e.p[paramIndex(0, FxParam::Type)] = static_cast<double>(FxType::MultiDyn);
+        chain(e.p, {0});
+        for (int band = 0; band < kMcBands; ++band) {
+            e.p[mdDownIndex(0, band)] = normFromDynRatio(1.0);
+            e.p[mdUpIndex(0, band)] = normFromDynRatio(20.0);
+            e.p[mdBelowIndex(0, band)] = -20.0;
+            e.p[mdGainIndex(0, band)] = 12.0;
+        }
+        e.p[paramIndex(0, FxParam::MdRange)] = 36.0;
+        e.p[paramIndex(0, FxParam::MdOutput)] = 24.0;
+        e.noteOn(57);
+        std::vector<float> left(kBlock), right(kBlock);
+        double peak = 0.0, step = 0.0, ended = -1.0, rested = -1.0;
+        float before = 0.0f;
+        bool held = true;
+        for (size_t t = 0; t < static_cast<size_t>(3.0 * kSampleRate); t += kBlock) {
+            if (held && t >= static_cast<size_t>(0.5 * kSampleRate)) { // its decay long over
+                e.noteOff(57);
+                held = false;
+            }
+            e.synth().render(left.data(), right.data(), kBlock, e.p);
+            for (uint32_t s = 0; s < kBlock; ++s) {
+                peak = std::max(peak, static_cast<double>(std::abs(left[s])));
+                if (t >= static_cast<size_t>(0.3 * kSampleRate)) // past where the decay ends, at 0.25 s
+                    step = std::max(step, static_cast<double>(std::abs(left[s] - before)));
+                before = left[s];
+            }
+            const double now = static_cast<double>(t + kBlock) / kSampleRate;
+            if (ended < 0.0 && !held && e.synth().activeVoiceCount() == 0)
+                ended = now;
+            if (ended >= 0.0 && rested < 0.0 && !e.synth().effectsRinging())
+                rested = now;
+        }
+        const bool silent = std::all_of(left.begin(), left.end(), [](float x) { return x == 0.0f; }) &&
+                            std::all_of(right.begin(), right.end(), [](float x) { return x == 0.0f; });
+        const double stepDb = 20.0 * std::log10(step / peak + 1e-30);
+        std::printf("      a squeezed square's decay lifted by a three-band dynamics: its largest step after it %.1f dB "
+                    "under the note's peak, its voice ending at %.2f s and the effects resting at %.2f s\n",
+                    -stepDb, ended, rested);
+        check(ended > 0.0 && stepDb < -100.0,
+              "the DC blocker's tail rings out after the voice, giving an upward compressor no step to lift into a click");
+        check(rested > ended && silent && !e.synth().effectsRinging(),
+              "the DC blocker's tail keeps the effects going until it is under its floor, then silence");
     }
 }
 

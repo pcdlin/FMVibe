@@ -936,8 +936,11 @@ What the plugin does and how its editor works, in full. Building and installing 
   it sounds as loud as it did. A DC blocker, a 5 Hz high-pass of two poles, takes the DC out of the voices' sum
   going into the effects: a pulse squeezed off 50 %, a Ring route at unison, strong feedback or Exp FM would
   otherwise bias the effects' compressors and drive, build up in their feedback and take headroom at the output.
-  (The effects that make DC of their own, the shapers and the amp, block it themselves.) It is cleared while no
-  voice sounds, so a choke or the last note's end is silence at once. Hosts modulate it globally, and LFOs and envelopes through the newest voice, as they
+  (The effects that make DC of their own, the shapers and the amp, block it themselves.) It is cleared once the
+  voices fall silent, so with no effect in the line a choke or the last note's end is silence at once. With an
+  effect in the line, what it holds of a note rings out instead, far below hearing, until it is under −240 dB, where
+  it is cleared and the effects can rest: stopped where it stood, an upward compressor (a three-band dynamics lifting
+  the quiet by its Range, band Gain and Output) turned that little step into a click as a note ended. Hosts modulate it globally, and LFOs and envelopes through the newest voice, as they
   do effect knobs), FM Amount, Pitch (±48 semitones, handy as an envelope target for drums), Pan, **Bend** Range for
   MIDI pitch bend (its knob in the header, after Pitch; a setting, which no source or host modulates), **Mod Wheel**, which moves what is assigned to it (nothing to begin with), **Pitch Bend**
   (±100 %, at rest in the middle), and **Voices**, the polyphony limit (1–512, default 16). Pitch Bend is the

@@ -60,6 +60,9 @@ public:
     void setCutoffFm(int slot, const float *octaves) { cutoffFm_[slot] = octaves; }
     // Something is still to be heard after the input went silent: delay echoes, a reverb's tail.
     bool ringing() const { return tail_ > 0; }
+    // Whether an effect the output hears is in, or fading in or out: what goes in may then come out other than it
+    // went in, a step far under hearing lifted into a click by an upward compressor or a shaper's drive.
+    bool hearsEffect() const;
     // Silences what the effects still hold (MIDI's All Sound Off): every effect running fades out over a few
     // milliseconds, as one switched off does, and then starts again cleared, as one switched on does. They stay off
     // for kFlushHold at least, however few ran, so the voices ended with them (fading over 3 ms) aren't heard through

@@ -258,6 +258,13 @@ void Effects::process(float *left, float *right, uint32_t frames, const ParamVal
     }
 }
 
+bool Effects::hearsEffect() const {
+    for (int i = 0; i < graphOrderCount_; ++i)
+        if (graphOrder_[i] < kFxSlots && slots_[graphOrder_[i]].fade > 0.0)
+            return true;
+    return false;
+}
+
 bool Effects::idleChunk(const float *const *io, uint32_t n, const ParamValues &p) const {
     if (tail_ > 0 || flushing_ || rewiring_ || duck_ < 1.0)
         return false;

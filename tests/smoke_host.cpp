@@ -4035,8 +4035,11 @@ int main(int argc, char **argv) {
                    {fx(2, FxParam::DelayPingPong), 1.0},
                    {fx(2, FxParam::DelayMix), 0.5}});
         const Echo pingPong = echo();
-        std::printf("      ping-pong echo: left %.3f, right %.3f\n", pingPong.peak[0], pingPong.peak[1]);
-        check(pingPong.ringing && pingPong.peak[0] > 0.05f && pingPong.peak[1] < 1e-4f,
+        std::printf("      ping-pong echo: left %.3f, right %.3g (ringing %d)\n", pingPong.peak[0], pingPong.peak[1],
+                    pingPong.ringing ? 1 : 0);
+        // (The right side holds only the DC blocker's tail, about 1e-4 at 5 Hz, ringing out through the dry sound: with
+        // an effect in the line, the blocker isn't cleared as the voice ends, see Synth::DcBlocker.)
+        check(pingPong.ringing && pingPong.peak[0] > 0.05f && pingPong.peak[1] < 1e-3f,
               "the delay echoes after the note, ping-pong starts left");
         check(status == CLAP_PROCESS_SLEEP && runBlock() == 0.0f, "processing sleeps once the echoes died away");
         // At zero width the same echo comes out on both sides.

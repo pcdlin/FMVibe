@@ -350,8 +350,11 @@ public:
     // taken keys too) or a note the pedal holds. Not the sequencer's own notes, nor those the editor plays to be heard,
     // nor notes in their release. Audio thread.
     bool holdsKeys() const;
-    // Effects still sounding after the voices ended (delay echoes).
-    bool effectsRinging() const { return effects_->ringing(); }
+    // Effects still sounding after the voices ended (delay echoes), or the DC blocker's tail still going into them.
+    bool effectsRinging() const {
+        return effects_->ringing() ||
+               (effects_->hearsEffect() && (!dcBlockers_[0].rungOut() || !dcBlockers_[1].rungOut()));
+    }
     // Whether the voice filters, parametric EQs and filter effects measure their output for the editor, as do the effects
     // graph's ports, and the output scope captures the output (see kOutScopeBins). Switched off, the scope forgets what it took.
     void setAnalyzing(bool on) {
@@ -1189,8 +1192,14 @@ private:
     // their feedback and take headroom at the output. (The effects that make DC of their own, the shapers and the
     // amp, block it themselves.) A Butterworth high-pass of two poles at 5 Hz (-0.02 dB at 20 Hz): what it holds
     // of a note is about (5 Hz / its pitch) squared of its level, so a note cut short (a choke, modulation taking it
-    // away) leaves next to nothing ringing on, where one pole would leave 5 Hz / its pitch. With no voice sounding
-    // it is cleared (see renderSpan()), which takes that little away at once: silence stays silence.
+    // away) leaves next to nothing ringing on, where one pole would leave 5 Hz / its pitch; a note with DC leaves its
+    // DC, falling away about 190 dB a second. A block of silence clears it (see renderSpan()), so silence stays
+    // silence: a choke or the last note's end is silence at once. But not while an effect hears it (see
+    // Effects::hearsEffect()), however far below hearing the step: an upward compressor lifts what is quiet (a
+    // three-band dynamics by up to its Range, its band's Gain and its Output, 72 dB, and Volume 12 more), and a tail
+    // cut off where it stood came out of one as a click. Then it rings out, cleared once under kDcFloor, the effects
+    // running and the host processing until then (see effectsRinging()).
+    static constexpr double kDcFloor = 1e-12; // -240 dB: lifted 84 dB, still -156 dB
     struct DcBlocker {
         double z1 = 0.0, z2 = 0.0;
         float run(float x, const std::array<double, 5> &k) { // b0, b1, b2, a1, a2
@@ -1199,6 +1208,8 @@ private:
             z2 = k[2] * x - k[4] * y;
             return static_cast<float>(y);
         }
+        // Whether what it holds, and so what it would put out of silence, is down at kDcFloor.
+        bool rungOut() const { return std::abs(z1) < kDcFloor && std::abs(z2) < kDcFloor; }
     };
     std::array<DcBlocker, 2> dcBlockers_{};
     std::array<double, 5> dcCoefs_{};

@@ -1221,20 +1221,20 @@ void Synth::renderSpan(float *left, float *right, uint32_t frames, const ParamVa
             renderBlock(v, mix_[0].data(), mix_[1].data(), n, params);
             sounding = true;
         });
+        const bool dcHeard = effects_->hearsEffect();
         for (int c = 0; c < 2; ++c) {
-            if (sounding) {
-                float *out = (c == 0 ? left : right) + done;
+            float *out = (c == 0 ? left : right) + done;
+            if (sounding)
                 decimators_[c].process(mix_[c].data(), out, static_cast<int>(n));
-                // The voices' DC taken out before the effects (see DcBlocker); a block of silence clears it too.
-                if (std::all_of(out, out + n, [](float x) { return x == 0.0f; }))
-                    dcBlockers_[c] = {};
-                else
-                    for (uint32_t s = 0; s < n; ++s)
-                        out[s] = dcBlockers_[c].run(out[s], dcCoefs_);
-            } else {
+            else
                 decimators_[c].reset();
+            // The voices' DC taken out before the effects (see DcBlocker). A block of silence clears it, at once
+            // with no effect to hear the step, else once its tail has rung out.
+            if ((!dcHeard || dcBlockers_[c].rungOut()) && std::all_of(out, out + n, [](float x) { return x == 0.0f; }))
                 dcBlockers_[c] = {};
-            }
+            else
+                for (uint32_t s = 0; s < n; ++s)
+                    out[s] = dcBlockers_[c].run(out[s], dcCoefs_);
         }
         if (analyzing_)
             analyzeFilters(n, sounding, params);
