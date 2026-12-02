@@ -312,6 +312,13 @@ void paintPlusMinus(Canvas &c, Point m, bool plus, Color ink, float arm) {
         c.line({m.x, m.y - arm}, {m.x, m.y + arm}, ink, 1.5f);
 }
 
+void paintStepperButton(Canvas &c, Point m, bool plus, bool under, bool end, bool focused, Color color) {
+    if (under && !end)
+        c.fillRect({m.x - 6.0f, m.y - 6.0f, 12.0f, 12.0f}, color.alpha(0.18f), kRadiusMark);
+    const Color ink = end ? kFaint.alpha(focused ? 0.7f : 0.35f) : under ? kText : focused ? kDim : kDim.alpha(0.45f);
+    paintPlusMinus(c, m, plus, ink, 3.0f);
+}
+
 Color paintStepFace(Canvas &c, Rect r, bool hot) {
     if (!look.flat)
         return paintActionFace(c, r, hot);

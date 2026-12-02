@@ -123,8 +123,9 @@ From top to bottom, the plugin window has:
 - The **modulation panel**: the source cards.
 - The **keyboard strip**: macros, the note and velocity sources, the pitch and mod wheels and a six-octave keyboard.
 
-The plugin window can be resized from any edge or corner and keeps its aspect ratio. New instances open at the size
-you last used, scaled down if it doesn't fit the screen. Collapsing the keyboard strip to its title row makes the
+The plugin window can be resized from any edge or corner and keeps its aspect ratio, or set to a size with **Zoom** in
+the settings (see [Settings](#15-settings)). New instances open at the size you last used, scaled down if it doesn't
+fit the screen. Collapsing the keyboard strip to its title row makes the
 window shorter.
 
 Tabs use two small marks in their top-right corner, with the same meaning everywhere:
@@ -1701,6 +1702,8 @@ your web browser. The dialog has two tabs: **Visual** and **Engine**.
 - **Handles**: the size of the depth handles: Small (default), Medium or Large.
 - **Cards**: **Plain** (default) or **Tinted**. Tinted gives each effect and source card a faint wash of its own
   color in Spectrum and Porcelain. Midnight and Light outline their cards in color instead, so it is greyed out there.
+- **Zoom**: the editor's size. **-** and **+** step through 100, 125, 150 and 200 %. Click the number to type any
+  size from 50 to 300 %. New instances open at the size you set last. Not available in the browser demo.
 
 **Engine**: instance settings, saved with your project but not with presets:
 

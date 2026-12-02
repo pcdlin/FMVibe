@@ -76,6 +76,14 @@ public:
     // As the user's settings keep it: -1 until the editor sets it.
     void keysCollapsedSet(bool collapsed) override { savedKeysCollapsed = collapsed ? 1 : 0; }
     int savedKeysCollapsed = -1;
+    // As the plugin's window does, which no screen holds down here: the zoom as asked, each one counted.
+    bool offersZoom() const override { return zoomOffered; }
+    void setZoom(float zoom) override {
+        ui.zoom = zoom;
+        ++zooms;
+    }
+    bool zoomOffered = true;
+    int zooms = 0;
     void playNote(int note, bool on, int velocity) override {
         if (on) {
             lastNote = note;
@@ -18906,6 +18914,83 @@ void run(const std::filesystem::path &dir, float scale) {
               cardsInk * 2 < handlesInk,
           "the settings dialog's CARDS is disabled and dimmed in Midnight, a click on it changing nothing");
     model.themeName = themeBefore;
+    // ZOOM, under CARDS: its + and - going through 100, 125, 150 and 200 %, doing nothing past their ends, and from
+    // a zoom between two steps (a window dragged) to the next one either way; its field taking a zoom typed (a "%"
+    // after it allowed, held to 50-300 %, text that isn't one and Escape leaving it), the dialog staying open; its
+    // tooltip under it; and in a host that sizes the editor itself, disabled. None of it touches the patch.
+    {
+        auto zoomAt = [&](int side) { return detail::settingsZoom(dialog, side).center(); };
+        auto typeZoom = [&](const char *text, bool enter = true) {
+            click(view, zoomAt(0));
+            type(view, text);
+            view.typeKey(enter ? View::Key::Enter : View::Key::Escape);
+        };
+        const bool startsAt100 = layout.zoom == 1.0f;
+        std::vector<float> ups, downs;
+        for (int i = 0; i < 4; ++i) {
+            click(view, zoomAt(1));
+            ups.push_back(layout.zoom);
+        }
+        const int zoomsAtTop = model.zooms;
+        click(view, zoomAt(1)); // at 200 %: no further
+        const bool topHeld = model.zooms == zoomsAtTop && layout.zoom == 2.0f;
+        for (int i = 0; i < 3; ++i) {
+            click(view, zoomAt(-1));
+            downs.push_back(layout.zoom);
+        }
+        click(view, zoomAt(-1)); // at 100 %: no further
+        const bool bottomHeld = model.zooms == zoomsAtTop + 3 && layout.zoom == 1.0f;
+        model.ui.zoom = 0.8f; // typed below the steps: + goes to the first one, - nowhere
+        click(view, zoomAt(-1));
+        const bool belowHeld = layout.zoom == 0.8f;
+        click(view, zoomAt(1));
+        check(startsAt100 && ups == std::vector<float>{1.25f, 1.5f, 2.0f, 2.0f} && topHeld &&
+                  downs == std::vector<float>{1.5f, 1.25f, 1.0f} && bottomHeld && belowHeld && layout.zoom == 1.0f,
+              "the settings dialog's ZOOM steps through 100, 125, 150 and 200 % by its - and +");
+        model.ui.zoom = 1.1f; // a window dragged
+        click(view, zoomAt(-1));
+        const bool downToStep = layout.zoom == 1.0f;
+        model.ui.zoom = 1.1f;
+        click(view, zoomAt(1));
+        check(downToStep && layout.zoom == 1.25f, "ZOOM's - and + take a zoom between two steps to the next one");
+        click(view, zoomAt(0));
+        type(view, "175");
+        const bool typingShot = view.typing() && renderer.save(view, dir / "14m-settings-zoom-typing.png");
+        view.typeKey(View::Key::Enter);
+        const bool typed = layout.zoom == 1.75f;
+        typeZoom("80 %");
+        const bool typedPercent = std::abs(layout.zoom - 0.8f) < 1e-6f;
+        typeZoom("500");
+        const bool heldHigh = layout.zoom == 3.0f;
+        typeZoom("10");
+        const bool heldLow = layout.zoom == 0.5f;
+        const int zoomsBefore = model.zooms;
+        typeZoom("big");
+        typeZoom("150", false);
+        check(typingShot && typed && typedPercent && heldHigh && heldLow && model.zooms == zoomsBefore &&
+                  layout.zoom == 0.5f && view.settingsShown() && !view.typing() && model.values == handlesBefore,
+              "ZOOM's field takes a zoom typed, held to 50-300 %, and leaves it at text that isn't one or Escape");
+        // Its tooltip under its field while the mouse rests on its +, as on the field (read off the rendered pixels).
+        model.ui.zoom = 1.0f;
+        const Rect field = detail::settingsZoom(dialog);
+        const Point under{field.center().x, field.bottom() + 9.0f};
+        view.mouseMove({dialog.x + 24.0f, dialog.y + 30.0f}, {});
+        renderer.save(view, dir / "14m-settings-zoom-no-tip.png");
+        const uint32_t bare = renderer.pixel(under);
+        view.mouseMove(zoomAt(0), {});
+        const bool fieldTip = renderer.save(view, dir / "14m-settings-zoom.png") && renderer.pixel(under) != bare;
+        view.mouseMove(zoomAt(1), {});
+        const bool plusTip = renderer.save(view, dir / "14m-settings-zoom-plus.png") && renderer.pixel(under) != bare;
+        check(fieldTip && plusTip, "ZOOM shows its tooltip under its field");
+        model.zoomOffered = false;
+        click(view, zoomAt(1));
+        click(view, zoomAt(0));
+        view.mouseMove(zoomAt(1), {});
+        const bool offShot = renderer.save(view, dir / "14m-settings-zoom-disabled.png");
+        check(offShot && layout.zoom == 1.0f && !view.typing() && view.settingsShown(),
+              "ZOOM is disabled where the host sizes the editor itself");
+        model.zoomOffered = true;
+    }
     click(view, closeDialog);
     view.mouseMove(kMoreButton, {});
     check(renderer.save(view, dir / "14b-settings-closed.png"), "render the overflow menu's button after the dialog closed");

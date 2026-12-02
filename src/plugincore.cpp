@@ -543,6 +543,11 @@ void PluginCore::editorFitChanged() {
         editor_->fitLayout(); // a host that won't resize leaves the editor drawn smaller, centered
 }
 
+void PluginCore::setZoom(float zoom) {
+    if (editor_)
+        editor_->setZoom(zoom);
+}
+
 bool PluginCore::openEditor() {
     if (editor_)
         return false;

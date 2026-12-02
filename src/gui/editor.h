@@ -57,6 +57,9 @@ public:
     // size they want at the width the view is drawn at, held within the monitor's work area. A layout edit that leaves
     // them as they were asks for nothing: a host's window of other proportions (maximized, say) stays as it is.
     void fitLayout();
+    // The editor at `zoom` (the settings' ZOOM, see Controller::setZoom()): the host asked for the size it takes at the
+    // window's DPI, held within the editor's widths and the screen, the zoom then what that size gives.
+    void setZoom(float zoom);
     bool setSize(uint32_t width, uint32_t height);
     bool show(bool visible);
     // Opens the preset file dialog, after the current mouse gesture is over.

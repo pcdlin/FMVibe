@@ -301,6 +301,28 @@ inline double clampTempo(double bpm) {
     return std::round(std::clamp(bpm, kMinTempo, kMaxTempo) * 100.0) / 100.0;
 }
 
+// The editor's zoom (UiLayout::zoom) as the settings' ZOOM sets it: the steps its - and + go through, and the range a
+// zoom typed into it is held to (as a state holds it).
+constexpr float kZoomSteps[] = {1.0f, 1.25f, 1.5f, 2.0f};
+constexpr float kMinZoom = 0.5f, kMaxZoom = 3.0f;
+// The step after `zoom` (`way` 1) or before it (-1), or `zoom` itself where none is (past the steps' ends). A zoom
+// between two steps goes to the next one either way.
+inline float steppedZoom(float zoom, int way) {
+    constexpr float kSlack = 0.005f; // a zoom a window's whole pixels give, off a step by a hair, is on it
+    if (way > 0) {
+        for (float step : kZoomSteps)
+            if (step > zoom + kSlack)
+                return step;
+    } else {
+        for (auto it = std::rbegin(kZoomSteps); it != std::rend(kZoomSteps); ++it)
+            if (*it < zoom - kSlack)
+                return *it;
+    }
+    return zoom;
+}
+// A zoom as ZOOM shows it and its typing starts from: its percentage, to the whole percent, without its unit.
+inline std::string zoomPercent(float zoom) { return std::to_string(std::lround(zoom * 100.0f)); }
+
 // Where the user manual is online, the released version's (as the README links it).
 inline constexpr const char *kManualUrl = "https://pcdlin.github.io/FMVibe/manual.html";
 
@@ -645,6 +667,11 @@ public:
     // The editor's window would be this size (physical pixels): the plugin asks its host to resize it (see
     // Editor::followDpi()). A host that won't leaves it as it is.
     virtual void requestEditorSize(uint32_t, uint32_t) {}
+    // The editor at another zoom (kMinZoom to kMaxZoom), as the settings' ZOOM sets it: the plugin's window sets
+    // UiLayout::zoom and asks its host for the size it takes, held within the screen, and new instances open at it. A
+    // host whose page sizes the editor (the browser demo) offers none, and ZOOM shows disabled.
+    virtual bool offersZoom() const { return false; }
+    virtual void setZoom(float) {}
     // The user collapsed or opened the keyboard panel (UiLayout::keysCollapsed, set already): the plugin keeps it in the
     // user's settings, so that a new instance opens with the panel as it was left last.
     virtual void keysCollapsedSet(bool) {}

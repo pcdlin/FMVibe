@@ -2911,7 +2911,7 @@ what it started goes on.
     host brought a patch that isn't a preset, since the patch they replace can't be undone back (undoing every edit
     since a preset loaded leaves it unchanged again). The project remembers which preset it was and whether it changed.
 - **Settings** (the overflow menu's last entry), in two tabs: **Visual**, the editor's look (Theme, under its heading, then
-  Hue, Glow, Lines, Grid, Handles and Cards), and **Engine**, the instance's settings (Oversampling, MPE and Tuning). The
+  Hue, Glow, Lines, Grid, Handles, Cards and Zoom), and **Engine**, the instance's settings (Oversampling, MPE and Tuning). The
   dialog opens on Visual and then on the tab shown last while the editor is open, one height for both (Engine's), the version
   and the license at the bottom of each. **Oversampling**, 1x, 2x, 4x or 8x. It is saved with the project but not
   with presets, and changing it restarts the plugin (the host deactivates and reactivates it).
@@ -2990,7 +2990,14 @@ what it started goes on.
   outline their cards in their colors instead, so there its name and buttons are faint and disabled, taking no
   click. All seven are yours rather than the
   project's: they are kept in `%APPDATA%\FMVibe\settings.txt`, every FMVibe editor uses them, and other open editors
-  switch along. An editor writes only what it changed into that file, leaving what another one changed meanwhile. The dialog's bottom line shows the version number and that FMVibe is released under the MIT
+  switch along. **Zoom**, under Cards, is the editor's size (`UiLayout::zoom`, 100 % the default size at the window's
+  DPI) as a stepper: its - and + go through 100, 125, 150 and 200 %, a zoom between two steps (a window dragged)
+  going to the next one either way (one typed under 100 % to 100 % by +) and each faint past its end, and a click on its number types one (a "%" after it
+  allowed; held to 50-300 %, text that isn't a zoom and Escape leaving it). The editor's window asks the host for the
+  size it takes (`Controller::setZoom()`, `Editor::setZoom()`), held within the editor's widths and the screen's work
+  area, the zoom then what that size gives; it isn't an undo step, and like a size dragged it is the size new
+  instances open at (see below). A tooltip under it says what it sets and that a click types a value. In the browser demo, whose page sizes the editor, it is
+  disabled. An editor writes only what it changed into that file, leaving what another one changed meanwhile. The dialog's bottom line shows the version number and that FMVibe is released under the MIT
   license. A book before its x (its tooltip "Open the user manual") opens the user manual online, at the address the
   README links, in the web browser (in the browser demo, a new tab), leaving the dialog open. The editor's size is kept there too (`zoom`), written when an editor you resized closes: a new instance
   opens at it, while a project that saved a size keeps its own. So is whether the keyboard strip is collapsed

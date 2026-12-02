@@ -824,6 +824,28 @@ void Editor::fitLayout() {
         controller_.requestEditorSize(width, height);
 }
 
+void Editor::setZoom(float zoom) {
+    const float wanted = View::kWidth * std::clamp(zoom, kMinZoom, kMaxZoom) * dpiScale_;
+    uint32_t width = static_cast<uint32_t>(std::lround(wanted));
+    uint32_t height = 0;
+    fit(width, height);
+    keepOnScreen(width, height);
+    // Held down by the screen or the editor's widths, the zoom is what the size gives; else as asked.
+    controller_.layout().zoom = width == static_cast<uint32_t>(std::lround(wanted))
+                                    ? std::clamp(zoom, kMinZoom, kMaxZoom)
+                                    : static_cast<float>(width) / (View::kWidth * dpiScale_);
+    resized_ = true;
+    askedWidth_ = width; // the host then sets it (setSize()), the zoom kept
+    fittedHeight_ = view_.height();
+    if (!window_) {
+        width_ = width;
+        height_ = height;
+        return;
+    }
+    if (width != width_ || height != height_)
+        controller_.requestEditorSize(width, height);
+}
+
 bool Editor::setSize(uint32_t width, uint32_t height) {
     fit(width, height);
     width_ = width;

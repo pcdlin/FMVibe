@@ -956,6 +956,7 @@ STR(SettingsHandlesLarge, "Large")
 STR(SettingsCards, "Cards") // whether a flat theme's cards are tinted with their own color, beside its buttons
 STR(SettingsCardsPlain, "Plain")
 STR(SettingsCardsTinted, "Tinted")
+STR(SettingsZoom, "Zoom") // the editor's size, beside its stepper
 STR(SettingsLookSaved,"Applies to all instances.")
 STR(SettingsVersion, "FMVibe {1}") // the version number, at the bottom
 STR(SettingsLicense, "Released under the MIT license")
@@ -1276,6 +1277,7 @@ STR(TipSettingsHue, "Accent color. Double-click resets") // the settings dialog'
 STR(TipSettingsGlow, "Glow effect strength. Double-click resets")
 STR(TipSettingsLinks, "Strength of the modulation lines. Double-click resets")
 STR(TipSettingsGrid, "Strength of the sequencer's grid lines. Double-click resets")
+STR(TipSettingsZoom, "Window zoom level. Click to type a value") // under ZOOM's stepper
 STR(TipBypassed, "Bypassed. Click to resume")
 STR(InputsNone, "No inputs") // a node's I/O list (an operator's I/O tab) with no route into it
 STR(OutputsNone, "No outputs") // a node's I/O list with no route out of it

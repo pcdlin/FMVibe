@@ -286,6 +286,8 @@ protected:
         writeUserSettings();
     }
     void requestEditorSize(uint32_t width, uint32_t height) override { hostResizeEditor(width, height); }
+    bool offersZoom() const override { return true; }
+    void setZoom(float zoom) override;
     void keysCollapsedSet(bool collapsed) override {
         userSettings.keysCollapsed = collapsed;
         writeUserSettings();
