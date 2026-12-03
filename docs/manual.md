@@ -639,7 +639,7 @@ effect.
 - **Drive** (0–36 dB), **Output** and **Mix**.
 - **Link** (on by default): lowers the output as the drive rises, so Drive changes the tone more than the level.
 - **Symmetric** (Custom only).
-- **Stack** (Stack only): the number left of Link, 1–8 stages. Click its − or +, or drag the number up or down.
+- **Stack** (Stack only): the number left of Link, 1–16 stages. Click its − or +, or drag the number up or down.
 
 The page shows the transfer curve. A Custom curve can be drawn right there, or in the larger curve editor opened with
 the **pencil** button (see [Shape editors](#shape-editors)). Under the curve is the shaper's **I/O** list, the same
@@ -1082,7 +1082,7 @@ A waveshaper for saturation and distortion.
   - **Gentle**: very soft, never quite reaching full level.
   - **Sine Fold** and **Fold**: what exceeds full level folds back, smoothly or in straight lines.
   - **Stack**: an overdrive stage with a compressor before its clip, so notes punch at their start and then settle.
-    The number beside Link (1–8) chains that many stages: each one added squares the sound off a little more.
+    The number beside Link (1–16) chains that many stages: each one added squares the sound off a little more.
     Stacked high, quiet sounds come up to full level, and the low end rings on briefly after a note. Click its − or
     +, or drag its number up or down.
   - **Custom**: a curve you draw, from the quietest input to the loudest. Edit it on the card or open the large

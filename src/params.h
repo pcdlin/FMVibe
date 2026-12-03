@@ -637,8 +637,9 @@ enum class FxType {
 // a small knee, run as a few stages in a row, each with a high-pass before its drive and a compressor after it (see
 // ClipCurve::stages and StackStage); the editor lists it before Custom (kClipModesOffered).
 enum class ClipMode { Hard, Soft, Asymmetric, Cubic, Gentle, SineFold, Fold, Custom, Stack, Count };
-// How many Stack stages a shaper's Stack can run in a row, each driven by its Drive.
-constexpr int kMaxShaperStack = 8;
+// How many Stack stages a shaper's Stack can run in a row, each driven by its Drive (8 up to 0.19: a state stores the
+// count, so raising it changes no patch).
+constexpr int kMaxShaperStack = 16;
 // A parametric EQ band's shape: a bell, a shelf, a 12 dB per octave cut (where Q is the resonance and the gain does
 // nothing) or a notch (where Q sets the width and the gain does nothing). Stored in projects by number: only append.
 enum class PeqType { Peak, LowShelf, HighShelf, LowCut, HighCut, Notch, Count };

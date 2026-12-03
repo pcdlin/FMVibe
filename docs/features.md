@@ -637,31 +637,31 @@ What the plugin does and how its editor works, in full. Building and installing 
     compressor lets go over most of a second (a quiet sine after it still about 13 dB down at 100 ms). Nothing rounds
     its top off: each stage lifts back what its anti-aliasing's average takes off the top, and the shaper effect runs
     at twice the host rate (the voices' run at their oversampling), so stacked eight high at 0 dB, quiet sines to
-    15 kHz come out within half a dB of their level. Its **Stack** (1–8, 1 to begin with), a stepper without a label
-    right of LINK under the display, the two centered together, where it shows only for the Stack curve (on a voice
-    shaper's page, left of LINK in the curve list's row, the list narrowing for it), runs that many stages in a row,
-    each driven by Drive and fed straight from the one before; Output (linked or not) and Mix come once, after the
-    last, and no DC blocker follows (the stages' high-passes keep the sound centered). As each stage's compressor
-    holds what it drives a little over the clip, each stage added squares the sound off a little more and changes it
-    less: at half drive, a sine at −6 dB comes out of two stages with its 5th harmonic some 30 dB further up than out
-    of one, and out of four and eight within 3 dB, as Serum's. Stacked high, quiet sounds come up to full level, and
-    what the high-passes still hold as a note ends, the stages after them drive on: it rings on past the note as a
-    low thump (stacked eight high at full drive, about a tenth of a second above −60 dB) before it stops (what a
-    high-pass puts out is taken 10⁻⁹ toward 0 before it is driven, so nothing far below hearing is brought up for
-    ever). The display draws the stages' curves one after another, each driven alike, without their filters and
-    compressors. The curves are anti-aliased (first-order antiderivative), each Stack stage too, and
-    the shaper effect runs every curve at twice the host rate, so high drive stays clean and a quiet sound's top comes
-    through (a 15 kHz sine within about a dB of a 1 kHz one, where the anti-aliasing's average at the host rate took
-    5 dB off it), though folding at the highest drives gets duller for it. Band-limited so, a hard curve's peaks
-    overshoot its ceiling a little, as the voices' shapers' do. Its **oversampling**, 2x (to begin with), 4x or 8x, is
-    picked in its card's right-click menu (the one in force checked; it isn't on the card): a hard-clipped C7 driven
-    18 dB keeps what isn't a harmonic about 58 dB down at 2x, 78 dB at 4x and 89 dB at 8x, for the latency of the
-    voices' oversampling's half-band stages at that factor (see Latency). Changed under sound, the shaper ducks out
-    over 3 ms, starts the new rate from silence and ducks back in. **Tone** (−100 % to +100 %, 0 to begin with) tilts
-    what goes into the curve, up to 15 dB above about 700 Hz either way, and tilts what comes out exactly the other
-    way: what the curve leaves alone comes out as it went in, while up drives the top harder (a brighter, fizzier
-    distortion on bright sounds, and a softer one on a bass, whose harmonics the tilt after takes down) and down
-    drives the lows harder. Its knob comes after Drive.
+    15 kHz come out within half a dB of their level (sixteen high, within a dB). Its **Stack** (1–16, 1 to begin
+    with; up to 0.19, 1–8), a stepper without a label right of LINK under the display, the two centered together,
+    where it shows only for the Stack curve (on a voice shaper's page, left of LINK in the curve list's row, the list
+    narrowing for it), runs that many stages in a row, each driven by Drive and fed straight from the one before;
+    Output (linked or not) and Mix come once, after the last, and no DC blocker follows (the stages' high-passes keep
+    the sound centered). As each stage's compressor holds what it drives a little over the clip, each stage added
+    squares the sound off a little more and changes it less: at half drive, a sine at −6 dB comes out of two stages
+    with its 5th harmonic some 30 dB further up than out of one, and out of four and eight within 3 dB, as Serum's.
+    Stacked high, quiet sounds come up to full level, and what the high-passes still hold as a note ends, the stages
+    after them drive on: it rings on past the note as a low thump (stacked eight high at full drive, about a tenth of
+    a second above −60 dB, sixteen high about a quarter) before it stops (what a high-pass puts out is taken 10⁻⁹
+    toward 0 before it is driven, so nothing far below hearing is brought up for ever). The display draws the stages'
+    curves one after another, each driven alike, without their filters and compressors. The curves are anti-aliased
+    (first-order antiderivative), each Stack stage too, and the shaper effect runs every curve at twice the host rate,
+    so high drive stays clean and a quiet sound's top comes through (a 15 kHz sine within about a dB of a 1 kHz one,
+    where the anti-aliasing's average at the host rate took 5 dB off it), though folding at the highest drives gets
+    duller for it. Band-limited so, a hard curve's peaks overshoot its ceiling a little, as the voices' shapers' do.
+    Its **oversampling**, 2x (to begin with), 4x or 8x, is picked in its card's right-click menu (the one in force
+    checked; it isn't on the card): a hard-clipped C7 driven 18 dB keeps what isn't a harmonic about 58 dB down at 2x,
+    78 dB at 4x and 89 dB at 8x, for the latency of the voices' oversampling's half-band stages at that factor (see
+    Latency). Changed under sound, the shaper ducks out over 3 ms, starts the new rate from silence and ducks back in.
+    **Tone** (−100 % to +100 %, 0 to begin with) tilts what goes into the curve, up to 15 dB above about 700 Hz either
+    way, and tilts what comes out exactly the other way: what the curve leaves alone comes out as it went in, while up
+    drives the top harder (a brighter, fizzier distortion on bright sounds, and a softer one on a bass, whose
+    harmonics the tilt after takes down) and down drives the lows harder. Its knob comes after Drive.
   - **Amp**: a guitar amp, then a speaker cabinet heard through a mic. **Model** picks the amp: its preamp stages
     (each a coupling high-pass, a gain, a curve with a bias whose lower side is softer, which adds even harmonics, and
     a low-pass), its tone stack and its power amp. **Clean** (one gentle stage, lots of headroom), **Blues** (two

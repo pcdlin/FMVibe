@@ -348,12 +348,13 @@ the plain CMake commands and installing into a host are in the [README](README.m
     most of a second (a quiet sine after it 10 to 16 dB down at 100 ms, at its level by 1 s); the harmonics far apart
     from one stage to two and within 3 dB from four to eight; a stack of three playing as three shapers of one stage
     in a row (far nearer them than one stage), one stage passing a quiet sine at its level, a stack of
-    eight passing quiet sines from 1 to 15 kHz within a dB (no low-pass, the top lifted back), a stack of
-    eight at full drive ringing on past a note longer than one stage does and then stopping (the effects too), and
-    thumping far more between 10 and 60 Hz after the note, the stack turned up and down under a note in single frames
-    staying finite and within the curve's reach, a shaper effect switched from Soft to Stack and back under a quiet
+    eight and of sixteen passing quiet sines from 1 to 15 kHz within a dB (no low-pass, the top lifted back), a stack
+    of eight at full drive ringing on past a note longer than one stage does and then stopping (the effects too), as
+    one of sixteen does, and
+    thumping far more between 10 and 60 Hz after the note, the stack turned up to sixteen and down under a note in single
+    frames staying finite and within the curve's reach, a shaper effect switched from Soft to Stack and back under a quiet
     sine crossfading rather than clicking (no sample stepping further than the sine's own do), and a voice's shaper
-    stacked eight high ending with its voice;
+    stacked sixteen high ending with its voice;
   - a drawn shaper curve's points moved gliding in rather than clicking, in whole blocks and in single frames, and
     dragged up and down putting out no DC, made symmetric too;
   - a quiet, slow sine through a drawn shaper curve coming out as drawn (a few samples late, for the shaper's twice
@@ -1934,8 +1935,8 @@ itself.
   thread, and the audio thread may ask for, goes through a message-only window there (on Linux, a pipe the host's
   run loop watches: the view's frame's, else the one the host application offers as `initialize()`'s context, else,
   with neither, a thread of the plugin's own, which takes a lock the host's main-thread calls take too, so it never
-  runs beside them, and calls `restartComponent()` without it). Each voice takes about 86 KB at 48 kHz, mostly the two comb filters' delay lines, which grow with the oversampling: at the default
-  2x, about 125 KB, so 512 voices reserve about 64 MB. Voices isn't automatable for the same reason. The comb lines,
+  runs beside them, and calls `restartComponent()` without it). Each voice takes about 89 KB at 48 kHz, mostly the two comb filters' delay lines, which grow with the oversampling: at the default
+  2x, about 128 KB, so 512 voices reserve about 64 MB. Voices isn't automatable for the same reason. The comb lines,
   and the effects' delay lines (every slot has every type's, a few MB a slot), are `ZeroBuffer`s
   (`src/zerobuffer.h`): pages Windows hands out as zeros once they are first written (on Linux, `calloc()`'s, whose
   large blocks glibc maps as zero pages too), so the lines no voice or effect uses take address space, not memory, and

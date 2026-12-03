@@ -5100,32 +5100,40 @@ void stackChecks() {
     }
     {
         // No low-pass: stacked eight high at 0 dB, quiet sines from 1 to 15 kHz come out within a dB of their level
-        // (at twice the rate, each stage lifting back what its anti-aliasing takes off the top).
-        std::printf("      stacked 8 high, quiet sines:");
-        double worst = 0.0;
-        for (double hz : {1000.0, 5000.0, 10000.0, 15000.0}) {
-            std::vector<float> quiet(static_cast<size_t>(kSampleRate / 4));
-            for (size_t i = 0; i < quiet.size(); ++i)
-                quiet[i] = static_cast<float>(0.01 * std::sin(2.0 * std::numbers::pi * hz * i / kSampleRate));
-            const std::vector<float> passed = throughEffects(stackParams(1, 8, 0.0), quiet);
-            double inSq = 0.0, outSq = 0.0;
-            for (size_t i = 4800; i < quiet.size(); ++i) {
-                inSq += static_cast<double>(quiet[i]) * quiet[i];
-                outSq += static_cast<double>(passed[i]) * passed[i];
+        // (at twice the rate, each stage lifting back what its anti-aliasing takes off the top), and so do they
+        // stacked as high as it goes.
+        auto worstOff = [&](int stack) {
+            std::printf("      stacked %d high, quiet sines:", stack);
+            double worst = 0.0;
+            for (double hz : {1000.0, 5000.0, 10000.0, 15000.0}) {
+                std::vector<float> quiet(static_cast<size_t>(kSampleRate / 4));
+                for (size_t i = 0; i < quiet.size(); ++i)
+                    quiet[i] = static_cast<float>(0.01 * std::sin(2.0 * std::numbers::pi * hz * i / kSampleRate));
+                const std::vector<float> passed = throughEffects(stackParams(1, stack, 0.0), quiet);
+                double inSq = 0.0, outSq = 0.0;
+                for (size_t i = 4800; i < quiet.size(); ++i) {
+                    inSq += static_cast<double>(quiet[i]) * quiet[i];
+                    outSq += static_cast<double>(passed[i]) * passed[i];
+                }
+                const double db = 10.0 * std::log10(outSq / inSq);
+                worst = std::max(worst, std::abs(db));
+                std::printf(" %.0f kHz %+.2f dB", hz / 1000.0, db);
             }
-            const double db = 10.0 * std::log10(outSq / inSq);
-            worst = std::max(worst, std::abs(db));
-            std::printf(" %.0f kHz %+.2f dB", hz / 1000.0, db);
-        }
-        std::printf("\n");
-        check(worst < 1.0, "a Stack curve keeps its top: quiet sines to 15 kHz within a dB, stacked 8 high");
+            std::printf("\n");
+            return worst;
+        };
+        const double worst8 = worstOff(8), worstAll = worstOff(kMaxShaperStack);
+        check(worst8 < 1.0 && worstAll < 1.0,
+              "a Stack curve keeps its top: quiet sines to 15 kHz within a dB, stacked 8 and 16 high");
     }
     {
         // Stacked eight high and fully driven, what the stages' high-passes still hold as the note ends is driven on
-        // by the stages after them: it rings on a moment past the note, further than a single stage, then stops.
-        bool ringing8 = true, ringing1 = true;
+        // by the stages after them: it rings on a moment past the note, further than a single stage, then stops; and
+        // so it does stacked as high as it goes.
+        bool ringing8 = true, ringing1 = true, ringingAll = true;
         const std::vector<float> eight = throughEffects(stackParams(1, 8, 36.0), tone, &ringing8);
         const std::vector<float> one = throughEffects(stackParams(1, 1, 36.0), tone, &ringing1);
+        const std::vector<float> all = throughEffects(stackParams(1, kMaxShaperStack, 36.0), tone, &ringingAll);
         const size_t end = held + release, ms = static_cast<size_t>(kSampleRate / 1000.0);
         auto lastHeard = [&](const std::vector<float> &x) { // ms after the note's end it last came over -60 dB
             size_t last = end;
@@ -5134,27 +5142,32 @@ void stackChecks() {
                     last = i;
             return static_cast<double>(last - end) / ms;
         };
-        const double heard8 = lastHeard(eight), heard1 = lastHeard(one);
+        const double heard8 = lastHeard(eight), heard1 = lastHeard(one), heardAll = lastHeard(all);
         const float after8 = peakIn(eight, end + 1000 * ms, eight.size());
         const float after1 = peakIn(one, end + 1000 * ms, one.size());
-        std::printf("      after the note, over -60 dB for %.0f ms stacked 8 high, %.0f ms with one stage; a second "
-                    "on %.1e and %.1e, %s\n",
-                    heard8, heard1, after8, after1, ringing8 || ringing1 ? "still running" : "stopped");
+        const float afterAll = peakIn(all, end + 1000 * ms, all.size());
+        std::printf("      after the note, over -60 dB for %.0f ms stacked 8 high, %.0f ms with one stage, %.0f ms "
+                    "stacked %d high; a second on %.1e, %.1e and %.1e, %s\n",
+                    heard8, heard1, heardAll, kMaxShaperStack, after8, after1, afterAll,
+                    ringing8 || ringing1 || ringingAll ? "still running" : "stopped");
         check(heard8 > 20.0 && heard8 > 2.0 * heard1 && heard8 < 1000.0 && after8 < 1e-6f && after1 < 1e-6f &&
                   !ringing8 && !ringing1,
               "a Stack curve stacked high rings on past the note, longer than one stage, then stops");
+        check(std::isfinite(afterAll) && heardAll < 1000.0 && afterAll < 1e-6f && !ringingAll,
+              "a Stack curve stacked 16 high at full drive rings out and stops");
     }
     {
-        // The stack turned from 1 up to 8 and back down under the tone, in single frames: nothing louder than full
-        // scale, nothing that isn't a number.
+        // The stack turned from 1 up as high as it goes and back down under the tone, in single frames: nothing louder
+        // than full scale, nothing that isn't a number.
+        constexpr double kUp = kMaxShaperStack - 1.0;
         const std::vector<float> moved =
             throughEffects(stackParams(1, 1, 24.0), tone, 1, [&](ParamValues &p, size_t t) {
                 const double along = static_cast<double>(t) / static_cast<double>(held);
-                p[paramIndex(0, FxParam::ShaperStack)] = along < 1.0 ? 1.0 + 7.0 * (1.0 - std::abs(2.0 * along - 1.0))
+                p[paramIndex(0, FxParam::ShaperStack)] = along < 1.0 ? 1.0 + kUp * (1.0 - std::abs(2.0 * along - 1.0))
                                                                      : 1.0;
             });
         const float peak = peakIn(moved, 0, moved.size());
-        std::printf("      the stack moved from 1 to 8 and back under a note: peak %.4f\n", peak);
+        std::printf("      the stack moved from 1 to %d and back under a note: peak %.4f\n", kMaxShaperStack, peak);
         check(peak <= 2.0f, "a Stack curve's stack moved under a note stays finite, within the curve's reach");
     }
     {
@@ -5223,12 +5236,12 @@ void stackChecks() {
         check(eight > 3.0 * one && eight > 0.2,"a Stack curve stacked high thumps its low end after the note");
     }
     {
-        // A voice's shaper, the Stack curve stacked eight high at full drive, the operator heard only through it: the
-        // voice rings on, and ends once the stages have rung out.
+        // A voice's shaper, the Stack curve stacked as high as it goes at full drive, the operator heard only through
+        // it: the voice rings on, and ends once the stages have rung out.
         Engine e(2);
         e.p[paramIndex(0, ShaperParam::Enabled)] = 1.0;
         e.p[paramIndex(0, ShaperParam::Mode)] = static_cast<double>(ClipMode::Stack);
-        e.p[paramIndex(0, ShaperParam::Stack)] = 8.0;
+        e.p[paramIndex(0, ShaperParam::Stack)] = kMaxShaperStack;
         e.p[paramIndex(0, ShaperParam::Drive)] = 36.0;
         e.p[paramIndex(0, ShaperParam::Out)] = 1.0;
         e.p[shaperSendIndex(0, 0)] = 0.5;
@@ -5239,8 +5252,8 @@ void stackChecks() {
         const float notePeak = peakIn(note, 4800, note.size());
         e.noteOff(45);
         const std::vector<float> after = e.render(static_cast<size_t>(3.0 * kSampleRate));
-        std::printf("      a voice's shaper stacked 8 high: peak %.3f, %d voice(s) left 3 s after its release\n",
-                    notePeak, e.synth().activeVoiceCount());
+        std::printf("      a voice's shaper stacked %d high: peak %.3f, %d voice(s) left 3 s after its release\n",
+                    kMaxShaperStack, notePeak, e.synth().activeVoiceCount());
         check(notePeak > 0.3f && std::isfinite(peakIn(after, 0, after.size())) && e.synth().activeVoiceCount() == 0,
               "a voice's Stack curve sounds stacked high, and the voice ends once it has rung out");
     }
