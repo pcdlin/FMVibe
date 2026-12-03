@@ -32,6 +32,7 @@ What the plugin does and how its editor works, in full. Building and installing 
     full level at once, nothing else ramping a new voice in (in the envelope's display, an
     attack's segment shrinks away below 1 ms, so a 0 ms attack is a vertical line, and a decay's or release's to half
     its shortest width), and after a 0 ms decay a changing sustain is still followed over 1 ms, so it doesn't step.
+    A decay, bent or not, ends exactly at the sustain, so one to a sustain of 0 falls silent while its key is down.
     The knob's stretch from 0 to 1 ms lies below where it used to stop, so patches saved before it (state version 3
     and earlier) keep their times, and their modulation depths on these times load scaled to swing them as far as
     before);
@@ -938,9 +939,11 @@ What the plugin does and how its editor works, in full. Building and installing 
   otherwise bias the effects' compressors and drive, build up in their feedback and take headroom at the output.
   (The effects that make DC of their own, the shapers and the amp, block it themselves.) It is cleared once the
   voices fall silent, so with no effect in the line a choke or the last note's end is silence at once. With an
-  effect in the line, what it holds of a note rings out instead, far below hearing, until it is under −240 dB, where
-  it is cleared and the effects can rest: stopped where it stood, an upward compressor (a three-band dynamics lifting
-  the quiet by its Range, band Gain and Output) turned that little step into a click as a note ended. Hosts modulate it globally, and LFOs and envelopes through the newest voice, as they
+  effect in the line, what it holds of a note, far below hearing, drains instead: it fades out along a Gaussian
+  25 ms wide, about as long as it would take to fall by itself, and is cleared under −600 dB, where the effects can
+  rest. Stopped where it stood, an upward compressor (a three-band dynamics lifting the quiet by its Range, band
+  Gain and Output) turned that little step into a click as a note ended; left to ring out, its slow swing came out
+  of a Stack shaper after such a compressor as thumps, the Stack bringing up more of it as its compressors let go. Hosts modulate it globally, and LFOs and envelopes through the newest voice, as they
   do effect knobs), FM Amount, Pitch (±48 semitones, handy as an envelope target for drums), Pan, **Bend** Range for
   MIDI pitch bend (its knob in the header, after Pitch; a setting, which no source or host modulates), **Mod Wheel**, which moves what is assigned to it (nothing to begin with), **Pitch Bend**
   (±100 %, at rest in the middle), and **Voices**, the polyphony limit (1–512, default 16). Pitch Bend is the
