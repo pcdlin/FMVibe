@@ -1,5 +1,7 @@
 #pragma once
 
+#include "tables/library.h"
+
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -23,6 +25,10 @@ struct UserSettings {
     bool seqFull = true; // the SEQ view at its full size, over the modulation panel too, or at its half
     double zoom = 0.0; // the editor size new instances open at, relative to the default; 0 if never resized
     bool keysCollapsed = false; // whether new instances open with the keyboard panel collapsed, as it was left last
+    // The folders of wavetables and of samples the user added to the table browser: they belong to the machine, not the
+    // patch.
+    std::vector<TableFolder> tableFolders;
+    std::vector<TableFolder> sampleFolders;
     // The preset library's: the favorite presets' files and the ones loaded last (the last first), in UTF-8 (a factory
     // preset's as its "file", see PresetLibrary::kFactoryPrefix), the user's own categories (each its name and its
     // color) and the author the user typed last (see gui::PresetStore::presetAuthor()).
@@ -52,7 +58,7 @@ uint64_t userSettingsRevision();
 UserSettings savedUserSettings();
 
 // The folder the settings file is in (FMVIBE_SETTINGS_DIR for the tests), where the plugin keeps its other files of
-// the user's (see PresetLibrary's cache of the presets' info); empty where there is none.
+// the user's (see PresetLibrary's cache of the presets' info, and the table library's); empty where there is none.
 std::filesystem::path userSettingsFolder();
 
 // Puts the file written at part in target's place, waiting out another process that reads target meanwhile (another

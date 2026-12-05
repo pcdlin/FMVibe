@@ -76,6 +76,7 @@ add_library(fmvibe-core STATIC
     src/gui/seqpanel.cpp
     src/gui/seqpanel.h
     src/gui/layout.h
+    src/gui/opsource.cpp
     src/gui/patchedits.cpp
     src/gui/patchedits.h
     src/gui/tuningedits.cpp
@@ -89,6 +90,8 @@ add_library(fmvibe-core STATIC
     src/gui/routingpanel.h
     src/gui/shapeeditor.cpp
     src/gui/shapeeditor.h
+    src/gui/tablebrowser.cpp
+    src/gui/tablebrowser.h
     src/gui/theme.cpp
     src/gui/theme.h
     src/gui/view.cpp
@@ -99,11 +102,18 @@ add_library(fmvibe-core STATIC
     src/sharedtelemetry.h
     src/state.cpp
     src/state.h
+    src/tables/flac.cpp
+    src/tables/library.cpp
+    src/tables/library.h
+    src/tables/readers.cpp
+    src/tables/vital.cpp
+    src/tables/readers.h
 )
 set_target_properties(fmvibe-core PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 target_include_directories(fmvibe-core PUBLIC src)
 target_compile_definitions(fmvibe-core PUBLIC FMVIBE_CAIRO)
-target_link_libraries(fmvibe-core PUBLIC clap PkgConfig::CAIRO)
+find_package(Threads REQUIRED)
+target_link_libraries(fmvibe-core PUBLIC clap PkgConfig::CAIRO Threads::Threads)
 fmvibe_options(fmvibe-core)
 
 # What the CLAP and VST3 plugins share beyond the engine and the view: the plugin core (params, state, the editor's

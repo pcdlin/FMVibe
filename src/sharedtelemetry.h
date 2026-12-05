@@ -29,6 +29,8 @@ struct SharedTelemetry {
     std::array<std::atomic<float>, kOps> opEnvLevels{};
     std::array<std::atomic<float>, kOps> opEnvPos{};
     std::array<std::atomic<float>, kOps> opEnvPhase{};
+    std::array<std::atomic<float>, kOps> opTablePos{};
+    std::array<std::atomic<float>, kOps> opSamplePos{};
     std::array<std::atomic<float>, kMaxSources> envPos{};
     std::atomic<float> notePitch{0.0f};
     std::atomic<float> noteVelocity{0.0f};
@@ -85,6 +87,8 @@ struct SharedTelemetry {
             opEnvLevels[i].store(t.opEnvLevels[i], std::memory_order_relaxed);
             opEnvPos[i].store(t.opEnvPos[i], std::memory_order_relaxed);
             opEnvPhase[i].store(t.opEnvPhase[i], std::memory_order_relaxed);
+            opTablePos[i].store(t.opTablePos[i], std::memory_order_relaxed);
+            opSamplePos[i].store(t.opSamplePos[i], std::memory_order_relaxed);
         }
         notePitch.store(t.notePitch, std::memory_order_relaxed);
         noteVelocity.store(t.noteVelocity, std::memory_order_relaxed);
@@ -154,6 +158,8 @@ struct SharedTelemetry {
             t.opEnvLevels[i] = opEnvLevels[i].load(std::memory_order_relaxed);
             t.opEnvPos[i] = opEnvPos[i].load(std::memory_order_relaxed);
             t.opEnvPhase[i] = opEnvPhase[i].load(std::memory_order_relaxed);
+            t.opTablePos[i] = opTablePos[i].load(std::memory_order_relaxed);
+            t.opSamplePos[i] = opSamplePos[i].load(std::memory_order_relaxed);
         }
         t.notePitch = notePitch.load(std::memory_order_relaxed);
         t.noteVelocity = noteVelocity.load(std::memory_order_relaxed);

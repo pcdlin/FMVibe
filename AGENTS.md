@@ -8,7 +8,8 @@ changing a feature. How to use it, for the plugin's users, is in the user manual
 ## Ground rules
 
 - Parameter ids, the wave, warp, unison curve and pan, filter type, effect type, source type, amp model, cabinet,
-  mic, morph mode and fixed Mult lists, and the state layout are
+  mic, morph mode, fixed Mult, factory table, sample loop and sample mode lists, and the state layout (its DATA chunk
+  too) are
   stored in host projects and preset files: follow the rules under [Plugin facts](#plugin-facts) when touching them.
   The state version rises at most once between two tagged releases: look at `git diff <last tag> -- src/state.cpp`
   before raising it, and add to the step already made if there is one.
@@ -118,6 +119,10 @@ the plain CMake commands and installing into a host are in the [README](README.m
     and Detune, turned and modulated, moving it from there;
   - MTS-ESP off in a new instance, MTS SysEx (a single note tuning change) then tuning nothing, and once MTS-ESP is
     switched on through the state's settings chunk retuning an A4 a quarter tone up, and back;
+  - a Wavetable operator playing Basic Shapes (a sine at Position 0, a 25 % pulse at 1), FM going into one and out
+    of one; hosts given Position and Start, not the Table, the Sample, the root, the loop or the mode; a state's own
+    table (in its DATA chunk) playing, saved and loaded again playing the same; a sample playing at the note's pitch
+    from its root and fixed at its Freq, and modulating a sine into sidebands;
   - a new instance has only operator A on, no filter key tracking or going out, its shaper effects linked, its
     frequency shifters' range at 100 Hz, its flangers stereo and its Custom waves at 32 partials; a switched-off
     operator is silent, and a switched-off filter passes nothing; a filter routed nowhere isn't heard, and goes out
@@ -451,6 +456,39 @@ the plain CMake commands and installing into a host are in the [README](README.m
     release taking a sample each, a 0.5 ms and a 1 ms attack their time, a sustain change after a 0 ms decay still
     smoothed, and a voice with a 0 ms attack at full level from its first sample;
   - a Custom wave playing the partials drawn, taken up as it is picked and changed partial by partial as it plays;
+  - Wavetable operators: every factory table's brightest frame at C7 60 dB clean of aliasing at 2x (and no worse
+    oversampled further), a warped table too; an LFO on Position not zippering; Position 0 and 1 playing the first
+    and last frames bit for bit; an operator whose table isn't registered yet staying silent and asking for it, then
+    playing it; data let go of while a voice plays it freed only once the audio thread has rendered past it;
+  - Sample operators: one three octaves above its root 60 dB clean of aliasing at 2x (no worse oversampled further);
+    a forward and a ping-pong loop off whole cycles, and a loop an LFO moves, not clicking; a One-Shot sample playing a
+    note let go of before its first block; a One-Shot sample, and a
+    Gate one with no loop, ending its voice at its end with the key down, Sustain leaving its loop once let go and
+    playing to its end, where Gate loops on; a sample silent then a sine playing the sine first once reversed, and a
+    reversed One-Shot one still ending its voice; Linear FM through zero staying finite and within the sample; and where
+    the newest voice plays its table and its sample reaching the editor through `SharedTelemetry`, as the plugin
+    hands it; and a recording of middle C played on middle C at its own pitch (within a cent, at every oversampling
+    factor), its Root where a new Sample operator starts it;
+  - the operators' new fields at their ids (op A's Position 137, op F's Sample Mode 396, 38000 on free for them);
+  - the file readers: WAVs at 16, 24 and 32 bits and float with Serum's `clm` (its frame size read, 2048 guessed
+    without one, the folder's taken), stereo summed, past 512 frames thinned, `uhWT`, `srge`, cue and `smpl` frame
+    sizes, FLAC, `.wt` (full, quarter and float, and a sample), `.vitaltable` keyframes filled in between, its lines (from before 0.7.7 and after), audio files and modifiers rendered, and a Vital
+    preset refused saying its table is inside, a 4096-point frame brought to 2048 with its harmonics, files cut short
+    or lying about their sizes read no further than they go, a broken RIFF refused, frames losing their DC under one
+    gain, a sample's rate, root and loop from its file, a `.vitaltable`'s warp of any size rendering finite frames and a
+    number JSON can't hold refused, a float WAV's sample past a float's range left out, frames of 1000 and 2047 samples
+    keeping their harmonics (512 of them read in good time) and a 32-bit stereo FLAC's 33-bit side channel;
+  - the DATA chunk: tables and samples coming back as saved, keys and samples alike, through a 5-byte stream (a table
+    two operators share stored once), a state cut short inside it keeping its params and the entries that came
+    whole, an older build reading up to the preset chunk as before, a preset file carrying them, and six samples of
+    the longest coming back whole, past the 64 MB an import is held to;
+  - the table library: two instances' changes to the folders merging in the settings file, and a library taking up
+    what another left there; a file name UTF-8 can't say left out of a scan and a folder's path that isn't text showing
+    missing; the tables directly in a folder listed with their frames and formats (its subfolders' left
+    out, guessed frame sizes marked), how far a scan got, its frame size used for files without one, a folder scanned
+    again keeping its list until it is done, the same folder again being its source and one inside or around it a source of
+    its own, a second scan reading only what changed, a folder gone showing missing, scans running while the list is read
+    and a folder removed, twenty thousand files scanned in good time, and a library going away stopping its scan;
   - an operator's Phase starting its wave that far into its cycle, set or modulated; turned under a held note (a
     synced one too) playing on as a note started there, without a click, 100 % leaving it as at 0 %, a new note
     starting where the knob stands, and an LFO on it swinging a held note's phase as far both ways, from a knob at 0 %
@@ -1230,6 +1268,50 @@ the plain CMake commands and installing into a host are in the [README](README.m
     only its rows, and a note off it keeping its row, hatched (read off the rendered pixels); the snap's list, and the roll's lines falling at its length and as strong as the GRID setting
     says (read off the rendered pixels); no copy button by PATTERN, A's tile dragged onto an empty B copying A there; and the bin clearing the pattern,
     asking first, undoably.
+  - an operator's source list: its button on its title row, after its letter and left of the edit button, the knobs, the well and the controls' labels inside
+    the lens and a Wavetable's five tabs fitting (its Table tab in Warp's place); the button opening the list under it, the
+    source in force lit, and a click around it closing it without a change (read off the rendered pixels); Wavetable making the operator a Wavetable and opening its tab, Wave
+    bringing back the wave it had, each an undo step, nothing drawn past the lens (read off the rendered pixels); the
+    picker, at the top of the Table tab and on no other, opening the table browser, a row picking a table, Done closing
+    it and the steps going through the tables; a table's and a sample's block with no Ratio readout, its knobs along it;
+    a click on the Table tab's display (Position has no knob) setting Position where the mouse is on the meter's
+    scale and a drag following it, one undo step each, Shift dragging it finely from where it is, Shift pressed and let
+    go of part-way through a drag moving it on without a jump, the wheel, a
+    double-click and Ctrl+Click as a knob's, and the lit frame in the stack moving with it, and a source's handle dropped on the display modulating Position, its depth handle centered along the display's
+    foot and its band on the meter in the source's color (both read off the rendered pixels); the warp on the Table tab, a
+    layout left on WARP showing it and asking for no scope, its buttons, Amount and NOTE each an undo step and the
+    played frame drawn warped (read off the rendered pixels); a table
+    imported, undone back to the factory table and redone, its data kept while the history names it; the browser's
+    Import file... opening the file dialog;
+  - every factory table at its first, middle, a late and its last frame drawn inside the Table tab's display and the
+    browser's preview, the strips around them as with nothing drawn (read off the rendered pixels);
+  - the table browser over a library of made-up folders: a folder's table loading from its row, the preview drawing
+    the table under the mouse, its first frame bold, and a file that can't be read telling why (read off the rendered pixels), the step on
+    loading the next file in its folder, the search taking the keyboard only once clicked (ringed, read off the
+    rendered pixels) and letting it go at Enter, at Escape (which first empties it) and at a click elsewhere, a key
+    typed then going nowhere, and finding a table in every source with Down and Enter, a folder gone shown so and its
+    menu setting the frame size for its files, its Rename... typing its name in its row (Enter or a click elsewhere
+    keeping it, Escape leaving it), and + Add folder... opening the folder dialog; and over a folder of
+    2,000 files, the list's scrollbar thumb still 24 px tall (read off the rendered pixels), dragged to the list's end
+    and jumping to a click on its track; a folder being scanned showing a bar under Scanning..., as far along as the scan
+    is (read off the rendered pixels), and a real scan coming in through the editor's polls alone; two tables alike at
+    their first and middle samples each previewing their own frames, a long file's preview waiting for the mouse to
+    rest on its row and a folder's frame size changed showing in its previews (read off the rendered pixels), a file
+    listed as a sample in a table's folder loading as a sample, and the browser, shut by switching its operator's
+    source, staying shut as it switches back;
+  - a file that doesn't say how long its frames are, imported or dropped on the Table tab's display (lit while held
+    there), asking for its frame size: a size cutting it so, Enter taking Auto and Escape leaving the operator as it was,
+    one undo step; a wavetable that says, or a file taken as a sample, going straight in;
+  - a sample's browser: its own folders and no factory tables, in its list or its search, the patch's samples alone
+    under In this patch, its + Add folder... asking for a folder of samples, and a table's browser keeping its folders apart;
+  - a Sample operator: its picker and import button at the top of the Sample tab and on no other; Sample picked with none
+    showing the dashed card, which opens the file dialog, as the import button does; a file naming A3 as its root imported with the operator's Root at middle C; no WARP tab; Start and the
+    loop's end dragged, each an undo step, a double-click putting one back; LOOP and
+    MODE picking, their icons named in tooltips, and the reverse switch between them turning the waveform round (read
+    off the rendered pixels), undoably; the newest voice's playhead (read off the rendered pixels); Phase dimmed, not turning; and a file
+    dragged in from outside lighting the display (or the dashed card) while held there (read off the rendered pixels), not a
+    knob nor a plain wave's page, and dropped there imported into the operator, undoably, while one dropped on a knob
+    is refused.
 
   Pass a scale to render larger: `build\release\fmvibe-uishot.exe out 2`.
 - **VST3 smoke test** (`tests/vst3_host.cpp`): a small headless VST3 host. It loads `FMVibe.vst3` and checks what the
@@ -1263,7 +1345,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
   - the state: the CLAP plugin's bytes, through a stream that moves 5 bytes at a time, the controller's own state
     empty, a value from the host taken while not processing, loading bringing the saved value back and having the
     host read the values again, a macro's name in a state naming its params (`kParamTitlesChanged`) and its number
-    once it has none, and a foreign blob refused;
+    once it has none, a foreign blob refused, and a state with a table of its own playing it and getState() giving it
+    back as setState() took it;
   - the editor in a hidden host window: one at a time, resized keeping its aspect ratio, a preset loaded by the
     preset bar's arrow with no edits (kParamValuesChanged and the project marked changed instead), the Volume knob dragged
     (beginEdit, performEdit, endEdit, and an older value the host hands back right after not taken), a state with
@@ -1593,10 +1676,10 @@ breakpoints in `src/` then hit.
 | `src/vst3entry.cpp` | The VST3 plugin's exported `GetPluginFactory` (and `InitDll`, `ExitDll`) and factory |
 | `src/vst3plugin.cpp` | The VST3 plugin: the core as one object that is component, processor and edit controller (buses, process loop, params in units, MIDI mapping, note expressions, state), and its editor view |
 | `src/vst3iids.cpp` | The ids of the VST3 interfaces the plugin and its test host use |
-| `src/state.cpp` | The state's bytes: the patch (params, then the editor layout chunk, whose fields one list describes for writing and reading), the settings and preset chunks; independent of Windows |
+| `src/state.cpp` | The state's bytes: the patch (params, then the editor layout chunk, whose fields one list describes for writing and reading), the settings and preset chunks, and the DATA chunk of the patch's tables and samples; independent of Windows |
 | `src/remotepages.cpp` | The remote control pages hosts show, built from the patch and the editor's source order |
 | `src/presets.cpp` | The preset library: the factory presets, built in, and the preset folder and its scan, with the presets' info cached beside the user's settings (`presetinfo.cache`) so a scan opens only the files that changed |
-| `src/usersettings.cpp` | The user's settings file in the roaming app data (theme, hue, glow, handle size, line strength, the editor's size, whether the keyboard strip is collapsed, favorite and recent presets, the user's own categories, the author typed into the Save dialog last and the SEQ view's size), which processes share under a lock, each merging its own edits into the file as it is |
+| `src/usersettings.cpp` | The user's settings file in the roaming app data (theme, hue, glow, handle size, line strength, the editor's size, whether the keyboard strip is collapsed, favorite and recent presets, the user's own categories, the author typed into the Save dialog last, the SEQ view's size and the table browser's folders), which processes share under a lock, each merging its own edits into the file as it is |
 | `src/sharedtelemetry.h` | The telemetry the audio thread hands the editor, in atomics |
 | `src/params.h` | Parameter layout (index ↔ id), slot targets, value mappings |
 | `src/params.cpp` | Parameter table (names, ranges, defaults) and value text |
@@ -1604,6 +1687,11 @@ breakpoints in `src/` then hit.
 | `src/synth.cpp` | FM voices, matrix, filter routing, LFOs and mod envelopes, telemetry; independent of the plugin formats |
 | `src/sequencer.h`, `src/sequencer.cpp` | The sequencer: plans the notes of its pattern for each stretch the synth renders, from the host's transport or a key |
 | `src/wavetable.cpp` | Band-limited operator wavetables, one per octave |
+| `src/opdata.h`, `src/opdata.cpp` | What a Wavetable or Sample operator plays (`OpData`): a table's frames by level, a sample's halved copies; the registry that hands them to the audio thread and the store that keeps them on the main thread |
+| `src/tables.h`, `src/tables.cpp` | The factory wavetables, generated from their spectra |
+| `src/tables/readers.h`, `src/tables/readers.cpp`, `src/tables/flac.cpp`, `src/tables/vital.cpp` | Reading wavetable and sample files (WAV and its chunks, FLAC, `.wt`, and `.vitaltable`, whose components `vital.cpp` renders into frames), guessing a frame size, normalizing frames; and writing a table as a WAV |
+| `src/tables/library.h`, `src/tables/library.cpp` | The table browser's folders: scanned on a thread of their own, cached between runs |
+| `src/fft.h` | A small FFT, for the tables' spectra |
 | `src/zerobuffer.h`, `src/zerobuffer.cpp` | Delay lines (floats, or doubles for the phase disperser's stretched all-passes) allocated as zero pages that only take memory once written |
 | `src/filter.h` | State-variable and comb filters, plus their response curves for the editor |
 | `src/clipcurve.h` | The shapers' curves, anti-aliasing and running, shared by the shaper effect and the voices' shapers |
@@ -1634,6 +1722,7 @@ breakpoints in `src/` then hit.
 | `src/gui/routing.h` | The routing graph's geometry: which param joins two nodes, wires and arrowheads, their bows and grips, a node's edge, and where the inspector's lens's leader starts |
 | `src/gui/routingpanel.h`, `src/gui/routingpanel.cpp` | The routing panel, `RoutingPanel`: the routing graph and the matrix, with ALGORITHM and its panel of algorithms: the graph's nodes, wires and labels (clear of each other), its glow (the effects graph's backdrop too), halos and grid's points for Ctrl+drag, the drags that move nodes and routes and bend wires, a label's list of modes and the routing's context menus |
 | `src/gui/inspectorpanel.h`, `src/gui/inspectorpanel.cpp` | The inspector, `InspectorPanel`: the lens over the routing panel's left end and the page of the node it shows (an operator's waves and their list, its tabs, unison copies, scope and I/O rows, a filter's response and handle, a shaper's curve), its title and nodes' tabs; what covers it, and a node's tab or name clicked showing that node |
+| `src/gui/opsource.cpp` | The inspector's part for a Wavetable or Sample operator: the source list on its title row, the table's and sample's pickers, the Table tab (its frames, Position's control, with its warp) and the Sample tab (its waveform, handles, ROOT, LOOP, MODE and reverse switch), and a file dropped on that display |
 | `src/gui/filterdisplay.h`, `src/gui/filterdisplay.cpp` | A filter's display, shared by the inspector's filter page and the filter effect's card: its response with its modulation's reach, the spectrum behind it and its handle |
 | `src/gui/lists.h` | The lists the editor's list buttons open: which params open one, their entries' values and names, and which have arrows that step along them |
 | `src/gui/fxpanel.h`, `src/gui/fxpanel.cpp` | The FX view, `FxPanel`: the effects' line of effects, splits and joins as it shows it: its two views, the row (each split a container holding its bands) and the graph's slot grid with its +s and inspector, their cards' and nodes' moves (and Ctrl-drag copies), glides and scrolling; a split's controls, which both show; the list of effects, the bin and its questions. What an effect's card holds below its title row is still the `View`'s |
@@ -1642,6 +1731,7 @@ breakpoints in `src/` then hit.
 | `src/gui/shapeclip.h` | The drawn shape Copy Shape keeps, shared by the shape editors and the SEQ view's lanes, and how a paste fits it to where it goes |
 | `src/gui/modspanel.h`, `src/gui/modspanel.cpp` | The MODS view, `ModsPanel`: every modulation as a row, its filter, and the cascading menus (the target's with a search) that move it, retarget it and pick its aux |
 | `src/gui/seqpanel.h`, `src/gui/seqpanel.cpp` | The SEQ view, `SeqPanel`: the sequencer's settings card, and the piano roll with its tools, ruler, keys and lane |
+| `src/gui/tablebrowser.h`, `src/gui/tablebrowser.cpp` | The table browser, `TableBrowser`, over the routing panel: its sources (Factory, the patch's own, the library's folders and their menu), its list with its search and scrollbar, and its preview; and the tables' and samples' glyphs and a table's frames as a stack, which the inspector's Table tab and source page share |
 | `src/gui/dialogs.cpp` | The settings and confirm dialogs, the preset bar's actions (Init, Load, Save, Save As, the arrows), and the text fields' editing |
 | `src/gui/dx7.h`, `src/gui/dx7.cpp` | DX7 import: sysex banks and single voices read (and written, for the tests), and a voice turned into a patch through the editor's models, its envelopes traced as the DX7 runs them; the plugin's Load and `fmvibe-presettool --dx7` import through it |
 | `src/gui/presetbrowser.h`, `src/gui/presetbrowser.cpp` | The presets panel, `PresetBrowser`: the preset bar's info and its card, the preset browser (its sidebar, list and search, its folders' menus) and the Save dialog (which also edits and moves a preset) with its list of folders, and the New Category, New Folder and Rename forms |
@@ -1707,7 +1797,8 @@ itself.
   scaling's KeyBreak, KeyLeftDepth, KeyRightDepth, KeyLeftCurve and KeyRightCurve, ids 145 to 149 + 50·op, which fill
   the operators' room, and past it the Rate/Level envelope's EnvRate1 to EnvRate4, EnvLevel1 to EnvLevel4 and
   EnvRateScale, then the DX7 level's EnvOut, a retired velocity sensitivity (EnvVel) and EnvAtten, 83000 + 20·op
-  (EnvMode is 0 ADSR, 1 Curve, 2 Rates, `OpEnvMode`); the
+  (EnvMode is 0 ADSR, 1 Curve, 2 Rates, `OpEnvMode`), then TablePos, Table, Sample, SampleStart, SampleRoot, LoopMode,
+  LoopStart, LoopEnd, LoopFade, SampleMode and SampleReverse, 38000 + 50·op (all as `ids::kSplitSections` has it); the
   9th field, once Velocity, does nothing and is hidden, kept so the ids after it stay, as are the first two, once
   Coarse and Fine, since Ratio after Phase), matrix
   400 + 10·from + to, filter modulation
@@ -1755,7 +1846,8 @@ itself.
   Once released, new fields go at the end of their section's
   enum and fields are never reordered. The same goes for the wave, filter type, effect type, source type, route
   mode, slot aux field, split field, wire field, port, amp model, cabinet, mic, fixed Mult, operator sync (`OpSync`),
-  warp (`OpWarp`), unison curve (`UniCurve`), unison pan (`UniPan`), envelope mode (`OpEnvMode`), morph mode (`MorphMode`) and the sequencer's play
+  warp (`OpWarp`), unison curve (`UniCurve`), unison pan (`UniPan`), envelope mode (`OpEnvMode`), morph mode (`MorphMode`), factory table (`FactoryTable`), sample loop
+  (`SampleLoop`) and sample mode (`SampleMode`) and the sequencer's play
   mode, rate, order and scale (`SeqPlay`, `SeqRate`, `SeqOrder`, `SeqScale`) and curve (`SeqCurve`) lists, keyboard
   scaling's curve (`KeyCurve`), the feedback's mode (`FeedbackMode`), the routing views and the operator page's tabs,
   which are stored by number. `src/params.h` pins each section's first and last ids, the counts they come from and
@@ -1789,10 +1881,11 @@ itself.
   ("Mod 3 Rate"), since a name can't follow the type. A MIDI source takes CLAP MIDI events
   (controllers, channel and polyphonic aftertouch) and CLAP's pressure and brightness note expressions, as its Input
   picks.
-- Hosts are given 2,069 of the 52,544 params (`hostParamCount()`, `hostParamIndex()`, `hostListed()` in
+- Hosts are given 2,081 of the 52,610 params (`hostParamCount()`, `hostParamIndex()`, `hostListed()` in
   `src/params.h`), 1,600 of them the slots' depths and Amounts. The editor's alone are those the table marks
-  `CLAP_PARAM_IS_HIDDEN` (the drawn shapes and curves, the operators' drawn envelopes' fields, the patch's own tuning, the Custom waves' partials and counts, the chain's retired order, the
-  feedback's route modes and the retired fields), every slot's target, aux, curve and bypass, the effect slots'
+  `CLAP_PARAM_IS_HIDDEN` (the drawn shapes and curves, the operators' drawn envelopes' fields, the patch's own tuning, the Custom waves' partials and counts, a Sample operator's
+  root, loop, mode and reverse, the chain's retired order, the
+  feedback's route modes and the retired fields), the operators' Table and Sample (wiring, as a slot's target is), every slot's target, aux, curve and bypass, the effect slots'
   fields, the effects graph (its splits, joins and wires), the source places' own fields (a place's slot
   depths are listed, whatever it holds) and the sequencer's root, scale, patterns' lengths and loops, notes, their bends and curves. Nothing hosts
   see changes with an effect's or a source's type: the CLAP and VST3 plugins hide none of their params. A macro's
@@ -1893,11 +1986,21 @@ itself.
   the params (`readPresetInfo()`) and an older plugin, reading a longer layout than it knows, skips, then the
   source places past the first 16 (their order and folds), whether the SEQ view's roll bends notes (its Bend tool),
   and the names of the files the patch's own tuning came from (its scale's and its keyboard mapping's), undone with it,
-  then the nodes hidden from the routing graph while off (a bit each, which a dim node's Hide sets).
+  then the nodes hidden from the routing graph while off (a bit each, which a dim node's Hide sets), and the wave each
+  operator's source list goes back to (`UiLayout::plainWave`).
   The host's state goes on with
   the settings chunk (the oversampling, MPE, MPE's bend range, whether the synth follows the host's tempo and its
   own tempo, whether MTS-ESP is on and retunes held notes, `Settings` in `src/state.h`) and a preset chunk (whether the patch changed since its preset, then the preset file's path
-  in UTF-8, left out past 64 KB); preset files stop after the layout. Params and layout fields a
+  in UTF-8, left out past 64 KB); preset files stop after the layout. Last, in both, comes the DATA chunk
+  (`writeDataChunk()` in `src/state.cpp`, its layout in `src/state.h`), only while an operator's Table or Sample names
+  data of the patch's own: each table or sample as stored (`OpData`), by its key, a table as frames of 2048 points and
+  a sample at its rate, 16-bit when its file was and as floats otherwise, its name, where it came from and its format,
+  up to 16 MB an entry and 64 MB in all (`kMaxDataEntryBytes`, `kMaxDataChunkBytes`), each entry with its size so a
+  reader skips a kind it doesn't know. An older build stops reading before it. A Table or Sample param stores a key: a
+  factory table's number (0–12, `FactoryTable`, built when first asked for and never stored), or a hash of the data's
+  content (`contentKey()`, from `kUserDataBase`, 2^16, up), so the same data imported twice is held once. The
+  plugin's state loads the DATA chunk before it sets the params, so no Table or Sample is ever set to a key the synth
+  can't find; one a host sets anyway (its project, its automation) leaves the operator silent. Params and layout fields a
   state doesn't have keep their defaults; a layout or settings chunk longer than the loader knows (up to 4096
   floats are read) keeps the fields it knows and is skipped past, so the chunks after it still load; a chunk cut
   short keeps the floats that arrived whole, and a layout value that isn't a number keeps its default. States
@@ -1941,6 +2044,22 @@ itself.
   (`src/zerobuffer.h`): pages Windows hands out as zeros once they are first written (on Linux, `calloc()`'s, whose
   large blocks glibc maps as zero pages too), so the lines no voice or effect uses take address space, not memory, and
   allocating them fills nothing.
+- Wavetable and Sample operators read their data through a fixed registry of key/pointer pairs (`DataRegistry` in
+  `src/opdata.h`, 32 of them), which the synth looks through at each `render()`; the audio thread never allocates or
+  frees it. The main thread's `DataStore` (in the core's `Controller`) builds the data (a table's band-limited levels,
+  a sample's halved copies) and registers each key before a param is set to it (`Controller::beforeSet()`, before the
+  host hears of the change); it keeps what the params, the undo history and the redo history name, and frees what
+  nothing names once the audio thread has rendered past it (`DataStore::keep()`, by the registry's render count, or
+  at once while nothing renders). A key the audio thread doesn't find leaves its operator silent and is reported to
+  the main thread (`takeMissing()`), which builds a factory table or tells it to stop asking. In the browser demo the
+  store sends the data to the worklet's module as a message instead (its sink), and the DSP module registers it.
+- The table library (`src/tables/library.cpp`) scans the folders added in the table browser on a thread of its own
+  (none in the browser demo, which reads a folder the page hands it), the tables directly in each folder and not its
+  subfolders', up to eight files at a time (`kScanThreads`: opening a file is most of the cost), reading each only as
+  far as it tells its frames and format, at most 20,000 files a folder (`kMaxFiles`), and keeps what it found in
+  `tables-cache.bin` (a second library, of samples, in `samples-cache.bin`) beside the settings file, by each file's size and time, so the next scan reads only what changed
+  (saved every few seconds too, so a long first scan broken off goes on from there). The folders are in
+  the settings file (`tableFolder=<frame size>|<name>|<path>`, and `sampleFolder=` for samples), shared by every FMVibe editor.
 - The CRT is linked statically. The `.clap` and the `.vst3`'s DLL depend only on Windows system DLLs (kernel32,
   user32, Direct2D, DirectWrite, and ole32 and shell32 for the preset file dialogs), not on the VC++ redistributable. The `.vst3` is a
   bundle: `FMVibe.vst3\Contents\x86_64-win\FMVibe.vst3`, on Linux `FMVibe.vst3/Contents/x86_64-linux/FMVibe.so`.

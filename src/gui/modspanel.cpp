@@ -387,12 +387,22 @@ ModsPanel::MenuNode ModsPanel::cascadeCategories() const {
               OpParam::EnvRate2, OpParam::EnvRate3, OpParam::EnvRate4, OpParam::EnvLevel1, OpParam::EnvLevel2,
               OpParam::EnvLevel3, OpParam::EnvLevel4, OpParam::EnvRateScale, OpParam::EnvOut, OpParam::EnvAtten}},
             {Str::CascadeNoise, {OpParam::NoiseSlope}},
-            {Str::CascadeKeys, {OpParam::KeyBreak, OpParam::KeyLeftDepth, OpParam::KeyRightDepth}}};
+            {Str::CascadeKeys, {OpParam::KeyBreak, OpParam::KeyLeftDepth, OpParam::KeyRightDepth}},
+            {Str::CascadeTable, {OpParam::TablePos}},
+            {Str::CascadeSample,
+             {OpParam::SampleStart, OpParam::SampleRoot, OpParam::LoopStart, OpParam::LoopEnd, OpParam::LoopFade}}};
         for (const auto &[title, fields] : sections) {
+            // A section none of whose fields the operator plays (a Wavetable's or a Sample's on another wave) is left
+            // out, heading and all.
+            MenuNode section;
+            for (OpParam field : fields)
+                add(section, paramIndex(op, field), prefix);
+            if (section.children.empty() && (title == Str::CascadeTable || title == Str::CascadeSample))
+                continue;
             node.children.push_back(heading(title));
             node.children.back().newColumn = title == Str::CascadeEnvelope;
-            for (OpParam field : fields)
-                add(node, paramIndex(op, field), prefix);
+            for (MenuNode &child : section.children)
+                node.children.push_back(std::move(child));
         }
         operators.children.push_back(std::move(node));
     }

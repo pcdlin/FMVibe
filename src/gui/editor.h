@@ -28,6 +28,7 @@ struct _XDisplay; // Xlib's Display, kept out of the header (X11's macros would 
 namespace fmvibe::gui {
 
 class Controller;
+class FileDrop;
 
 class Editor {
 public:
@@ -66,6 +67,10 @@ public:
     void choosePreset(PresetDialog dialog);
     // Likewise the tuning file dialog: a scale or tuning, or (`mapping`) a keyboard mapping, loaded into the patch.
     void chooseTuning(bool mapping);
+    // Likewise, the file dialog that imports a table or sample into an operator, and the folder dialog that adds a
+    // folder to the library of wavetables or of samples.
+    void chooseOperatorFile(int op, DataKind kind);
+    void chooseTableFolder(DataKind kind);
     // The whole editor painted again: the layout changed under it (a state loaded), which its poll doesn't watch.
     void repaint() { invalidate(); }
     // The zoom the host asks for (CLAP's set_scale, VST3's content scale): 1 at 96 DPI. The editor keeps its zoom,
@@ -112,6 +117,21 @@ private:
     void contextMenu(int x, int y);
     void browsePreset(PresetDialog dialog);
     void browseTuning(bool mapping);
+    void browseOperatorFile(int op, DataKind kind);
+    void browseTableFolder(DataKind kind);
+    std::wstring lastImportFolder_; // where the import dialog was last left
+    // Files dragged in from outside (the system's file browser, a host's): an OLE drop target on the window (see
+    // FileDrop in editor.cpp), or WM_DROPFILES where OLE can't be had. The view lights where the file would land; a
+    // drop is imported once the drag's loop has returned (kDropMessage), the file read here.
+    friend class FileDrop;
+    bool fileOver(const POINTL *screen); // nullptr once the file has left: true if it would land there
+    void fileDropped(POINTL screen, const std::wstring &path);
+    void importFile(Point at, const std::wstring &path);
+    FileDrop *fileDrop_ = nullptr;
+    bool oleInitialized_ = false;
+    bool dropRegistered_ = false;
+    std::wstring droppedPath_;
+    Point droppedAt_;
     // The editor takes the keyboard while a value is typed or a dialog is open, and hands it back after.
     bool wantsKeyboard() const { return view_.typing() || view_.dialogOpen(); }
     // Whether a key the host's loop took for the window `to` is this editor's (see typedKey()).
@@ -158,6 +178,8 @@ private:
     void contextMenu(int rootX, int rootY, int x, int y);
     void startPresetDialog(PresetDialog dialog);
     void startTuningDialog(bool mapping);
+    void startImportDialog(int op, DataKind kind);
+    void startFolderDialog(DataKind kind);
     void followScale(float scale, bool fromHost);
     void takeKeyFocus();
     void passKeyToHost(const void *event); // an XKeyEvent the editor didn't take, to the host's window
@@ -195,6 +217,10 @@ private:
     std::vector<Rect> areas_;       // what changed, in the view's coordinates
     int pendingPreset_ = -1;        // a PresetDialog, opened after the mouse gesture is over
     int pendingTuning_ = -1;        // 0 a scale, 1 a keyboard mapping: likewise
+    int pendingImportOp_ = -1;      // the operator a table or sample is imported into: likewise
+    DataKind pendingImportKind_ = DataKind::Table;
+    int pendingFolder_ = 0;         // a DataKind whose library takes a folder (0 for none): likewise
+    std::string lastImportFolder_;  // where the import dialog was last left
     uint64_t lastClickMs_ = 0;      // for a double-click: the last press's time and place
     int lastClickX_ = 0, lastClickY_ = 0;
     bool dragging_ = false;         // the pointer is grabbed for a drag

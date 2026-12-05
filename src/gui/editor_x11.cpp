@@ -29,7 +29,10 @@
 #include <strings.h>
 #include <deque>
 #include <fcntl.h>
+#include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <spawn.h>
 #include <string>
 #include <string_view>
@@ -437,6 +440,19 @@ public:
                   answer);
         else if (which() == DialogTool::KDialog)
             start({"kdialog", "--title", title, "--getsavefilename", suggestion, "*.fmv|" + presetFilter()}, answer);
+        else
+            noTool();
+    }
+
+    // A folder, from the home folder: one to add to the table browser.
+    void openFolder(const std::string &title, Then then) {
+        auto answer = pathThen(std::move(then));
+        if (which() == DialogTool::Zenity)
+            start({"zenity", "--file-selection", "--directory", "--title=" + title,
+                   "--filename=" + startFolder({})},
+                  answer);
+        else if (which() == DialogTool::KDialog)
+            start({"kdialog", "--title", title, "--getexistingdirectory", startFolder({})}, answer);
         else
             noTool();
     }
@@ -957,6 +973,13 @@ void Editor::choosePreset(PresetDialog dialog) { pendingPreset_ = static_cast<in
 
 void Editor::chooseTuning(bool mapping) { pendingTuning_ = mapping ? 1 : 0; }
 
+void Editor::chooseOperatorFile(int op, DataKind kind) {
+    pendingImportOp_ = op;
+    pendingImportKind_ = kind;
+}
+
+void Editor::chooseTableFolder(DataKind kind) { pendingFolder_ = static_cast<int>(kind); }
+
 bool Editor::modal() const { return menu_ || (dialogs_ && dialogs_->busy()); }
 
 void Editor::notify(std::string text) {
@@ -1002,6 +1025,16 @@ void Editor::pump() {
         const int mapping = pendingTuning_;
         pendingTuning_ = -1;
         startTuningDialog(mapping != 0);
+    }
+    if (pendingImportOp_ >= 0 && dialogs_ && !dialogs_->busy()) {
+        const int op = pendingImportOp_;
+        pendingImportOp_ = -1;
+        startImportDialog(op, pendingImportKind_);
+    }
+    if (pendingFolder_ != 0 && dialogs_ && !dialogs_->busy()) {
+        const auto kind = static_cast<DataKind>(pendingFolder_);
+        pendingFolder_ = 0;
+        startFolderDialog(kind);
     }
     tick();
     paint();
@@ -1065,6 +1098,42 @@ void Editor::startTuningDialog(bool mapping) {
     dialogs_->openFile(tr(mapping ? Str::DialogLoadMapping : Str::DialogLoadTuning), {}, then,
                        tr(mapping ? Str::DialogMappingFiles : Str::DialogTuningFiles),
                        mapping ? "*.kbm" : "*.scl *.ascl *.tun");
+}
+
+// A wavetable or a sample into operator `op`, from where the dialog was left last (the home folder to begin with).
+void Editor::startImportDialog(int op, DataKind kind) {
+    if (!dialogs_)
+        return;
+    auto then = [this, op, kind](const std::string &path) {
+        if (path.empty() || !dialogs_)
+            return;
+        const std::filesystem::path file = std::filesystem::path(path);
+        lastImportFolder_ = file.parent_path().string();
+        std::vector<uint8_t> bytes;
+        if (std::ifstream in(file, std::ios::binary); in)
+            bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        const std::string said = view_.importOperatorFile(op, kind, bytes, file.filename().string());
+        if (!said.empty())
+            dialogs_->message("FMVibe", said, true, false);
+        invalidate();
+    };
+    dialogs_->openFile(tr(kind == DataKind::Table ? Str::DialogImportTable : Str::DialogImportSample),
+                       lastImportFolder_, then, tr(Str::DialogTableFiles), "*.wav *.flac *.wt *.vitaltable");
+}
+
+// A folder of wavetables or of samples, added to the table browser's sources and shown there.
+void Editor::startFolderDialog(DataKind kind) {
+    if (!dialogs_)
+        return;
+    dialogs_->openFolder(tr(Str::DialogAddFolder), [this, kind](const std::string &path) {
+        TableLibrary *library = controller_.tableLibrary(kind);
+        if (path.empty() || !library)
+            return;
+        const int source = library->addFolder(path);
+        controller_.tableFoldersChanged(kind);
+        view_.showTableSource(source);
+        invalidate();
+    });
 }
 
 void Editor::pumpEvents() {
