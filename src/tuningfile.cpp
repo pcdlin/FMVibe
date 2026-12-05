@@ -1,6 +1,7 @@
 #include "tuningfile.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -49,16 +50,17 @@ std::string_view firstWord(std::string_view line) {
     return line.substr(0, end);
 }
 
-// A number that is all of `word`, finite.
+// A number that is all of `word`, finite. Read as the files write it (a '.' before its fraction) whatever locale the
+// host has set, where strtod() would stop at the '.' under one that writes a ','.
 bool number(std::string_view word, double &out) {
-    if (word.empty() || word.size() > 63)
+    if (word.size() > 1 && word.front() == '+' && word[1] != '-') // a '+' strtod() took, from_chars() doesn't
+        word.remove_prefix(1);
+    double value = 0.0;
+    const auto [end, error] = std::from_chars(word.data(), word.data() + word.size(), value);
+    if (error != std::errc() || end != word.data() + word.size() || !std::isfinite(value))
         return false;
-    char buffer[64];
-    std::memcpy(buffer, word.data(), word.size());
-    buffer[word.size()] = '\0';
-    char *end = nullptr;
-    out = std::strtod(buffer, &end);
-    return end == buffer + word.size() && std::isfinite(out);
+    out = value;
+    return true;
 }
 
 bool integer(std::string_view word, int &out) {

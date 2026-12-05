@@ -129,10 +129,6 @@ bool RoutingModel::boxGoesOut(int node) const {
     return out(out, node);
 }
 
-bool RoutingModel::soundsOut(int node) const {
-    return value(outParam(node)) > 0.0 && (isBoxNode(node) ? boxHasInput(node) : nodeOn(node));
-}
-
 // Operators, filters and shapers alike, whether anything goes into them or not.
 bool RoutingModel::goesOut(int node) const {
     return wired(outParam(node));

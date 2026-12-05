@@ -385,6 +385,7 @@ Editor::Editor(Controller &controller) : controller_(controller), view_(controll
     fit(width_, height_);
     keepOnScreen(width_, height_, nullptr); // a saved size that no longer fits opens within the screen
     askedWidth_ = width_;
+    fittedHeight_ = view_.height();
 }
 
 Editor::~Editor() {
@@ -441,11 +442,35 @@ void Editor::fit(uint32_t &width, uint32_t &height) const {
 }
 
 void Editor::fitLayout() {
-    uint32_t width = width_;
+    // A window the host keeps at other proportions than the view's (maximized, say) would ask, from its width, for a
+    // window far taller, held to the screen: the width the view is drawn at is its zoom, and only a change to its
+    // proportions asks for another size.
+    const float viewHeight = view_.height();
+    if (viewHeight == fittedHeight_)
+        return;
+    uint32_t width = drawnWidth(width_, height_, fittedHeight_);
     uint32_t height = 0;
+    fittedHeight_ = viewHeight;
     fit(width, height);
     keepOnScreen(width, height, hwnd_);
     askedWidth_ = width; // a size the screen held down is no new zoom when the host sets it
+    if (width != width_ || height != height_)
+        controller_.requestEditorSize(width, height);
+}
+
+void Editor::setZoom(float zoom) {
+    const float wanted = View::kWidth * std::clamp(zoom, kMinZoom, kMaxZoom) * dpiScale_;
+    uint32_t width = static_cast<uint32_t>(std::lround(wanted));
+    uint32_t height = 0;
+    fit(width, height);
+    keepOnScreen(width, height, hwnd_);
+    // Held down by the screen or the editor's widths, the zoom is what the size gives; else as asked.
+    controller_.layout().zoom = width == static_cast<uint32_t>(std::lround(wanted))
+                                    ? std::clamp(zoom, kMinZoom, kMaxZoom)
+                                    : width / (View::kWidth * dpiScale_);
+    resized_ = true;
+    askedWidth_ = width; // the host then sets it (setSize()), the zoom kept
+    fittedHeight_ = view_.height();
     if (width != width_ || height != height_)
         controller_.requestEditorSize(width, height);
 }
@@ -454,6 +479,7 @@ bool Editor::setSize(uint32_t width, uint32_t height) {
     fit(width, height);
     width_ = width;
     height_ = height;
+    fittedHeight_ = view_.height();
     // A size the editor asked for, held down to the screen or changed with the DPI, keeps the zoom as it was; a size
     // the host chose, as a window dragged, is the zoom now.
     if (width != askedWidth_) {

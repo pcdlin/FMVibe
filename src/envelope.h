@@ -245,10 +245,15 @@ private:
         return level_;
     }
 
+    // Its end exactly at the sustain: a bent curve's level arrives there only to within rounding, and a sustain of 0
+    // missed by 1e-16 kept the voice from falling silent while its key was down, which the effects wait for (see
+    // Synth::DcBlocker).
     double decayStep(const EnvRates &r) {
         level_ = r.sustain + (1.0 - r.sustain) * (1.0 - advance(r.decay));
-        if (t_ >= 1.0)
+        if (t_ >= 1.0) {
+            level_ = r.sustain;
             stage_ = Stage::Sustain;
+        }
         return level_;
     }
 

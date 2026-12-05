@@ -707,8 +707,9 @@ enum class FxType {
 // a small knee, run as a few stages in a row, each with a high-pass before its drive and a compressor after it (see
 // ClipCurve::stages and StackStage); the editor lists it before Custom (kClipModesOffered).
 enum class ClipMode { Hard, Soft, Asymmetric, Cubic, Gentle, SineFold, Fold, Custom, Stack, Count };
-// How many Stack stages a shaper's Stack can run in a row, each driven by its Drive.
-constexpr int kMaxShaperStack = 8;
+// How many Stack stages a shaper's Stack can run in a row, each driven by its Drive (8 up to 0.19: a state stores the
+// count, so raising it changes no patch).
+constexpr int kMaxShaperStack = 16;
 // A parametric EQ band's shape: a bell, a shelf, a 12 dB per octave cut (where Q is the resonance and the gain does
 // nothing) or a notch (where Q sets the width and the gain does nothing). Stored in projects by number: only append.
 enum class PeqType { Peak, LowShelf, HighShelf, LowCut, HighCut, Notch, Count };
@@ -3261,6 +3262,11 @@ int hostParamCount();
 int hostParamIndex(int hostIndex);
 // Whether hosts are given param `index`. A value a host sends for one it isn't given is still taken.
 bool hostListed(int index);
+// The macro whose number names param `index` among those hosts are given ("Macro 2", "Macro 2 Amount 3"), or -1.
+int hostNamedMacro(int index);
+// Param `index`'s name as hosts see it: a macro given a name in the editor (`macroNames`, empty for none) names its
+// params hosts are given by that name in place of its number ("Bite", "Bite Amount 3").
+std::string hostParamName(int index, const std::array<std::string, kMacros> &macroNames);
 
 bool isStepped(ParamKind kind);
 // Dragged and scrolled in whole steps in the editor: the stepped kinds, the operators' pitch and the notes.

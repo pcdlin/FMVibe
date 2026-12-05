@@ -226,7 +226,8 @@ int themeIndex(const std::string &name);
 float hueOf(Color color);
 Color withHue(Color color, float hue);
 // The theme `palette` with its main color, the accent (and the first operator's, where it is the accent), turned to
-// `hue`, 0 to 1; one below 0 leaves it its own.
+// `hue`, 0 to 1, as withHue() turns it, and there the other operators' turned as far round Oklab's wheel, keeping
+// how light and how colorful they look; one below 0 leaves it its own.
 Palette withAccentHue(const Palette &palette, double hue);
 
 // The theme being painted: View::paint() sets it from the controller first, so the names below always
@@ -410,6 +411,10 @@ void paintCross(Canvas &c, Point m, Color ink, float arm = kCrossArm);
 // A plus, or a minus, about `m`: a stepper's, the zoom's, the octave's and the shape grid's buttons'.
 constexpr float kPlusArm = 4.0f;
 void paintPlusMinus(Canvas &c, Point m, bool plus, Color ink, float arm = kPlusArm);
+// A stepper's - or + about `m` (a param's, the settings' ZOOM): lit on a square tinted `color` under the mouse
+// (`under`), faint at its end (`end`, where it steps no further), and dimmer at rest than while the stepper is
+// `focused` (under the mouse or dragged).
+void paintStepperButton(Canvas &c, Point m, bool plus, bool under, bool end, bool focused, Color color);
 // A small button that steps something along (the octave, the roll's zoom, the shape grid's lines): set in a well in a
 // flat theme, whose raised face beside its arrows would read as one of them, else an action's face. Gives its ink.
 Color paintStepFace(Canvas &c, Rect r, bool hot);

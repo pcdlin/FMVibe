@@ -245,6 +245,7 @@ enum class WidgetKind {
     SettingsHue,    // the slider for the theme's main color
     SettingsLinks,  // the slider for how strongly the sources' dashed lines are drawn
     SettingsGrid,   // the slider for how strongly the SEQ view's roll draws its grid
+    SettingsZoom,   // the editor's zoom, a stepper: b = 0 its field (a click types a zoom), -1 its - and 1 its +
     SettingsClose,
     SettingsManual, // the book beside the x: opens the user manual in the web browser
     SettingsTab,    // b = the tab it shows: 0 VISUAL, 1 ENGINE

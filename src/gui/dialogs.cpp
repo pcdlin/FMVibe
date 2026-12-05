@@ -80,6 +80,12 @@ std::vector<View::Widget> View::settingsWidgets() const {
         list.back().disabled = !cardsTintable(); // dimmed, and the mouse passes it by
     }
     mergeButtons(list, row);
+    // ZOOM: its field, then its - and + over its ends (taking the mouse first); disabled where the host sizes the
+    // editor itself (the browser demo).
+    for (const int side : {0, -1, 1}) {
+        add(Kind::SettingsZoom, settingsZoom(panel, side), -1, side);
+        list.back().disabled = !controller_.offersZoom();
+    }
     return list;
 }
 
@@ -189,8 +195,12 @@ void View::paintSettings(Canvas &c) {
         const Rect cards = settingsCards(panel, 0);
         c.text({panel.x + 24.0f, cards.y, kSettingsLabelW, cards.h}, tr(Str::SettingsCards), kTextLabel,
                cardsTintable() ? kDim : kFaint, Align::Left, true);
-        c.text({panel.x + 24.0f, lookY + 278.0f, panel.w - 48.0f, 16.0f}, tr(Str::SettingsLookSaved), kTextLabel, kFaint,
-               Align::Left);
+        // ZOOM, faint where the host sizes the editor itself (its stepper disabled).
+        const Rect zoom = settingsZoom(panel);
+        c.text({panel.x + 24.0f, zoom.y, kSettingsLabelW, zoom.h}, tr(Str::SettingsZoom), kTextLabel,
+               controller_.offersZoom() ? kDim : kFaint, Align::Left, true);
+        c.text({panel.x + 24.0f, lookY + kSettingsLookSavedY, panel.w - 48.0f, 16.0f}, tr(Str::SettingsLookSaved),
+               kTextLabel, kFaint, Align::Left);
     }
     // The version and the license, at the bottom of either tab.
     const float footY = panel.y + kSettingsFootY;
@@ -207,6 +217,8 @@ void View::paintSettings(Canvas &c) {
         if (w.disabled)
             c.popLayer();
     }
+    if (typing_ && typing_->widget.kind == Kind::SettingsZoom) // a zoom typed, over its field
+        paintTyping(c);
 }
 
 // Save only once the patch has changed since its preset (or Init, where it saves as a new preset, as Save As does);

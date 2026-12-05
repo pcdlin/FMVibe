@@ -416,6 +416,9 @@ void Synth::prepare(double sampleRate, int capacity, int oversampling) {
     { // the DC blocker's high-pass (see DcBlocker)
         const double k = std::tan(std::numbers::pi * 5.0 / sampleRate), norm = 1.0 / (1.0 + std::sqrt(2.0) * k + k * k);
         dcCoefs_ = {norm, -2.0 * norm, norm, 2.0 * (k * k - 1.0) * norm, (1.0 - std::sqrt(2.0) * k + k * k) * norm};
+        // Its drain, exp(-(t / kDcDrain)^2) sample by sample: e^(-(2n + 1) / w^2) from the nth sample to the next.
+        const double w = kDcDrain * sampleRate;
+        dcDrains_ = {std::exp(-1.0 / (w * w)), std::exp(-2.0 / (w * w))};
     }
     ended_.clear();
     // Every note that ends in one block is reported at its end: room for a burst of them far past the voices.
@@ -1267,19 +1270,26 @@ void Synth::renderSpan(float *left, float *right, uint32_t frames, const ParamVa
             renderBlock(v, mix_[0].data(), mix_[1].data(), n, params);
             sounding = true;
         });
+        const bool dcHeard = effects_->hearsEffect();
         for (int c = 0; c < 2; ++c) {
-            if (sounding) {
-                float *out = (c == 0 ? left : right) + done;
+            float *out = (c == 0 ? left : right) + done;
+            if (sounding)
                 decimators_[c].process(mix_[c].data(), out, static_cast<int>(n));
-                // The voices' DC taken out before the effects (see DcBlocker); a block of silence clears it too.
-                if (std::all_of(out, out + n, [](float x) { return x == 0.0f; }))
-                    dcBlockers_[c] = {};
+            else
+                decimators_[c].reset();
+            // The voices' DC taken out before the effects (see DcBlocker). A block of silence clears it, at once
+            // with no effect to hear the step, else once its tail has drained.
+            DcBlocker &dc = dcBlockers_[c];
+            if (std::all_of(out, out + n, [](float x) { return x == 0.0f; })) {
+                if (!dcHeard || dc.rungOut())
+                    dc = {};
                 else
                     for (uint32_t s = 0; s < n; ++s)
-                        out[s] = dcBlockers_[c].run(out[s], dcCoefs_);
+                        out[s] = dc.drainRun(dcCoefs_, dcDrains_);
             } else {
-                decimators_[c].reset();
-                dcBlockers_[c] = {};
+                dc.drain = 0.0;
+                for (uint32_t s = 0; s < n; ++s)
+                    out[s] = dc.run(out[s], dcCoefs_);
             }
         }
         if (analyzing_)

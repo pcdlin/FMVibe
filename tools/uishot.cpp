@@ -81,6 +81,14 @@ public:
     // As the user's settings keep it: -1 until the editor sets it.
     void keysCollapsedSet(bool collapsed) override { savedKeysCollapsed = collapsed ? 1 : 0; }
     int savedKeysCollapsed = -1;
+    // As the plugin's window does, which no screen holds down here: the zoom as asked, each one counted.
+    bool offersZoom() const override { return zoomOffered; }
+    void setZoom(float zoom) override {
+        ui.zoom = zoom;
+        ++zooms;
+    }
+    bool zoomOffered = true;
+    int zooms = 0;
     void playNote(int note, bool on, int velocity) override {
         if (on) {
             lastNote = note;
@@ -4403,8 +4411,22 @@ void checkThemeContrast(const std::filesystem::path &dir, Renderer &renderer) {
                                                "scope in the header stand apart from what they sit on").c_str());
         check(white <= 6 && edge >= 30,
               ("in " + name + ", the SEQ roll's keys take the theme's keys' colors, their edge apart from the panel").c_str());
-        if (palette.flat)
+        if (palette.flat) {
             check(opLit <= 24, ("in " + name + ", an operator's page is lit in its operator's color").c_str());
+            // The hue turned a quarter of the wheel from the accent's: B's color turns as far with it.
+            model.hue = detail::hueOf(palette.accent) + 0.25;
+            model.hue -= std::floor(model.hue);
+            view.mouseMove(away, {});
+            renderer.save(view, dir / ("14y-op-color-hue-" + name + ".png"));
+            const Color turned = detail::withAccentHue(palette, model.hue).ops[1];
+            const uint32_t lit = renderer.pixel({sine.x + 3.0f, sine.center().y});
+            const int turnedLit = pixelApart(lit, turned), ownLit = pixelApart(lit, palette.ops[1]);
+            std::printf("      %s: with the hue turned, B's lit wave %d from its turned color, %d from its own\n", theme,
+                        turnedLit, ownLit);
+            check(turnedLit <= 24 && ownLit > 60,
+                  ("in " + name + ", the hue turns the operators' colors as far as the accent's").c_str());
+            model.hue = -1.0;
+        }
         if (palette.background.r + palette.background.g + palette.background.b > 1.5f) { // a light theme
             // The effects graph with nothing in it, its input loud: IN's glow, above it, tinted, not grey.
             model.ui.view = RoutingView::Fx;
@@ -18181,6 +18203,7 @@ void run(const std::filesystem::path &dir, float scale) {
     check(renderer.save(view, dir / "3c-play.png"), "render the play controls with a tooltip");
 
     // Switch filter 1 on and route A through it: A's output moves into the filter.
+    const uint32_t f1Off = tabDot(renderer, kOps); // switched off: no dot
     click(view, nodeTab(kOps));
     click(view, nodeCenter(layout, 0)); // A selected again, so the F1 tab below selects rather than switches
     view.mouseMove({400.0f, 328.0f}, {});
@@ -18203,9 +18226,11 @@ void run(const std::filesystem::path &dir, float scale) {
     check(model.value(sendIndex(0, 0)) == 1.0 && model.value(paramIndex(0, OpParam::Out)) == 0.0 &&
               model.value(f1Out) == 1.0,
           "connecting a carrier to a filter routes its output through the filter, which goes out in its place");
-    // The F1 tab then has the dot that says it goes out, in the filters' purple, as an operator's tab has.
-    check((unfed & 255) < 120 && (fed & 255) > 200 && (fed >> 8 & 255) < 170,
-          "a filter's tab shows a dot while it sounds out, as an operator's does");
+    // Once on, fed or not, the F1 tab has the dot that says it is switched on, in the filters' purple, as an
+    // operator's tab has.
+    check((f1Off & 255) < 120 && (unfed & 255) > 200 && (unfed >> 8 & 255) < 170 && (fed & 255) > 200 &&
+              (fed >> 8 & 255) < 170,
+          "a filter's tab shows a dot while it is switched on, as an operator's does");
 
     // Filter 1 in the inspector: switch types, drag the response handle to lower the cutoff.
     click(view, kF1Tab);
@@ -18593,9 +18618,10 @@ void run(const std::filesystem::path &dir, float scale) {
     click(view, nodeTab(s1));
     view.mouseMove({400.0f, 328.0f}, {});
     renderer.save(view, dir / "7a-shaper-on.png");
-    const uint32_t shaperAlone = tabDot(renderer, s1); // its tab, selected, red
-    check(model.value(paramIndex(0, ShaperParam::Enabled)) == 1.0 && layout.selectedNode == s1,
-          "the S1 tab switches shaper 1 on and shows it");
+    // Its tab, selected, red with the dot dark on it, though nothing goes in or out; S2's, off, without a dot.
+    check(model.value(paramIndex(0, ShaperParam::Enabled)) == 1.0 && layout.selectedNode == s1 &&
+              (tabDot(renderer, s1) >> 16 & 255) < 80 && !amber(tabDot(renderer, s1 + 1)),
+          "the S1 tab switches shaper 1 on and shows it, its dot saying it is on");
     drag(view, portOf(layout, 0), nodeCenter(layout, s1));
     check(model.value(shaperSendIndex(0, 0)) == 1.0, "dragging A's port onto S1 sends A into shaper 1");
     drag(view, portOf(layout, s1), nodeCenter(layout, 1));
@@ -18624,9 +18650,8 @@ void run(const std::filesystem::path &dir, float scale) {
           "a shaper's edge dragged onto itself feeds it back into itself");
     view.mouseMove({400.0f, 328.0f}, {});
     check(renderer.save(view, dir / "7b-shapers.png"), "render a shaper in the graph, and its page");
-    // Fed by A and going out, S1's tab (still selected) has the dot, dark on its red.
-    check((shaperAlone >> 16 & 255) > 150 && (tabDot(renderer, s1) >> 16 & 255) < 80,
-          "a shaper's tab shows a dot while it sounds out");
+    // Fed by A and going out, S1's tab (still selected) keeps its dot, dark on its red.
+    check((tabDot(renderer, s1) >> 16 & 255) < 80, "a shaper's tab shows a dot while it is switched on");
     click(view, kMatrixTab);
     check(renderer.save(view, dir / "7c-shapers-matrix.png"), "render the matrix with F switched off");
     model.set(shaperShaperIndex(0, 0), 0.0);
@@ -20022,6 +20047,83 @@ void run(const std::filesystem::path &dir, float scale) {
               cardsInk * 2 < handlesInk,
           "the settings dialog's CARDS is disabled and dimmed in Midnight, a click on it changing nothing");
     model.themeName = themeBefore;
+    // ZOOM, under CARDS: its + and - going through 100, 125, 150 and 200 %, doing nothing past their ends, and from
+    // a zoom between two steps (a window dragged) to the next one either way; its field taking a zoom typed (a "%"
+    // after it allowed, held to 50-300 %, text that isn't one and Escape leaving it), the dialog staying open; its
+    // tooltip under it; and in a host that sizes the editor itself, disabled. None of it touches the patch.
+    {
+        auto zoomAt = [&](int side) { return detail::settingsZoom(dialog, side).center(); };
+        auto typeZoom = [&](const char *text, bool enter = true) {
+            click(view, zoomAt(0));
+            type(view, text);
+            view.typeKey(enter ? View::Key::Enter : View::Key::Escape);
+        };
+        const bool startsAt100 = layout.zoom == 1.0f;
+        std::vector<float> ups, downs;
+        for (int i = 0; i < 4; ++i) {
+            click(view, zoomAt(1));
+            ups.push_back(layout.zoom);
+        }
+        const int zoomsAtTop = model.zooms;
+        click(view, zoomAt(1)); // at 200 %: no further
+        const bool topHeld = model.zooms == zoomsAtTop && layout.zoom == 2.0f;
+        for (int i = 0; i < 3; ++i) {
+            click(view, zoomAt(-1));
+            downs.push_back(layout.zoom);
+        }
+        click(view, zoomAt(-1)); // at 100 %: no further
+        const bool bottomHeld = model.zooms == zoomsAtTop + 3 && layout.zoom == 1.0f;
+        model.ui.zoom = 0.8f; // typed below the steps: + goes to the first one, - nowhere
+        click(view, zoomAt(-1));
+        const bool belowHeld = layout.zoom == 0.8f;
+        click(view, zoomAt(1));
+        check(startsAt100 && ups == std::vector<float>{1.25f, 1.5f, 2.0f, 2.0f} && topHeld &&
+                  downs == std::vector<float>{1.5f, 1.25f, 1.0f} && bottomHeld && belowHeld && layout.zoom == 1.0f,
+              "the settings dialog's ZOOM steps through 100, 125, 150 and 200 % by its - and +");
+        model.ui.zoom = 1.1f; // a window dragged
+        click(view, zoomAt(-1));
+        const bool downToStep = layout.zoom == 1.0f;
+        model.ui.zoom = 1.1f;
+        click(view, zoomAt(1));
+        check(downToStep && layout.zoom == 1.25f, "ZOOM's - and + take a zoom between two steps to the next one");
+        click(view, zoomAt(0));
+        type(view, "175");
+        const bool typingShot = view.typing() && renderer.save(view, dir / "14m-settings-zoom-typing.png");
+        view.typeKey(View::Key::Enter);
+        const bool typed = layout.zoom == 1.75f;
+        typeZoom("80 %");
+        const bool typedPercent = std::abs(layout.zoom - 0.8f) < 1e-6f;
+        typeZoom("500");
+        const bool heldHigh = layout.zoom == 3.0f;
+        typeZoom("10");
+        const bool heldLow = layout.zoom == 0.5f;
+        const int zoomsBefore = model.zooms;
+        typeZoom("big");
+        typeZoom("150", false);
+        check(typingShot && typed && typedPercent && heldHigh && heldLow && model.zooms == zoomsBefore &&
+                  layout.zoom == 0.5f && view.settingsShown() && !view.typing() && model.values == handlesBefore,
+              "ZOOM's field takes a zoom typed, held to 50-300 %, and leaves it at text that isn't one or Escape");
+        // Its tooltip under its field while the mouse rests on its +, as on the field (read off the rendered pixels).
+        model.ui.zoom = 1.0f;
+        const Rect field = detail::settingsZoom(dialog);
+        const Point under{field.center().x, field.bottom() + 9.0f};
+        view.mouseMove({dialog.x + 24.0f, dialog.y + 30.0f}, {});
+        renderer.save(view, dir / "14m-settings-zoom-no-tip.png");
+        const uint32_t bare = renderer.pixel(under);
+        view.mouseMove(zoomAt(0), {});
+        const bool fieldTip = renderer.save(view, dir / "14m-settings-zoom.png") && renderer.pixel(under) != bare;
+        view.mouseMove(zoomAt(1), {});
+        const bool plusTip = renderer.save(view, dir / "14m-settings-zoom-plus.png") && renderer.pixel(under) != bare;
+        check(fieldTip && plusTip, "ZOOM shows its tooltip under its field");
+        model.zoomOffered = false;
+        click(view, zoomAt(1));
+        click(view, zoomAt(0));
+        view.mouseMove(zoomAt(1), {});
+        const bool offShot = renderer.save(view, dir / "14m-settings-zoom-disabled.png");
+        check(offShot && layout.zoom == 1.0f && !view.typing() && view.settingsShown(),
+              "ZOOM is disabled where the host sizes the editor itself");
+        model.zoomOffered = true;
+    }
     click(view, closeDialog);
     view.mouseMove(kMoreButton, {});
     check(renderer.save(view, dir / "14b-settings-closed.png"), "render the overflow menu's button after the dialog closed");

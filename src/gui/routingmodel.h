@@ -39,9 +39,6 @@ public:
     bool wired(int param) const;
     // Whether the graph shows `node`'s line to OUT: it is wired, and a filter has something to put out.
     bool goesOut(int node) const;
-    // Whether `node`'s own sound reaches the output, as the dot on its tab shows: its Out is up, an operator is on, and
-    // a filter or shaper has something going into it.
-    bool soundsOut(int node) const;
     // Every route that is on kept (UiLayout::keptRoutes), so it shows even once turned down to 0 %.
     void keepRoutes();
     void disconnect(int param); // to 0 %, and its wire goes

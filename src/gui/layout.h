@@ -81,7 +81,7 @@ inline Rect nodeTabRect(int node) {
     return {kInspector.x + 16.0f + node * kNodeTabStep + group * kNodeTabGroupGap,
             kInspector.y + 0.5f * (kNodeTabBandH - 22.0f), kNodeTabStep - 1.0f, 22.0f};
 }
-// The dot in a node's tab's upper right while the node sounds out (kTabDotRadius).
+// The dot in a node's tab's upper right while the node is switched on (kTabDotRadius).
 inline Point nodeTabDot(int node) {
     const Rect r = nodeTabRect(node);
     return {r.x + r.w - 4.0f, r.y + 4.0f};
@@ -1874,6 +1874,21 @@ inline Rect settingsCards(Rect panel, int tinted) {
     constexpr float kStep = (kSettingsTrackW + 4.0f) / 3.0f;
     return {panel.x + kSettingsTrackX + tinted * kStep, panel.y + kSettingsLookY + 236.0f, kStep - 4.0f, 28.0f};
 }
+// Under them, ZOOM and its stepper's field, as wide as CARDS' two buttons, with its - and + (`side` -1 and 1) at its
+// ends (`side` 0 the field).
+constexpr float kSettingsZoomZone = 22.0f; // each end's button
+inline Rect settingsZoom(Rect panel, int side = 0) {
+    constexpr float kStep = (kSettingsTrackW + 4.0f) / 3.0f;
+    const Rect field{panel.x + kSettingsTrackX, panel.y + kSettingsLookY + 270.0f, 2.0f * kStep - 4.0f, 28.0f};
+    if (side < 0)
+        return {field.x, field.y, kSettingsZoomZone, field.h};
+    if (side > 0)
+        return {field.right() - kSettingsZoomZone, field.y, kSettingsZoomZone, field.h};
+    return field;
+}
+// Under ZOOM, the line saying the tab's settings are the user's.
+constexpr float kSettingsLookSavedY = 312.0f; // from kSettingsLookY
+static_assert(kSettingsLookY + kSettingsLookSavedY + 16.0f + 8.0f <= kSettingsFootY);
 inline Rect settingsClose(Rect panel) {
     return {panel.right() - 38.0f, panel.y + 14.0f, 24.0f, 24.0f};
 }

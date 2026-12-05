@@ -2729,7 +2729,7 @@ void View::paint(Canvas &c, Rect area) {
             paintAuxLinks(c, list, aux, hover_->a, hover_->b);
     }
     paintHoverTags(c, list);
-    if (typing_)
+    if (typing_ && typing_->widget.kind != Kind::SettingsZoom) // the settings' own over the dialog (paintSettings())
         paintTyping(c);
     for (Panel *panel : panels_) // what they show over the editor: the preset browser's info card, browser and dialogs,
         panel->paint(c);         // the MODS view's open menu
@@ -5152,6 +5152,29 @@ void View::paintWidget(Canvas &c, const Widget &w) {
         c.fillCircle({x, y}, 3.0f, kAccent);
         break;
     }
+    case Kind::SettingsZoom: {
+        // A stepper, as a param's (see paintStepper()): the zoom in its field, its unit smaller and dimmer, and its -
+        // and + over the field's ends, faint at rest, lit under the mouse, fainter still past the steps' ends.
+        const bool focused = hover_ && hover_->kind == Kind::SettingsZoom;
+        const float zoom = controller_.layout().zoom;
+        if (w.b != 0) {
+            paintStepperButton(c, w.rect.center(), w.b > 0, hovered, steppedZoom(zoom, w.b) == zoom, focused, kAccent);
+            break;
+        }
+        c.fillRect(w.rect, kDisplayColor, kRadiusControl);
+        if (outlined() || focused) // in a flat theme, as a param's stepper, outlined only under the mouse
+            c.strokeRect(w.rect, focused ? kFaint : kBorder, 1.0f, kRadiusControl);
+        if (typing_ && typing_->widget.kind == Kind::SettingsZoom)
+            break; // the field being typed in covers the number
+        const std::string number = zoomPercent(zoom);
+        const char *unit = "%";
+        const float numberW = std::ceil(c.textWidth(number, kTextBody, true));
+        const float unitW = std::ceil(c.textWidth(unit, kTextSmall)) + 2.0f;
+        const float x = std::round(w.rect.center().x - 0.5f * (numberW + unitW));
+        c.text({x, w.rect.y, numberW + 2.0f, w.rect.h}, number, kTextBody, kText, Align::Left, true);
+        c.text({x + numberW + 2.0f, w.rect.y + 1.5f, unitW, w.rect.h}, unit, kTextSmall, kDim, Align::Left);
+        break;
+    }
     case Kind::SettingsTheme: {
         // Each theme in its own colors: its panel, its name, and its operator, filter and effect colors.
         const Palette &theme = kThemes[w.b];
@@ -5670,13 +5693,7 @@ void View::paintStepper(Canvas &c, const Widget &w) {
                 continue;
             const bool end = side < 0 ? v <= def.min + 1e-9 : v >= def.max - 1e-9;
             const float bx = side < 0 ? well.x + 7.5f : well.right() - 7.5f;
-            if (under == side && !end)
-                c.fillRect({bx - 6.0f, y - 6.0f, 12.0f, 12.0f}, own.alpha(0.18f), kRadiusMark);
-            const Color ink = end              ? kFaint.alpha(focused ? 0.7f : 0.35f)
-                              : under == side ? kText
-                              : focused       ? kDim
-                                              : kDim.alpha(0.45f);
-            paintPlusMinus(c, {bx, y}, side > 0, ink, 3.0f);
+            paintStepperButton(c, {bx, y}, side > 0, under == side, end, focused, own);
         }
     }
 
@@ -5761,6 +5778,7 @@ void View::paintTooltip(Canvas &c) {
          hover_->kind != Kind::SettingsManual &&
          hover_->kind != Kind::SettingsHue && hover_->kind != Kind::SettingsGlow &&
          hover_->kind != Kind::SettingsLinks && hover_->kind != Kind::SettingsGrid &&
+         hover_->kind != Kind::SettingsZoom &&
          hover_->kind != Kind::SlotBypass && hover_->kind != Kind::MacroName &&
          hover_->kind != Kind::ModPill &&
          hover_->kind != Kind::SourcePolarity &&
@@ -5868,6 +5886,8 @@ void View::paintTooltip(Canvas &c) {
         text = tr(Str::TipSettingsLinks);
     else if (hover_->kind == Kind::SettingsGrid)
         text = tr(Str::TipSettingsGrid);
+    else if (hover_->kind == Kind::SettingsZoom) // its field's, and its - and +'s, under the field
+        text = tr(Str::TipSettingsZoom);
     else if (hover_->kind == Kind::SlotBypass)
         text = tr(mods_.slotBypassed(hover_->a, hover_->b) ? Str::TipBypassed : Str::TipBypass);
     else if (hover_->kind == Kind::SourcePolarity)
@@ -5968,8 +5988,9 @@ void View::paintTooltip(Canvas &c) {
         text = tr(Str::TipGlideAlways);
     else
         return; // a switch with nothing to say
-    // Centered under the widget (a knob's rect takes in its label).
-    detail::paintTooltip(c, hover_->rect.center().x, hover_->rect.bottom() + 6.0f, text);
+    // Centered under the widget (a knob's rect takes in its label; ZOOM's - and + under its whole field).
+    const Rect under = hover_->kind == Kind::SettingsZoom ? settingsZoom(settingsPanel(height())) : hover_->rect;
+    detail::paintTooltip(c, under.center().x, under.bottom() + 6.0f, text);
 }
 
 // The pill: in the track's color, the count of what it holds in bold; lighter under the mouse, in the accent while
@@ -6337,6 +6358,8 @@ Rect View::typingField() const {
         return {w.rect.center().x - 36.0f, w.rect.center().y - 9.0f, 72.0f, 18.0f};
     if (w.kind == Kind::TempoBox) // inside its border
         return {w.rect.x + 3.0f, w.rect.y + 2.0f, w.rect.w - 6.0f, w.rect.h - 4.0f};
+    if (w.kind == Kind::SettingsZoom) // its field between its - and +
+        return {w.rect.x + kSettingsZoomZone, w.rect.y + 3.0f, w.rect.w - 2.0f * kSettingsZoomZone, w.rect.h - 6.0f};
     return {w.rect.x - 4.0f, w.rect.y, w.rect.w + 8.0f, w.rect.h};
 }
 
@@ -7092,6 +7115,12 @@ void View::mouseDown(Point p, Modifiers mods) {
         if (!drag_.fine)
             applyDrag(p);
         break;
+    case Kind::SettingsZoom: // its - and + go through the zoom's steps, and its field takes a zoom typed
+        if (w.b == 0)
+            startTyping(w);
+        else if (const float zoom = layout.zoom, to = steppedZoom(zoom, w.b); to != zoom)
+            controller_.setZoom(to);
+        break;
     case Kind::SettingsClose:
         settingsOpen_ = false;
         hover_.reset();
@@ -7685,6 +7714,7 @@ void View::doubleClick(Point p, Modifiers mods) {
     if (hit && (hit->kind == Kind::Key || hit->kind == Kind::Octave || hit->kind == Kind::UndoButton ||
                 hit->kind == Kind::PresetStep ||
                 hit->kind == Kind::SlotBypass || hit->kind == Kind::ListStep || stepperButton(*hit, p) != 0 ||
+                (hit->kind == Kind::SettingsZoom && hit->b != 0) ||
                 shapes_.drawsStep(*hit, mods) ||
                 std::any_of(panels_.begin(), panels_.end(), [&](const Panel *panel) { return panel->doublePress(*hit); }))) {
         // Windows turns a quick second click into a double-click instead of a press:
@@ -8227,6 +8257,12 @@ void View::startTyping(const Widget &w) {
         caretTicks_ = 0;
         return;
     }
+    if (w.kind == Kind::SettingsZoom) { // the percentage, without its unit
+        const std::string zoom = zoomPercent(controller_.layout().zoom);
+        typing_ = Typing{w, zoom, zoom.size(), true};
+        caretTicks_ = 0;
+        return;
+    }
     const std::string text = shownValue(w.param, value(w.param));
     typing_ = Typing{w, text, text.size(), true};
     caretTicks_ = 0;
@@ -8457,6 +8493,24 @@ void View::endTyping(bool commit) {
             controller_.setOwnTempo(clampTempo(bpm));
         return;
     }
+    if (t.widget.kind == Kind::SettingsZoom) { // a percentage ("%" after it allowed), held to the range
+        const char *text = t.text.c_str();
+        char *end = nullptr;
+        const double percent = std::strtod(text, &end);
+        std::string rest = end;
+        std::erase(rest, ' ');
+        const float zoom = controller_.layout().zoom;
+        if (!commit || t.text.find_first_not_of(' ') == std::string::npos || t.text == zoomPercent(zoom))
+            return;
+        if (end == text || !std::isfinite(percent) || !(rest.empty() || rest == "%")) {
+            flash(trf(Str::MsgBadValue, {t.text, tr(Str::SettingsZoom)}));
+            return;
+        }
+        const float to = std::clamp(static_cast<float>(percent / 100.0), kMinZoom, kMaxZoom);
+        if (std::fabs(to - zoom) > 1e-4f)
+            controller_.setZoom(to);
+        return;
+    }
     // Spaces around it don't count. Left as it was shown, or emptied, the value stays as it is,
     // rather than being rounded to what the text says.
     const size_t first = t.text.find_first_not_of(' ');
@@ -8528,6 +8582,8 @@ CursorKind View::cursor() const {
         return listItemFits(w->param, w->b) ? CursorKind::Hand : CursorKind::Arrow;
     case Kind::SearchField: // the MODS view's filter a button until it opens (see ModsPanel)
         return CursorKind::Text;
+    case Kind::SettingsZoom: // its field types, its - and + click
+        return w->b == 0 ? CursorKind::Text : CursorKind::Hand;
     case Kind::SlotBar:
     case Kind::ModsScale:
     case Kind::DynGrip:

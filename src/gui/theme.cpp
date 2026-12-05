@@ -56,6 +56,65 @@ Color fromHsl(Hsl hsl, float alpha) {
     };
     return {channel(hsl.h + 1.0f / 3.0f), channel(hsl.h), channel(hsl.h - 1.0f / 3.0f), alpha};
 }
+
+// Björn Ottosson's Oklab, in polar form: how light a color looks, how colorful (its chroma) and its hue, 0 to 1 round
+// the wheel. Turned there, a color keeps how light and how colorful it looks, where HSL's hue swings it from glaring
+// (a yellow, a cyan) to dull (a blue).
+struct Lch {
+    float l, c, h;
+};
+float linear(float v) {
+    return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
+}
+float encoded(float v) {
+    v = std::clamp(v, 0.0f, 1.0f);
+    return v <= 0.0031308f ? 12.92f * v : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
+}
+Lch toLch(Color c) {
+    const float r = linear(c.r), g = linear(c.g), b = linear(c.b);
+    const float l = std::cbrt(0.4122214708f * r + 0.5363325363f * g + 0.0514459929f * b);
+    const float m = std::cbrt(0.2119034982f * r + 0.6806995451f * g + 0.1073969566f * b);
+    const float s = std::cbrt(0.0883024619f * r + 0.2817188376f * g + 0.6299787005f * b);
+    const float a = 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s;
+    const float bb = 0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s;
+    const float h = std::atan2(bb, a) / 6.2831853f;
+    return {0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s, std::hypot(a, bb), h - std::floor(h)};
+}
+// Linear sRGB, which may fall outside 0 to 1.
+void fromLab(float L, float a, float b, float rgb[3]) {
+    const float l = L + 0.3963377774f * a + 0.2158037573f * b, m = L - 0.1055613458f * a - 0.0638541728f * b,
+                s = L - 0.0894841775f * a - 1.2914855480f * b;
+    const float l3 = l * l * l, m3 = m * m * m, s3 = s * s * s;
+    rgb[0] = 4.0767416621f * l3 - 3.3077115913f * m3 + 0.2309699292f * s3;
+    rgb[1] = -1.2684380046f * l3 + 2.6097574011f * m3 - 0.3413193965f * s3;
+    rgb[2] = -0.0041960863f * l3 - 0.7034186147f * m3 + 1.7076147010f * s3;
+}
+// The color at `lch`, its chroma taken down as far as it must be for the screen to show it.
+Color fromLch(Lch lch, float alpha) {
+    const float a = std::cos(6.2831853f * lch.h), b = std::sin(6.2831853f * lch.h);
+    float rgb[3];
+    auto shows = [&](float chroma) {
+        fromLab(lch.l, chroma * a, chroma * b, rgb);
+        return std::all_of(rgb, rgb + 3, [](float v) { return v >= -1e-4f && v <= 1.0f + 1e-4f; });
+    };
+    float chroma = lch.c;
+    if (!shows(chroma)) {
+        float low = 0.0f, high = chroma;
+        for (int i = 0; i < 20; ++i) {
+            const float mid = 0.5f * (low + high);
+            (shows(mid) ? low : high) = mid;
+        }
+        chroma = low;
+        shows(chroma);
+    }
+    return {encoded(rgb[0]), encoded(rgb[1]), encoded(rgb[2]), alpha};
+}
+// `color` turned round Oklab's wheel by `turn`, as light and as colorful as it looks.
+Color turned(Color color, float turn) {
+    Lch lch = toLch(color);
+    lch.h += turn;
+    return fromLch(lch, color.a);
+}
 } // namespace
 
 float hueOf(Color color) {
@@ -69,15 +128,21 @@ Color withHue(Color color, float hue) {
 }
 
 Palette withAccentHue(const Palette &palette, double hue) {
-    Palette turned = palette;
+    Palette turn = palette;
     if (hue < 0.0)
-        return turned;
+        return turn;
     const Color accent = withHue(palette.accent, static_cast<float>(hue));
     const Color &first = palette.ops[0];
-    if (first.r == palette.accent.r && first.g == palette.accent.g && first.b == palette.accent.b)
-        turned.ops[0] = accent;
-    turned.accent = accent;
-    return turned;
+    if (first.r == palette.accent.r && first.g == palette.accent.g && first.b == palette.accent.b) {
+        // Operator A is the accent; the others turn round Oklab's wheel as far as the accent's hue moved there, so they
+        // keep their hues apart from it and look as light and as colorful as they did.
+        turn.ops[0] = accent;
+        const float by = toLch(accent).h - toLch(palette.accent).h;
+        for (int op = 1; op < kOps; ++op)
+            turn.ops[op] = turned(palette.ops[op], by);
+    }
+    turn.accent = accent;
+    return turn;
 }
 
 Color fxTypeColor(FxType type) {
@@ -245,6 +310,13 @@ void paintPlusMinus(Canvas &c, Point m, bool plus, Color ink, float arm) {
     c.line({m.x - arm, m.y}, {m.x + arm, m.y}, ink, 1.5f);
     if (plus)
         c.line({m.x, m.y - arm}, {m.x, m.y + arm}, ink, 1.5f);
+}
+
+void paintStepperButton(Canvas &c, Point m, bool plus, bool under, bool end, bool focused, Color color) {
+    if (under && !end)
+        c.fillRect({m.x - 6.0f, m.y - 6.0f, 12.0f, 12.0f}, color.alpha(0.18f), kRadiusMark);
+    const Color ink = end ? kFaint.alpha(focused ? 0.7f : 0.35f) : under ? kText : focused ? kDim : kDim.alpha(0.45f);
+    paintPlusMinus(c, m, plus, ink, 3.0f);
 }
 
 Color paintStepFace(Canvas &c, Rect r, bool hot) {

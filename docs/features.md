@@ -73,6 +73,7 @@ What the plugin does and how its editor works, in full. Building and installing 
     full level at once, nothing else ramping a new voice in (in the envelope's display, an
     attack's segment shrinks away below 1 ms, so a 0 ms attack is a vertical line, and a decay's or release's to half
     its shortest width), and after a 0 ms decay a changing sustain is still followed over 1 ms, so it doesn't step.
+    A decay, bent or not, ends exactly at the sustain, so one to a sustain of 0 falls silent while its key is down.
     The knob's stretch from 0 to 1 ms lies below where it used to stop, so patches saved before it (state version 3
     and earlier) keep their times, and their modulation depths on these times load scaled to swing them as far as
     before);
@@ -677,31 +678,31 @@ What the plugin does and how its editor works, in full. Building and installing 
     compressor lets go over most of a second (a quiet sine after it still about 13 dB down at 100 ms). Nothing rounds
     its top off: each stage lifts back what its anti-aliasing's average takes off the top, and the shaper effect runs
     at twice the host rate (the voices' run at their oversampling), so stacked eight high at 0 dB, quiet sines to
-    15 kHz come out within half a dB of their level. Its **Stack** (1–8, 1 to begin with), a stepper without a label
-    right of LINK under the display, the two centered together, where it shows only for the Stack curve (on a voice
-    shaper's page, left of LINK in the curve list's row, the list narrowing for it), runs that many stages in a row,
-    each driven by Drive and fed straight from the one before; Output (linked or not) and Mix come once, after the
-    last, and no DC blocker follows (the stages' high-passes keep the sound centered). As each stage's compressor
-    holds what it drives a little over the clip, each stage added squares the sound off a little more and changes it
-    less: at half drive, a sine at −6 dB comes out of two stages with its 5th harmonic some 30 dB further up than out
-    of one, and out of four and eight within 3 dB, as Serum's. Stacked high, quiet sounds come up to full level, and
-    what the high-passes still hold as a note ends, the stages after them drive on: it rings on past the note as a
-    low thump (stacked eight high at full drive, about a tenth of a second above −60 dB) before it stops (what a
-    high-pass puts out is taken 10⁻⁹ toward 0 before it is driven, so nothing far below hearing is brought up for
-    ever). The display draws the stages' curves one after another, each driven alike, without their filters and
-    compressors. The curves are anti-aliased (first-order antiderivative), each Stack stage too, and
-    the shaper effect runs every curve at twice the host rate, so high drive stays clean and a quiet sound's top comes
-    through (a 15 kHz sine within about a dB of a 1 kHz one, where the anti-aliasing's average at the host rate took
-    5 dB off it), though folding at the highest drives gets duller for it. Band-limited so, a hard curve's peaks
-    overshoot its ceiling a little, as the voices' shapers' do. Its **oversampling**, 2x (to begin with), 4x or 8x, is
-    picked in its card's right-click menu (the one in force checked; it isn't on the card): a hard-clipped C7 driven
-    18 dB keeps what isn't a harmonic about 58 dB down at 2x, 78 dB at 4x and 89 dB at 8x, for the latency of the
-    voices' oversampling's half-band stages at that factor (see Latency). Changed under sound, the shaper ducks out
-    over 3 ms, starts the new rate from silence and ducks back in. **Tone** (−100 % to +100 %, 0 to begin with) tilts
-    what goes into the curve, up to 15 dB above about 700 Hz either way, and tilts what comes out exactly the other
-    way: what the curve leaves alone comes out as it went in, while up drives the top harder (a brighter, fizzier
-    distortion on bright sounds, and a softer one on a bass, whose harmonics the tilt after takes down) and down
-    drives the lows harder. Its knob comes after Drive.
+    15 kHz come out within half a dB of their level (sixteen high, within a dB). Its **Stack** (1–16, 1 to begin
+    with; up to 0.19, 1–8), a stepper without a label right of LINK under the display, the two centered together,
+    where it shows only for the Stack curve (on a voice shaper's page, left of LINK in the curve list's row, the list
+    narrowing for it), runs that many stages in a row, each driven by Drive and fed straight from the one before;
+    Output (linked or not) and Mix come once, after the last, and no DC blocker follows (the stages' high-passes keep
+    the sound centered). As each stage's compressor holds what it drives a little over the clip, each stage added
+    squares the sound off a little more and changes it less: at half drive, a sine at −6 dB comes out of two stages
+    with its 5th harmonic some 30 dB further up than out of one, and out of four and eight within 3 dB, as Serum's.
+    Stacked high, quiet sounds come up to full level, and what the high-passes still hold as a note ends, the stages
+    after them drive on: it rings on past the note as a low thump (stacked eight high at full drive, about a tenth of
+    a second above −60 dB, sixteen high about a quarter) before it stops (what a high-pass puts out is taken 10⁻⁹
+    toward 0 before it is driven, so nothing far below hearing is brought up for ever). The display draws the stages'
+    curves one after another, each driven alike, without their filters and compressors. The curves are anti-aliased
+    (first-order antiderivative), each Stack stage too, and the shaper effect runs every curve at twice the host rate,
+    so high drive stays clean and a quiet sound's top comes through (a 15 kHz sine within about a dB of a 1 kHz one,
+    where the anti-aliasing's average at the host rate took 5 dB off it), though folding at the highest drives gets
+    duller for it. Band-limited so, a hard curve's peaks overshoot its ceiling a little, as the voices' shapers' do.
+    Its **oversampling**, 2x (to begin with), 4x or 8x, is picked in its card's right-click menu (the one in force
+    checked; it isn't on the card): a hard-clipped C7 driven 18 dB keeps what isn't a harmonic about 58 dB down at 2x,
+    78 dB at 4x and 89 dB at 8x, for the latency of the voices' oversampling's half-band stages at that factor (see
+    Latency). Changed under sound, the shaper ducks out over 3 ms, starts the new rate from silence and ducks back in.
+    **Tone** (−100 % to +100 %, 0 to begin with) tilts what goes into the curve, up to 15 dB above about 700 Hz either
+    way, and tilts what comes out exactly the other way: what the curve leaves alone comes out as it went in, while up
+    drives the top harder (a brighter, fizzier distortion on bright sounds, and a softer one on a bass, whose
+    harmonics the tilt after takes down) and down drives the lows harder. Its knob comes after Drive.
   - **Amp**: a guitar amp, then a speaker cabinet heard through a mic. **Model** picks the amp: its preamp stages
     (each a coupling high-pass, a gain, a curve with a bias whose lower side is softer, which adds even harmonics, and
     a low-pass), its tone stack and its power amp. **Clean** (one gentle stage, lots of headroom), **Blues** (two
@@ -977,8 +978,13 @@ What the plugin does and how its editor works, in full. Building and installing 
   it sounds as loud as it did. A DC blocker, a 5 Hz high-pass of two poles, takes the DC out of the voices' sum
   going into the effects: a pulse squeezed off 50 %, a Ring route at unison, strong feedback or Exp FM would
   otherwise bias the effects' compressors and drive, build up in their feedback and take headroom at the output.
-  (The effects that make DC of their own, the shapers and the amp, block it themselves.) It is cleared while no
-  voice sounds, so a choke or the last note's end is silence at once. Hosts modulate it globally, and LFOs and envelopes through the newest voice, as they
+  (The effects that make DC of their own, the shapers and the amp, block it themselves.) It is cleared once the
+  voices fall silent, so with no effect in the line a choke or the last note's end is silence at once. With an
+  effect in the line, what it holds of a note, far below hearing, drains instead: it fades out along a Gaussian
+  25 ms wide, about as long as it would take to fall by itself, and is cleared under −600 dB, where the effects can
+  rest. Stopped where it stood, an upward compressor (a three-band dynamics lifting the quiet by its Range, band
+  Gain and Output) turned that little step into a click as a note ended; left to ring out, its slow swing came out
+  of a Stack shaper after such a compressor as thumps, the Stack bringing up more of it as its compressors let go. Hosts modulate it globally, and LFOs and envelopes through the newest voice, as they
   do effect knobs), FM Amount, Pitch (±48 semitones, handy as an envelope target for drums), Pan, **Bend** Range for
   MIDI pitch bend (its knob in the header, after Pitch; a setting, which no source or host modulates), **Mod Wheel**, which moves what is assigned to it (nothing to begin with), **Pitch Bend**
   (±100 %, at rest in the middle), and **Voices**, the polyphony limit (1–512, default 16). Pitch Bend is the
@@ -1200,7 +1206,9 @@ switching one on and wiring it in is the whole job.
 The editor is drawn with Direct2D and scales freely: hosts can resize it, and it keeps its aspect ratio. A window dragged by
 its side takes its width and the height follows; dragged by its top or bottom edge, it takes its height and the width
 follows (`Editor::constrain()`: whichever side the host moved further from the editor's size). Collapsing
-the keyboard strip makes it shorter (the plugin asks the host to resize the window). It keeps
+the keyboard strip makes it shorter (the plugin asks the host to resize the window, at the width the editor is drawn at).
+No other edit asks for a size: a host's window kept at other proportions (maximized, the editor drawn centered in it)
+stays as it is (`Editor::fitLayout()`). It keeps
 its size as it is scaled on the monitor its window is on: in a host aware of each monitor's scaling, opened on (or
 moved to) one scaled otherwise than the main one, it asks the host for the size at that scaling. A size the plugin opens
 at or asks for is held within the monitor's work area: a project's or the last editor's size that no longer fits, and
@@ -1238,7 +1246,7 @@ what it started goes on.
   theme's accent along its top; the others are their names, a tab's shape
   showing faintly under the mouse. FX shows a dot in its upper right while an effect in the line is switched on,
   and Seq while the sequencer is on. Tabs mark their upper right one of two ways, alike everywhere: a filled dot
-  says what the tab shows is at work and heard (these two, and a node's tab in the inspector), and a ring, as a
+  says what the tab shows is switched on (these two, and a node's tab in the inspector), and a ring, as a
   modulated knob has, says a control on the tab, shown or hidden, is modulated (an operator page's tabs). While the full-size shape, shaper curve or partial editor has the panels, no tab
   is shown, and clicking one closes the editor (a widened LFO card's shape stays in its card).
 - **Seq** (the sequencer, see [Sound engine](#sound-engine)): its settings on a card where the inspector floats, and
@@ -2159,8 +2167,7 @@ what it started goes on.
   dimmed, and clicking one switches its operator, filter or shaper on (a node the graph shows dim only shows,
   left off); the names of switched-on ones take a little
   of their node's color. A dot in a tab's top right corner says the
-  node's own sound goes out: its Out is up and it is switched on (a filter's or shaper's only while something goes
-  into it). Clicking the
+  node is switched on, whether it goes out or not. Clicking the
   selected tab switches it off, or on again (its
   tooltip says which). Under the tabs, the page's title row: for a filter or a shaper, the node's letter, at the
   heading's size in its color, then a summary line that sums the node up in short: its type and slope, or its curve,
@@ -3025,7 +3032,7 @@ what it started goes on.
     host brought a patch that isn't a preset, since the patch they replace can't be undone back (undoing every edit
     since a preset loaded leaves it unchanged again). The project remembers which preset it was and whether it changed.
 - **Settings** (the overflow menu's last entry), in two tabs: **Visual**, the editor's look (Theme, under its heading, then
-  Hue, Glow, Lines, Grid, Handles and Cards), and **Engine**, the instance's settings (Oversampling, MPE and Tuning). The
+  Hue, Glow, Lines, Grid, Handles, Cards and Zoom), and **Engine**, the instance's settings (Oversampling, MPE and Tuning). The
   dialog opens on Visual and then on the tab shown last while the editor is open, one height for both (Engine's), the version
   and the license at the bottom of each. **Oversampling**, 1x, 2x, 4x or 8x. It is saved with the project but not
   with presets, and changing it restarts the plugin (the host deactivates and reactivates it).
@@ -3077,7 +3084,9 @@ what it started goes on.
   that name a theme no longer offered show the nearest one: Graphite and Machined as Midnight, Paper as Light.
   **Hue**, a slider under the themes along every hue, turns the theme's main color, its accent (and in Spectrum and
   Porcelain operator A's, which is the accent there), round the color wheel, as saturated and as light as the theme
-  has it: Default to begin with, the theme's own color, and its hue in degrees once one is picked. It is kept as the
+  has it; in Spectrum and Porcelain the other operators' colors turn as far round Oklab's wheel as the accent's hue
+  moved there, keeping their hues as far apart from A's and looking as light and as colorful as in the theme (their
+  chroma taken down only where the screen can't show it): Default to begin with, the theme's own color, and its hue in degrees once one is picked. It is kept as the
   theme changes, each theme taking it in its own saturation and lightness.
   **Glow**, a slider from Off to 100 % (50 % to begin with), makes the curves in the graphs (envelopes, LFOs, filter
   and effect responses) glow, drawing them a little thinner: the higher, the stronger and wider the halo. It sets the
@@ -3102,7 +3111,14 @@ what it started goes on.
   outline their cards in their colors instead, so there its name and buttons are faint and disabled, taking no
   click. All seven are yours rather than the
   project's: they are kept in `%APPDATA%\FMVibe\settings.txt`, every FMVibe editor uses them, and other open editors
-  switch along. An editor writes only what it changed into that file, leaving what another one changed meanwhile. The dialog's bottom line shows the version number and that FMVibe is released under the MIT
+  switch along. **Zoom**, under Cards, is the editor's size (`UiLayout::zoom`, 100 % the default size at the window's
+  DPI) as a stepper: its - and + go through 100, 125, 150 and 200 %, a zoom between two steps (a window dragged)
+  going to the next one either way (one typed under 100 % to 100 % by +) and each faint past its end, and a click on its number types one (a "%" after it
+  allowed; held to 50-300 %, text that isn't a zoom and Escape leaving it). The editor's window asks the host for the
+  size it takes (`Controller::setZoom()`, `Editor::setZoom()`), held within the editor's widths and the screen's work
+  area, the zoom then what that size gives; it isn't an undo step, and like a size dragged it is the size new
+  instances open at (see below). A tooltip under it says what it sets and that a click types a value. In the browser demo, whose page sizes the editor, it is
+  disabled. An editor writes only what it changed into that file, leaving what another one changed meanwhile. The dialog's bottom line shows the version number and that FMVibe is released under the MIT
   license. A book before its x (its tooltip "Open the user manual") opens the user manual online, at the address the
   README links, in the web browser (in the browser demo, a new tab), leaving the dialog open. The editor's size is kept there too (`zoom`), written when an editor you resized closes: a new instance
   opens at it, while a project that saved a size keeps its own. So is whether the keyboard strip is collapsed
@@ -3159,6 +3175,13 @@ retired fields. They are
 saved with the project and in presets like the others, the editor's sources modulate them and its history undoes
 them, but hosts can't automate them and don't record their edits: an edit of one marks the project changed
 instead.
+
+A macro given a name in the editor names its parameters hosts are given by it in place of its number: its knob
+("Bite" for "Macro 1") and its modulations' depths and Amounts ("Bite Amount 3"), their module staying "Macros/Macro
+1". Whenever the names change (a rename, its undo, a preset or a project loaded), the host is told to read the names
+again, from the main thread: CLAP's params rescan with `CLAP_PARAM_RESCAN_INFO`, VST3's
+`restartComponent(kParamTitlesChanged)` (`PluginCore::sectionsChanged()`, `hostParamName()` in `src/params.h`). The
+ids stay, so automation stays on its parameter; a macro whose name is emptied goes back to its number.
 
 What the VST3 plugin does its own way:
 

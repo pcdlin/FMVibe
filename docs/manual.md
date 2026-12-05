@@ -123,14 +123,15 @@ From top to bottom, the plugin window has:
 - The **modulation panel**: the source cards.
 - The **keyboard strip**: macros, the note and velocity sources, the pitch and mod wheels and a six-octave keyboard.
 
-The plugin window can be resized from any edge or corner and keeps its aspect ratio. New instances open at the size
-you last used, scaled down if it doesn't fit the screen. Collapsing the keyboard strip to its title row makes the
+The plugin window can be resized from any edge or corner and keeps its aspect ratio, or set to a size with **Zoom** in
+the settings (see [Settings](#15-settings)). New instances open at the size you last used, scaled down if it doesn't
+fit the screen. Collapsing the keyboard strip to its title row makes the
 window shorter.
 
 Tabs use two small marks in their top-right corner, with the same meaning everywhere:
 
-- A **filled dot** means what the tab shows is on and you hear it: FX while an effect is switched on, Seq while the
-  sequencer is on, and a node's tab in the inspector while the node is sent to the output.
+- A **filled dot** means what the tab shows is switched on: FX while an effect is switched on, Seq while the
+  sequencer is on, and a node's tab in the inspector while the node is switched on.
 - A **ring** means a control on that tab is being modulated, like the ring on a modulated knob. It shows whether
   the tab is open or not, so you can spot modulation on a tab you aren't looking at.
 
@@ -201,7 +202,7 @@ The inspector has a tab for each node: operators A–F, filters F1 and F2, and s
   is only shown, and stays off.
 - Clicking the selected tab switches its node off, or on again. The power switch on the page's title line does the
   same.
-- A dot in a tab's corner means the node is sent to the output (see [the tabs' marks](#4-the-plugin-window-at-a-glance)).
+- A dot in a tab's corner means the node is switched on (see [the tabs' marks](#4-the-plugin-window-at-a-glance)).
 
 Under the tabs, the page title shows the node's letter. On a filter's or shaper's page a **summary line** follows it:
 its type or curve, what feeds it and where it goes. On an operator's page, the **source list** takes the summary's
@@ -725,7 +726,7 @@ effect.
 - **Drive** (0–36 dB), **Output** and **Mix**.
 - **Link** (on by default): lowers the output as the drive rises, so Drive changes the tone more than the level.
 - **Symmetric** (Custom only).
-- **Stack** (Stack only): the number left of Link, 1–8 stages. Click its − or +, or drag the number up or down.
+- **Stack** (Stack only): the number left of Link, 1–16 stages. Click its − or +, or drag the number up or down.
 
 The page shows the transfer curve. A Custom curve can be drawn right there, or in the larger curve editor opened with
 the **pencil** button (see [Shape editors](#shape-editors)). Under the curve is the shaper's **I/O** list, the same
@@ -930,7 +931,9 @@ The eight macros sit in the keyboard strip, each a knob (0–100 %) with a color
 
 - A macro moves its targets for every voice and the effects alike. Hosts can automate macros, which makes them the
   main way to give a DAW control over the sound.
-- **Rename** a macro by double-clicking its name.
+- **Rename** a macro by double-clicking its name. Your host shows the macro's parameters under that name too
+  ("Bite" and "Bite Amount 3" in place of "Macro 1" and "Macro 1 Amount 3"), so automation lanes and remote control
+  pages carry it.
 - Right-click the knob, handle or name to make it **Unipolar** or **Bipolar** (the handle's and name's menus also
   clear its targets). A bipolar macro moves nothing at 50 %; double-clicking its knob returns it there.
 - A macro's **knob is itself a target**: other sources, including other macros, can modulate it. A macro cannot
@@ -1166,7 +1169,7 @@ A waveshaper for saturation and distortion.
   - **Gentle**: very soft, never quite reaching full level.
   - **Sine Fold** and **Fold**: what exceeds full level folds back, smoothly or in straight lines.
   - **Stack**: an overdrive stage with a compressor before its clip, so notes punch at their start and then settle.
-    The number beside Link (1–8) chains that many stages: each one added squares the sound off a little more.
+    The number beside Link (1–16) chains that many stages: each one added squares the sound off a little more.
     Stacked high, quiet sounds come up to full level, and the low end rings on briefly after a note. Click its − or
     +, or drag its number up or down.
   - **Custom**: a curve you draw, from the quietest input to the loudest. Edit it on the card or open the large
@@ -1778,13 +1781,16 @@ your web browser. The dialog has two tabs: **Visual** and **Engine**.
 
 - **Theme**: **Spectrum** (deep indigo, default), **Porcelain** (Spectrum's light counterpart), **Midnight** or
   **Light**.
-- **Hue**: rotates the theme's accent color around the color wheel (Default keeps the theme's own).
+- **Hue**: rotates the theme's accent color around the color wheel (Default keeps the theme's own). In Spectrum and
+  Porcelain, the operators' colors rotate with it.
 - **Glow**: how strongly curves, sounding nodes and the effects graph glow (Off to 100 %, 50 % by default).
 - **Lines**: how strongly the dashed lines from a source's handle to its targets are drawn (75 % by default).
 - **Grid**: how strongly the sequencer's grid lines are drawn (50 % by default).
 - **Handles**: the size of the depth handles: Small (default), Medium or Large.
 - **Cards**: **Plain** (default) or **Tinted**. Tinted gives each effect and source card a faint wash of its own
   color in Spectrum and Porcelain. Midnight and Light outline their cards in color instead, so it is greyed out there.
+- **Zoom**: the editor's size. **-** and **+** step through 100, 125, 150 and 200 %. Click the number to type any
+  size from 50 to 300 %. New instances open at the size you set last. Not available in the browser demo.
 
 **Engine**: instance settings, saved with your project but not with presets:
 

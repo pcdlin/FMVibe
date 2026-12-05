@@ -230,7 +230,9 @@ the plain CMake commands and installing into a host are in the [README](README.m
   the roll, though the thread's own idea of Ctrl is up (as while the host has the keyboard); that with nothing
   sounding processing sleeps, but not while the
   editor shows a free LFO running (the plugin asking the host to process again as one comes on); that a new editor,
-  and one at a saved zoom 3, opens within the screen's work area, and folding the keyboard asks for sizes within it;
+  and one at a saved zoom 3, opens within the screen's work area, and folding the keyboard asks for sizes within it; that a window the host
+  widened past the editor's proportions is left as it is by a state with the same layout, and the fold there asks for
+  the size at the width the editor is drawn at;
   and that an editor
   sized at the system's DPI and given a window
   at another (one not DPI aware) asks the host for the size at the window's, its zoom kept (at the same DPI, for
@@ -244,7 +246,9 @@ the plain CMake commands and installing into a host are in the [README](README.m
   by as much as the range shrank, a version 7 state's chain order loading as the effects graph's line (a version
   8 state's retired one doing nothing, its places putting the effects in order), a layout as large as one gets among them (and one of NaNs,
   which loads as the defaults), a slot's aux keeping its source by the number it is stored by (a version 15 state's
-  Macro 1 and operator A, and the 17th place, each saved back as it was), and checks that
+  Macro 1 and operator A, and the 17th place, each saved back as it was), a state naming a macro naming its knob and
+  its slots' depths by it (an info rescan from the main-thread callback, none for the same names) and by its number
+  once unnamed, and checks that
   every remote control page has an id of its own, a source in the last place given its page. It also reports CPU cost: on the development machine, 16 voices × 6
   operators take about 13 % of one core at the default 2x oversampling and about 30 % with every operator at 8
   unison copies (the smoke test prints the figures). Time a change to the voices' loop in this build, with one copy
@@ -349,12 +353,13 @@ the plain CMake commands and installing into a host are in the [README](README.m
     most of a second (a quiet sine after it 10 to 16 dB down at 100 ms, at its level by 1 s); the harmonics far apart
     from one stage to two and within 3 dB from four to eight; a stack of three playing as three shapers of one stage
     in a row (far nearer them than one stage), one stage passing a quiet sine at its level, a stack of
-    eight passing quiet sines from 1 to 15 kHz within a dB (no low-pass, the top lifted back), a stack of
-    eight at full drive ringing on past a note longer than one stage does and then stopping (the effects too), and
-    thumping far more between 10 and 60 Hz after the note, the stack turned up and down under a note in single frames
-    staying finite and within the curve's reach, a shaper effect switched from Soft to Stack and back under a quiet
+    eight and of sixteen passing quiet sines from 1 to 15 kHz within a dB (no low-pass, the top lifted back), a stack
+    of eight at full drive ringing on past a note longer than one stage does and then stopping (the effects too), as
+    one of sixteen does, and
+    thumping far more between 10 and 60 Hz after the note, the stack turned up to sixteen and down under a note in single
+    frames staying finite and within the curve's reach, a shaper effect switched from Soft to Stack and back under a quiet
     sine crossfading rather than clicking (no sample stepping further than the sine's own do), and a voice's shaper
-    stacked eight high ending with its voice;
+    stacked sixteen high ending with its voice;
   - a drawn shaper curve's points moved gliding in rather than clicking, in whole blocks and in single frames, and
     dragged up and down putting out no DC, made symmetric too;
   - a quiet, slow sine through a drawn shaper curve coming out as drawn (a few samples late, for the shaper's twice
@@ -406,7 +411,10 @@ the plain CMake commands and installing into a host are in the [README](README.m
   - the mod wheel leaving the FM alone until it is assigned, and the output meter's peaks, fall and clip light;
   - the DC blocker before the effects: a squeezed square coming out with no DC, a Ring route at unison going into
     a hard shaper as its octave alone (clipped evenly, no 4th harmonic), and the output exactly silent once the
-    note has rung out, the effects resting;
+    note has rung out, the effects resting; and a squeezed square's decay through a three-band dynamics lifting the
+    quiet by all it can stepping nowhere once it is over (the blocker's tail draining rather than cut off where it
+    stood), and through it into a Stack shaper of eight stages not coming back up once under -120 dB (where the tail
+    rung out came up as thumps), the effects resting after;
   - an operator's output as a source: one at 5 Hz swinging its target both ways, one at 12 kHz moving it every
     sample rather than averaging away, unipolar taking its target one way, silent or switched off moving nothing, and
     silent as an aux scaling its modulation to nothing;
@@ -443,7 +451,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
     finite; host modulation of a macro, the mod wheel, the note source's depth and velocity's
     moving their targets; a comb never reading past its line; a voice's right channel coming back from mono where
     the left is;
-    an envelope's curve bent again after a straight stretch carrying on along it; and a 0 ms attack, decay and
+    an envelope's curve bent again after a straight stretch carrying on along it, and a decay ending exactly at its
+    sustain, bent either way, at the voices' rates; and a 0 ms attack, decay and
     release taking a sample each, a 0.5 ms and a 1 ms attack their time, a sustain change after a 0 ms decay still
     smoothed, and a voice with a 0 ms attack at full level from its first sample;
   - a Custom wave playing the partials drawn, taken up as it is picked and changed partial by partial as it plays;
@@ -615,12 +624,13 @@ the plain CMake commands and installing into a host are in the [README](README.m
     with and without one at once, and with none while MPE is on; and in Key, the sequencer still taking an unmapped
     key, its notes tuned and asked on the first channel;
   - the patch's own tuning (`src/tuningfile.h`): a Scala scale's cents, ratios and whole numbers read, too many notes
-    and text that isn't one refused; its table playing a 12-TET scale as 12-TET and 19-EDO from middle C, a keyboard
-    mapping's reference key at its frequency, its x keys unmapped and its entries repeating by its octave (missing
-    entries refused), an AnaMark tuning's keys at their exact cents and Ableton's reference pitch tuning the scale;
-    through the synth, an A4 a .tun puts a quarter tone up playing there, over a stand-in for MTS SysEx and under one
-    for a master, and a key its mapping leaves unmapped playing nothing; and a sparse patch keeping the tuning and its
-    files' names.
+    and text that isn't one refused; under a locale writing a decimal comma (where one is installed), the files'
+    numbers (a scale's cents, a mapping's and AnaMark's frequencies, Ableton's reference pitch) read as written; its
+    table playing a 12-TET scale as 12-TET and 19-EDO from middle C, a keyboard mapping's reference key at its
+    frequency, its x keys unmapped and its entries repeating by its octave (missing entries refused), an AnaMark
+    tuning's keys at their exact cents and Ableton's reference pitch tuning the scale; through the synth, an A4 a .tun
+    puts a quarter tone up playing there, over a stand-in for MTS SysEx and under one for a master, and a key its
+    mapping leaves unmapped playing nothing; and a sparse patch keeping the tuning and its files' names.
 - **UI snapshots** (`tools/uishot.cpp`): renders the editor offscreen to PNGs in `build\<config>\ui-shots`, in Midnight,
   the theme its pixel checks were written in, but for the checks and examples that pick another (the README's
   screenshots in Spectrum). On the way it replays drags and clicks:
@@ -816,7 +826,7 @@ the plain CMake commands and installing into a host are in the [README](README.m
     (read off the rendered pixels);
   - the matrix's cells keeping their width-to-height ratio, the mouse finding a cell across its width and not in the
     gap after it, and the cells and legend staying inside the panel (read off the rendered pixels);
-  - the dot on a filter's and a shaper's tab while it sounds out, the output meter and its clip light, and the
+  - the dot on a filter's and a shaper's tab while it is switched on, the output meter and its clip light, and the
     output scope beside it, empty with nothing captured and drawing a span at its peak (read off the rendered
     pixels), its height easing down to a quieter span, and its spans too small to draw painting nothing again;
   - with no note playing, Volume's knob showing the last voice's modulation while the effects ring out, and not
@@ -989,7 +999,7 @@ the plain CMake commands and installing into a host are in the [README](README.m
     pixels; the sources' closing
     at a click around it, and shutting for good as the SEQ view covers their panel), and the arrow between two effects adding one there;
   - picking the oversampling, MPE and its bend range (leaving the patch alone), the theme (Spectrum, the default, and Porcelain first in its list), Cards' Plain | Tinted (disabled in Midnight) and the depth handles'
-    size (drawn bigger at each, read off the rendered pixels), and dragging the hue slider (the accent taking its hue, read off the rendered pixels), the glow slider, the lines slider (a source's dashed line drawn as strongly as it says, and not at all when off, read off the rendered pixels) and the grid slider, a double-click putting each back where it starts and each showing its tooltip under it while the mouse rests on it and not while it is dragged (read off the rendered pixels), in the settings dialog (with the editor rendered in each theme, and glowing), opening on its Visual tab (a THEME heading over the themes), its Engine tab showing the oversampling and MPE in its place, back on Visual a click where a bend range was picking nothing (the tab's accent under it, read off the rendered pixels), the tab shown kept as the dialog closes and opens again, its book opening the user manual and
+    size (drawn bigger at each, read off the rendered pixels), and dragging the hue slider (the accent taking its hue, read off the rendered pixels), the glow slider, the lines slider (a source's dashed line drawn as strongly as it says, and not at all when off, read off the rendered pixels) and the grid slider, a double-click putting each back where it starts and each showing its tooltip under it while the mouse rests on it and not while it is dragged (read off the rendered pixels), ZOOM's - and + stepping through 100, 125, 150 and 200 % (from a zoom between two, or one under them, to the next) and its field taking a zoom typed (held to 50-300 %, text that isn't one and Escape leaving it), its tooltip under it, disabled where the host sizes the editor itself, in the settings dialog (with the editor rendered in each theme, and glowing), opening on its Visual tab (a THEME heading over the themes), its Engine tab showing the oversampling and MPE in its place, back on Visual a click where a bend range was picking nothing (the tab's accent under it, read off the rendered pixels), the tab shown kept as the dialog closes and opens again, its book opening the user manual and
     leaving it open, closing it with its x
     or a click around it, and the wheel scrolling nothing behind it;
   - the settings' TUNING, on the Engine tab: its Off | On and Note On | Continuous setting MTS-ESP and its retuning,
@@ -1334,8 +1344,9 @@ the plain CMake commands and installing into a host are in the [README](README.m
     `setActive()` out of memory answering `kOutOfMemory` and going through once there is room;
   - the state: the CLAP plugin's bytes, through a stream that moves 5 bytes at a time, the controller's own state
     empty, a value from the host taken while not processing, loading bringing the saved value back and having the
-    host read the values again, a foreign blob refused, and a state with a table of its own playing it and
-    getState() giving it back as setState() took it;
+    host read the values again, a macro's name in a state naming its params (`kParamTitlesChanged`) and its number
+    once it has none, a foreign blob refused, and a state with a table of its own playing it and getState() giving it
+    back as setState() took it;
   - the editor in a hidden host window: one at a time, resized keeping its aspect ratio, a preset loaded by the
     preset bar's arrow with no edits (kParamValuesChanged and the project marked changed instead), the Volume knob dragged
     (beginEdit, performEdit, endEdit, and an older value the host hands back right after not taken), a state with
@@ -1877,7 +1888,9 @@ itself.
   feedback's route modes and the retired fields), the operators' Table and Sample (wiring, as a slot's target is), every slot's target, aux, curve and bypass, the effect slots'
   fields, the effects graph (its splits, joins and wires), the source places' own fields (a place's slot
   depths are listed, whatever it holds) and the sequencer's root, scale, patterns' lengths and loops, notes, their bends and curves. Nothing hosts
-  see changes with an effect's or a source's type: the CLAP and VST3 plugins hide none of their params. The remote
+  see changes with an effect's or a source's type: the CLAP and VST3 plugins hide none of their params. A macro's
+  name from the editor names its listed params in place of its number (`hostParamName()`), hosts told as it changes
+  (CLAP's info rescan, VST3's `kParamTitlesChanged`). The remote
   pages follow the sources and the operators switched fixed. CLAP's `count()`/`get_info()` and VST3's
   `getParameterCount()`/`getParameterInfo()` index that list; a value sent for any known id is still taken. The
   state, presets, undo and the editor's modulation cover every param. The core tells hosts of edits to listed ones
@@ -2025,8 +2038,8 @@ itself.
   thread, and the audio thread may ask for, goes through a message-only window there (on Linux, a pipe the host's
   run loop watches: the view's frame's, else the one the host application offers as `initialize()`'s context, else,
   with neither, a thread of the plugin's own, which takes a lock the host's main-thread calls take too, so it never
-  runs beside them, and calls `restartComponent()` without it). Each voice takes about 86 KB at 48 kHz, mostly the two comb filters' delay lines, which grow with the oversampling: at the default
-  2x, about 125 KB, so 512 voices reserve about 64 MB. Voices isn't automatable for the same reason. The comb lines,
+  runs beside them, and calls `restartComponent()` without it). Each voice takes about 89 KB at 48 kHz, mostly the two comb filters' delay lines, which grow with the oversampling: at the default
+  2x, about 128 KB, so 512 voices reserve about 64 MB. Voices isn't automatable for the same reason. The comb lines,
   and the effects' delay lines (every slot has every type's, a few MB a slot), are `ZeroBuffer`s
   (`src/zerobuffer.h`): pages Windows hands out as zeros once they are first written (on Linux, `calloc()`'s, whose
   large blocks glibc maps as zero pages too), so the lines no voice or effect uses take address space, not memory, and

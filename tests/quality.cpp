@@ -22,10 +22,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <clocale>
 #include <cmath>
 #include <complex>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -3588,6 +3590,30 @@ void noteAndVoiceChecks() {
               "an envelope's curve bent again after a straight stretch carries on along it");
     }
     {
+        // A decay ends exactly at its sustain, bent either way, short and long, at the rates the voices run at: a bent
+        // one stepping its curve along by a multiply ended up to 6e-11 over it, and a sustain of 0 missed so kept a
+        // held voice from falling silent, which the effects wait for (see Synth::DcBlocker).
+        int missed = 0, cases = 0;
+        double worst = 0.0;
+        for (const double rate : {kSampleRate, 2.0 * kSampleRate, 4.0 * kSampleRate})
+            for (const double seconds : {0.003, 0.01, 0.25, 1.0, 3.7})
+                for (const double curve : {-1.0, -0.5, 0.0, 0.136, 0.5, 1.0})
+                    for (const double sustain : {0.0, 0.3}) {
+                        const EnvRates r =
+                            envRates(kMinEnvNorm, 0.0, normFromTime(seconds), sustain, 0.5, 0.0, curve, 0.5, rate);
+                        Envelope env;
+                        env.start();
+                        for (int i = 0, n = static_cast<int>(seconds * rate) + 100; i < n; ++i)
+                            env.next(r);
+                        ++cases;
+                        if (env.level() != sustain)
+                            ++missed;
+                        worst = std::max(worst, std::abs(env.level() - sustain));
+                    }
+        std::printf("      decays ending off their sustain: %d of %d (by %.3g at most)\n", missed, cases, worst);
+        check(missed == 0, "an envelope's decay ends exactly at its sustain, bent either way");
+    }
+    {
         // An envelope's attack, decay and release at 0 ms take a sample each, bent or straight, and times between 0
         // and 1 ms (below norm 0, which stays 1 ms) as long as they say; after a 0 ms decay a sustain change is still
         // followed over a millisecond, not in a step, and a release from there ends at once.
@@ -6536,32 +6562,40 @@ void stackChecks() {
     }
     {
         // No low-pass: stacked eight high at 0 dB, quiet sines from 1 to 15 kHz come out within a dB of their level
-        // (at twice the rate, each stage lifting back what its anti-aliasing takes off the top).
-        std::printf("      stacked 8 high, quiet sines:");
-        double worst = 0.0;
-        for (double hz : {1000.0, 5000.0, 10000.0, 15000.0}) {
-            std::vector<float> quiet(static_cast<size_t>(kSampleRate / 4));
-            for (size_t i = 0; i < quiet.size(); ++i)
-                quiet[i] = static_cast<float>(0.01 * std::sin(2.0 * std::numbers::pi * hz * i / kSampleRate));
-            const std::vector<float> passed = throughEffects(stackParams(1, 8, 0.0), quiet);
-            double inSq = 0.0, outSq = 0.0;
-            for (size_t i = 4800; i < quiet.size(); ++i) {
-                inSq += static_cast<double>(quiet[i]) * quiet[i];
-                outSq += static_cast<double>(passed[i]) * passed[i];
+        // (at twice the rate, each stage lifting back what its anti-aliasing takes off the top), and so do they
+        // stacked as high as it goes.
+        auto worstOff = [&](int stack) {
+            std::printf("      stacked %d high, quiet sines:", stack);
+            double worst = 0.0;
+            for (double hz : {1000.0, 5000.0, 10000.0, 15000.0}) {
+                std::vector<float> quiet(static_cast<size_t>(kSampleRate / 4));
+                for (size_t i = 0; i < quiet.size(); ++i)
+                    quiet[i] = static_cast<float>(0.01 * std::sin(2.0 * std::numbers::pi * hz * i / kSampleRate));
+                const std::vector<float> passed = throughEffects(stackParams(1, stack, 0.0), quiet);
+                double inSq = 0.0, outSq = 0.0;
+                for (size_t i = 4800; i < quiet.size(); ++i) {
+                    inSq += static_cast<double>(quiet[i]) * quiet[i];
+                    outSq += static_cast<double>(passed[i]) * passed[i];
+                }
+                const double db = 10.0 * std::log10(outSq / inSq);
+                worst = std::max(worst, std::abs(db));
+                std::printf(" %.0f kHz %+.2f dB", hz / 1000.0, db);
             }
-            const double db = 10.0 * std::log10(outSq / inSq);
-            worst = std::max(worst, std::abs(db));
-            std::printf(" %.0f kHz %+.2f dB", hz / 1000.0, db);
-        }
-        std::printf("\n");
-        check(worst < 1.0, "a Stack curve keeps its top: quiet sines to 15 kHz within a dB, stacked 8 high");
+            std::printf("\n");
+            return worst;
+        };
+        const double worst8 = worstOff(8), worstAll = worstOff(kMaxShaperStack);
+        check(worst8 < 1.0 && worstAll < 1.0,
+              "a Stack curve keeps its top: quiet sines to 15 kHz within a dB, stacked 8 and 16 high");
     }
     {
         // Stacked eight high and fully driven, what the stages' high-passes still hold as the note ends is driven on
-        // by the stages after them: it rings on a moment past the note, further than a single stage, then stops.
-        bool ringing8 = true, ringing1 = true;
+        // by the stages after them: it rings on a moment past the note, further than a single stage, then stops; and
+        // so it does stacked as high as it goes.
+        bool ringing8 = true, ringing1 = true, ringingAll = true;
         const std::vector<float> eight = throughEffects(stackParams(1, 8, 36.0), tone, &ringing8);
         const std::vector<float> one = throughEffects(stackParams(1, 1, 36.0), tone, &ringing1);
+        const std::vector<float> all = throughEffects(stackParams(1, kMaxShaperStack, 36.0), tone, &ringingAll);
         const size_t end = held + release, ms = static_cast<size_t>(kSampleRate / 1000.0);
         auto lastHeard = [&](const std::vector<float> &x) { // ms after the note's end it last came over -60 dB
             size_t last = end;
@@ -6570,27 +6604,32 @@ void stackChecks() {
                     last = i;
             return static_cast<double>(last - end) / ms;
         };
-        const double heard8 = lastHeard(eight), heard1 = lastHeard(one);
+        const double heard8 = lastHeard(eight), heard1 = lastHeard(one), heardAll = lastHeard(all);
         const float after8 = peakIn(eight, end + 1000 * ms, eight.size());
         const float after1 = peakIn(one, end + 1000 * ms, one.size());
-        std::printf("      after the note, over -60 dB for %.0f ms stacked 8 high, %.0f ms with one stage; a second "
-                    "on %.1e and %.1e, %s\n",
-                    heard8, heard1, after8, after1, ringing8 || ringing1 ? "still running" : "stopped");
+        const float afterAll = peakIn(all, end + 1000 * ms, all.size());
+        std::printf("      after the note, over -60 dB for %.0f ms stacked 8 high, %.0f ms with one stage, %.0f ms "
+                    "stacked %d high; a second on %.1e, %.1e and %.1e, %s\n",
+                    heard8, heard1, heardAll, kMaxShaperStack, after8, after1, afterAll,
+                    ringing8 || ringing1 || ringingAll ? "still running" : "stopped");
         check(heard8 > 20.0 && heard8 > 2.0 * heard1 && heard8 < 1000.0 && after8 < 1e-6f && after1 < 1e-6f &&
                   !ringing8 && !ringing1,
               "a Stack curve stacked high rings on past the note, longer than one stage, then stops");
+        check(std::isfinite(afterAll) && heardAll < 1000.0 && afterAll < 1e-6f && !ringingAll,
+              "a Stack curve stacked 16 high at full drive rings out and stops");
     }
     {
-        // The stack turned from 1 up to 8 and back down under the tone, in single frames: nothing louder than full
-        // scale, nothing that isn't a number.
+        // The stack turned from 1 up as high as it goes and back down under the tone, in single frames: nothing louder
+        // than full scale, nothing that isn't a number.
+        constexpr double kUp = kMaxShaperStack - 1.0;
         const std::vector<float> moved =
             throughEffects(stackParams(1, 1, 24.0), tone, 1, [&](ParamValues &p, size_t t) {
                 const double along = static_cast<double>(t) / static_cast<double>(held);
-                p[paramIndex(0, FxParam::ShaperStack)] = along < 1.0 ? 1.0 + 7.0 * (1.0 - std::abs(2.0 * along - 1.0))
+                p[paramIndex(0, FxParam::ShaperStack)] = along < 1.0 ? 1.0 + kUp * (1.0 - std::abs(2.0 * along - 1.0))
                                                                      : 1.0;
             });
         const float peak = peakIn(moved, 0, moved.size());
-        std::printf("      the stack moved from 1 to 8 and back under a note: peak %.4f\n", peak);
+        std::printf("      the stack moved from 1 to %d and back under a note: peak %.4f\n", kMaxShaperStack, peak);
         check(peak <= 2.0f, "a Stack curve's stack moved under a note stays finite, within the curve's reach");
     }
     {
@@ -6659,12 +6698,12 @@ void stackChecks() {
         check(eight > 3.0 * one && eight > 0.2,"a Stack curve stacked high thumps its low end after the note");
     }
     {
-        // A voice's shaper, the Stack curve stacked eight high at full drive, the operator heard only through it: the
-        // voice rings on, and ends once the stages have rung out.
+        // A voice's shaper, the Stack curve stacked as high as it goes at full drive, the operator heard only through
+        // it: the voice rings on, and ends once the stages have rung out.
         Engine e(2);
         e.p[paramIndex(0, ShaperParam::Enabled)] = 1.0;
         e.p[paramIndex(0, ShaperParam::Mode)] = static_cast<double>(ClipMode::Stack);
-        e.p[paramIndex(0, ShaperParam::Stack)] = 8.0;
+        e.p[paramIndex(0, ShaperParam::Stack)] = kMaxShaperStack;
         e.p[paramIndex(0, ShaperParam::Drive)] = 36.0;
         e.p[paramIndex(0, ShaperParam::Out)] = 1.0;
         e.p[shaperSendIndex(0, 0)] = 0.5;
@@ -6675,8 +6714,8 @@ void stackChecks() {
         const float notePeak = peakIn(note, 4800, note.size());
         e.noteOff(45);
         const std::vector<float> after = e.render(static_cast<size_t>(3.0 * kSampleRate));
-        std::printf("      a voice's shaper stacked 8 high: peak %.3f, %d voice(s) left 3 s after its release\n",
-                    notePeak, e.synth().activeVoiceCount());
+        std::printf("      a voice's shaper stacked %d high: peak %.3f, %d voice(s) left 3 s after its release\n",
+                    kMaxShaperStack, notePeak, e.synth().activeVoiceCount());
         check(notePeak > 0.3f && std::isfinite(peakIn(after, 0, after.size())) && e.synth().activeVoiceCount() == 0,
               "a voice's Stack curve sounds stacked high, and the voice ends once it has rung out");
     }
@@ -9144,7 +9183,9 @@ void dx7Checks() {
 // --- DC: the voices' sum going into the effects has its DC taken out. A square squeezed to a narrow pulse comes
 // out with none; a Ring route at unison (a sine squared: DC and the octave) goes into a hard shaper as the octave
 // alone, clipped evenly (no 4th harmonic of the note), not lifted onto one side of the curve; and the output falls
-// silent, exactly, once the note has rung out, so the effects can rest.
+// silent, exactly, once the note has rung out, so the effects can rest; with an effect in the line, the blocker's tail
+// draining first rather than stopping as the voice ends (which an upward compressor lifted into a click) or ringing
+// out (which a Stack behind one brought up into thumps).
 void dcChecks() {
     {
         Engine e(2);
@@ -9193,6 +9234,91 @@ void dcChecks() {
         const bool silent = std::all_of(left.begin(), left.end(), [](float x) { return x == 0.0f; }) &&
                             std::all_of(right.begin(), right.end(), [](float x) { return x == 0.0f; });
         check(silent && !e.synth().effectsRinging(), "the DC blocker leaves silence once the note ends, and the effects rest");
+    }
+    // A squeezed square decaying away, through a three-band dynamics lifting the quiet by all it can (Range 36 dB, each
+    // band's Gain 12 and Output 24), alone and then into a Stack shaper of eight stages at 19 dB, which brings up what
+    // is quieter still the more its compressors let go of the note. What the DC blocker holds of the square's DC, far
+    // under hearing, drains after the decay: stopping where it stood, the lift made a click as loud as the note's end;
+    // ringing out, its slow swing came out of the Stack as thumps, long after the decay. Against the note's peak, once
+    // the decay is over (the key let go later): the largest step from one sample to the next, through the dynamics
+    // alone; and through both, how far the output comes back up, in 5 ms, once it has been under -120 dB. Then
+    // silence, the effects resting, once the tail is under the blocker's floor.
+    for (const bool stack : {false, true}) {
+        Engine e(2);
+        e.p[paramIndex(0, OpParam::Wave)] = static_cast<double>(OpWave::Square);
+        e.p[paramIndex(0, OpParam::Warp)] = static_cast<double>(OpWarp::Squeeze);
+        e.p[paramIndex(0, OpParam::WarpAmount)] = 0.8;
+        e.p[paramIndex(0, OpParam::Decay)] = normFromTime(0.25);
+        e.p[paramIndex(0, OpParam::Sustain)] = 0.0;
+        e.p[paramIndex(0, FxParam::Type)] = static_cast<double>(FxType::MultiDyn);
+        for (int band = 0; band < kMcBands; ++band) {
+            e.p[mdDownIndex(0, band)] = normFromDynRatio(1.0);
+            e.p[mdUpIndex(0, band)] = normFromDynRatio(20.0);
+            e.p[mdBelowIndex(0, band)] = -20.0;
+            e.p[mdGainIndex(0, band)] = 12.0;
+        }
+        e.p[paramIndex(0, FxParam::MdRange)] = 36.0;
+        e.p[paramIndex(0, FxParam::MdOutput)] = 24.0;
+        if (stack) {
+            e.p[paramIndex(1, FxParam::Type)] = static_cast<double>(FxType::Shaper);
+            e.p[paramIndex(1, FxParam::ShaperMode)] = static_cast<double>(ClipMode::Stack);
+            e.p[paramIndex(1, FxParam::ShaperDrive)] = 19.0;
+            e.p[paramIndex(1, FxParam::ShaperStack)] = 8.0;
+            chain(e.p, {0, 1});
+        } else {
+            chain(e.p, {0});
+        }
+        e.noteOn(57);
+        std::vector<float> left(kBlock), right(kBlock);
+        double peak = 0.0, step = 0.0, ended = -1.0, rested = -1.0;
+        double window = 0.0, quietest = 1.0, back = 0.0; // 5 ms peaks after the decay
+        size_t inWindow = 0;
+        float before = 0.0f;
+        bool held = true;
+        for (size_t t = 0; t < static_cast<size_t>(3.0 * kSampleRate); t += kBlock) {
+            if (held && t >= static_cast<size_t>(0.5 * kSampleRate)) { // its decay long over
+                e.noteOff(57);
+                held = false;
+            }
+            e.synth().render(left.data(), right.data(), kBlock, e.p);
+            for (uint32_t s = 0; s < kBlock; ++s) {
+                const double x = std::abs(left[s]);
+                peak = std::max(peak, x);
+                if (t >= static_cast<size_t>(0.3 * kSampleRate)) { // past where the decay ends, at 0.25 s
+                    step = std::max(step, static_cast<double>(std::abs(left[s] - before)));
+                    window = std::max(window, x);
+                    if (++inWindow == static_cast<size_t>(0.005 * kSampleRate)) {
+                        if (quietest < 1e-6 * peak) // under -120 dB
+                            back = std::max(back, window / quietest);
+                        quietest = std::min(quietest, window);
+                        window = 0.0;
+                        inWindow = 0;
+                    }
+                }
+                before = left[s];
+            }
+            const double now = static_cast<double>(t + kBlock) / kSampleRate;
+            if (ended < 0.0 && !held && e.synth().activeVoiceCount() == 0)
+                ended = now;
+            if (ended >= 0.0 && rested < 0.0 && !e.synth().effectsRinging())
+                rested = now;
+        }
+        const bool silent = std::all_of(left.begin(), left.end(), [](float x) { return x == 0.0f; }) &&
+                            std::all_of(right.begin(), right.end(), [](float x) { return x == 0.0f; });
+        const double stepDb = 20.0 * std::log10(step / peak + 1e-30), backDb = 20.0 * std::log10(back + 1e-30);
+        std::printf("      a squeezed square's decay lifted by a three-band dynamics%s: its largest step after it %.1f dB "
+                    "under the note's peak, back up %.1f dB from under -120 dB, its voice ending at %.2f s and the "
+                    "effects resting at %.2f s\n",
+                    stack ? " into a Stack" : "", -stepDb, std::max(backDb, 0.0), ended, rested);
+        if (stack)
+            check(ended > 0.0 && backDb < 20.0,
+                  "the DC blocker's tail drains after the voice, leaving a Stack behind an upward compressor no slow "
+                  "swing to bring up into thumps");
+        else
+            check(ended > 0.0 && stepDb < -100.0,
+                  "the DC blocker's tail drains after the voice, giving an upward compressor no step to lift into a click");
+        check(ended > 0.0 && rested >= ended && silent && !e.synth().effectsRinging(),
+              "the DC blocker's tail keeps the effects going until it is under its floor, then silence");
     }
 }
 
@@ -10077,6 +10203,41 @@ void tuningChecks() {
                              !parseScl("Short\n3\n100.0\n", false, scale, short_) && short_ == Str::TuningNotScale;
         check(cents && refused, "a Scala scale reads its cents, ratios and whole numbers, and refuses too many notes or "
                                 "text that isn't one");
+    }
+    // Under a locale that writes a decimal comma, as a host may set (GTK and Qt apps set the desktop's), the files'
+    // numbers, written with a '.', still read as written: a scale's cents, a keyboard mapping's reference frequency,
+    // AnaMark's base frequency and cents, and Ableton's reference pitch. Left out where no such locale is installed.
+    {
+        const std::string localeWas = std::setlocale(LC_ALL, nullptr);
+        const char *comma = nullptr;
+        for (const char *name : {"de-DE", "de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8"})
+            if (std::setlocale(LC_ALL, name) && std::localeconv()->decimal_point[0] == ',') {
+                comma = name;
+                break;
+            }
+        if (!comma) {
+            std::setlocale(LC_ALL, localeWas.c_str());
+            std::printf("      (no locale with a decimal comma to be had: tuning files aren't read under one)\n");
+        } else {
+            const bool strtodStops = std::strtod("1.5", nullptr) == 1.0; // the locale is one that would trip strtod()
+            TuningScale scale, anaMark, ableton;
+            TuningMapping mapping;
+            Str why = Str::MenuSettings;
+            const bool scl = parseScl("Cents\n2\n701.955\n1200.0\n", false, scale, why) && scale.cents.size() == 2 &&
+                             std::abs(scale.cents[0] - 701.955) < 1e-9 && std::abs(scale.cents[1] - 1200.0) < 1e-9;
+            const bool kbm = parseKbm("0\n0\n127\n60\n69\n432.5\n0\n", mapping, why) && mapping.refHz == 432.5;
+            const bool tun = parseTun("[Exact Tuning]\nbasefreq = 8.5\nnote 0 = 0.5\nnote 69 = 6950.5\n", anaMark, why) &&
+                             std::abs(anaMark.cents[68] - 6950.0) < 1e-9 &&
+                             std::abs(anaMark.refHz - 8.5 * std::exp2(0.5 / 1200.0)) < 1e-9;
+            const bool abl = parseScl("! @ABL REFERENCE_PITCH 4 0 261.5\nOctaves\n1\n2/1\n", true, ableton, why) &&
+                             ableton.refHz == 261.5;
+            std::setlocale(LC_ALL, localeWas.c_str());
+            std::printf("      in %s: a scale's cents %s, a mapping's %s, AnaMark's %s, Ableton's %s\n", comma,
+                        scl ? "read" : "refused", kbm ? "read" : "refused", tun ? "read" : "refused",
+                        abl ? "read" : "refused");
+            check(strtodStops && scl && kbm && tun && abl,
+                  "a host's decimal comma leaves tuning files' numbers as they are written");
+        }
     }
     // The table (to a millionth of a semitone: the scales are written to a millionth of a cent): a 12-TET scale plays as 12-TET; 19-EDO from middle C, each key a 19th of an octave on; a keyboard
     // mapping's reference key at its frequency and its unmapped keys; an AnaMark tuning's keys at their cents; and

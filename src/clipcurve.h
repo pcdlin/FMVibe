@@ -99,7 +99,7 @@ inline StackFilters stackFilters(double rate) {
 // the mean of two samples: a top falling away toward the rate's half, which a stack multiplies. Each stage lifts its
 // top back by this much of the step it took, y + e (y - y'): at 96 kHz (where the shaper effect runs them from a
 // 48 kHz host, see fx::Shaper::run(), and the voices at their default oversampling) eight stages stay within half
-// a dB up to 15 kHz, 3 dB down at 20 kHz; one stage within 0.4 dB to 20 kHz.
+// a dB up to 15 kHz, 3 dB down at 20 kHz, and sixteen within a dB to 15 kHz; one stage within 0.4 dB to 20 kHz.
 constexpr double kStackLift = 0.25;
 // What a stage's high-pass puts out comes this much closer to 0 before the stage drives it: far below hearing, but a
 // stack of eight at full drive would otherwise bring up what is all but silence (a reverb's tail far down, rounding)
