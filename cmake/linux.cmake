@@ -171,6 +171,7 @@ set_target_properties(FMVibe-vst3 PROPERTIES
 target_link_options(FMVibe-vst3 PRIVATE -Wl,--version-script=${PROJECT_SOURCE_DIR}/cmake/symbols-vst3.map
     ${FMVIBE_STATIC_RUNTIME})
 fmvibe_options(FMVibe-vst3)
+fmvibe_id_checks(FMVibe FMVibe-vst3)
 
 # The bundle's moduleinfo.json (VST SDK 3.7.8 on, in Contents/Resources): what a host scans without loading the module.
 set(FMVIBE_MODULEINFO ${FMVIBE_VST3_BUNDLE}/Contents/Resources/moduleinfo.json)

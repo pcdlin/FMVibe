@@ -1600,6 +1600,7 @@ breakpoints in `src/` then hit.
 | `src/sharedtelemetry.h` | The telemetry the audio thread hands the editor, in atomics |
 | `src/params.h` | Parameter layout (index ↔ id), slot targets, value mappings |
 | `src/params.cpp` | Parameter table (names, ranges, defaults) and value text |
+| `src/paramids.cpp` | The check that every param's id leads back to it, compiled in six parts side by side (`fmvibe_id_checks()` in `CMakeLists.txt`) |
 | `src/uistrings.inc` | The wording of every piece of text the plugin shows, by name; `src/uistrings.h` looks it up |
 | `src/synth.cpp` | FM voices, matrix, filter routing, LFOs and mod envelopes, telemetry; independent of the plugin formats |
 | `src/sequencer.h`, `src/sequencer.cpp` | The sequencer: plans the notes of its pattern for each stretch the synth renders, from the host's transport or a key |
@@ -1760,8 +1761,9 @@ itself.
   scaling's curve (`KeyCurve`), the feedback's mode (`FeedbackMode`), the routing views and the operator page's tabs,
   which are stored by number. `src/params.h` pins each section's first and last ids, the counts they come from and
   the stored lists' members with static_asserts, so a change that renumbers them doesn't compile (and
-  `src/params.cpp` checks that every param's id leads back to it: a check that costs MSVC seconds goes in a `.cpp`,
-  run once, rather than in a header every file pays it in); a field added to
+  `src/paramids.cpp` checks that every param's id leads back to it: a check that costs MSVC seconds goes in a `.cpp`,
+  run once, rather than in a header every file pays it in, and this one, half a minute of it, is compiled in six
+  parts side by side, which the plugins' link waits for, `fmvibe_id_checks()`); a field added to
   `FxParam` also needs its effect type in `kFxFieldRuns`. A retired type keeps its number and fields: the
   three-band compressor (`FxType::MultiComp`) is no longer offered, and `readParams()` loads a slot holding one in a
   state from before version 6 as a three-band dynamics set from its fields, moving the modulation aimed at them

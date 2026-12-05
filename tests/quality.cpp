@@ -15,6 +15,7 @@
 #include "warp.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <clocale>
 #include <cmath>
@@ -32,6 +33,7 @@
 #include <numbers>
 #include <set>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -159,6 +161,24 @@ std::vector<double> harmonics(double f0) {
     for (double f = f0; f < kSampleRate / 2; f += f0)
         hz.push_back(f);
     return hz;
+}
+
+// Runs work(i) for every i below n on as many threads as the machine has, each i once, and returns once all are done:
+// for checks that play many engines one after another (one per factory preset), which take far longer on one thread.
+// Each work keeps to its own engine and its own result, and the caller prints the results in order afterward.
+template <class Work>
+void inParallel(size_t n, const Work &work) {
+    std::atomic<size_t> next{0};
+    auto run = [&] {
+        for (size_t i = next++; i < n; i = next++)
+            work(i);
+    };
+    std::vector<std::thread> pool;
+    for (size_t t = 1; t < std::max(1u, std::thread::hardware_concurrency()) && t < n; ++t)
+        pool.emplace_back(run);
+    run();
+    for (std::thread &thread : pool)
+        thread.join();
 }
 
 // Largest second difference: tiny for steady low tones, as big as the step for a click.
@@ -11118,21 +11138,29 @@ int main() {
     // --- The example presets: every value in its param's range, and each one sounds, at a sane level.
     std::printf("example presets (peak of a held C4, half a second):\n");
     {
-        bool sane = true;
-        for (const FactoryPreset &preset : factoryPresets()) {
+        const std::vector<FactoryPreset> &presets = factoryPresets();
+        struct Played {
+            bool inRange = false, finite = true;
+            float peak = 0.0f;
+        };
+        std::vector<Played> played(presets.size());
+        inParallel(presets.size(), [&](size_t i) {
             Engine e(2);
             gui::UiLayout layout;
-            const bool inRange = storedInRange(preset) && loadFactoryPreset(preset, e.p, layout);
+            Played &r = played[i];
+            r.inRange = storedInRange(presets[i]) && loadFactoryPreset(presets[i], e.p, layout);
             e.noteOn(60);
-            const std::vector<float> out = e.render(static_cast<size_t>(kSampleRate / 2));
-            float peak = 0.0f;
-            bool finite = true;
-            for (float x : out) {
-                finite = finite && std::isfinite(x);
-                peak = std::max(peak, std::abs(x));
+            for (float x : e.render(static_cast<size_t>(kSampleRate / 2))) {
+                r.finite = r.finite && std::isfinite(x);
+                r.peak = std::max(r.peak, std::abs(x));
             }
-            std::printf("      %-16s %6.3f%s\n", preset.name.c_str(), peak, inRange ? "" : "  (a value out of range)");
-            sane = sane && inRange && finite && peak > 0.01f && peak < 2.0f;
+        });
+        bool sane = true;
+        for (size_t i = 0; i < presets.size(); ++i) {
+            const Played &r = played[i];
+            std::printf("      %-16s %6.3f%s\n", presets[i].name.c_str(), r.peak,
+                        r.inRange ? "" : "  (a value out of range)");
+            sane = sane && r.inRange && r.finite && r.peak > 0.01f && r.peak < 2.0f;
         }
         check(sane, "the example presets hold valid values and sound at a sane level");
     }
@@ -11145,11 +11173,13 @@ int main() {
         const std::vector<std::vector<int>> chords = {{48, 52, 55}, {60, 64, 67}, {72, 76, 79}};
         const std::vector<std::vector<int>> hits = {{36}, {60}, {84}};
         constexpr int kHeld = static_cast<int>(2.0 * kSampleRate / kBlock), kLetGo = kHeld / 2;
-        bool under = true;
-        for (const FactoryPreset &preset : factoryPresets()) {
-            ParamValues values;
+        const std::vector<FactoryPreset> &presets = factoryPresets();
+        std::vector<float> peaks(presets.size());
+        inParallel(presets.size(), [&](size_t i) {
+            const auto valuesHeap = std::make_unique<ParamValues>(); // half a megabyte, off the thread's stack
+            ParamValues &values = *valuesHeap;
             gui::UiLayout layout;
-            loadFactoryPreset(preset, values, layout);
+            loadFactoryPreset(presets[i], values, layout);
             // As the plugin plays it: its voices and play mode (see PluginCore::applyPlayMode()).
             auto on = [&values](GlobalParam p) { return values[paramIndex(p)] >= 0.5; };
             const int voices = static_cast<int>(std::lround(values[paramIndex(GlobalParam::Voices)]));
@@ -11170,8 +11200,12 @@ int main() {
                         peak = std::max({peak, std::abs(left[s]), std::abs(right[s])});
                 }
             }
-            std::printf("      %-16s %6.1f\n", preset.name.c_str(), 20.0 * std::log10(peak + 1e-30f));
-            under = under && peak < 1.0f;
+            peaks[i] = peak;
+        });
+        bool under = true;
+        for (size_t i = 0; i < presets.size(); ++i) {
+            std::printf("      %-16s %6.1f\n", presets[i].name.c_str(), 20.0 * std::log10(peaks[i] + 1e-30f));
+            under = under && peaks[i] < 1.0f;
         }
         check(under, "the example presets' triads at full velocity peak under 0 dBFS");
     }

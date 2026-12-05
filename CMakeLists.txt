@@ -107,6 +107,27 @@ function(fmvibe_factory_presets out)
     set(${out} ${generated} PARENT_SCOPE)
 endfunction()
 
+# The check that every param's id leads back to it (src/paramids.cpp), which takes MSVC half a minute: compiled in six
+# parts, as objects of their own, so the compiler works them out side by side. fmvibe_id_checks(targets...) makes
+# linking each of the targets wait for them. Their objects hold nothing, so nothing links them, and nothing compiles
+# after them: as a library's sources or linked into one, every file of the library would wait for them.
+function(fmvibe_id_checks)
+    foreach(part RANGE 5)
+        set(lib fmvibe-ids${part})
+        add_library(${lib} OBJECT ${PROJECT_SOURCE_DIR}/src/paramids.cpp)
+        target_compile_features(${lib} PRIVATE cxx_std_20)
+        target_compile_definitions(${lib} PRIVATE FMVIBE_ID_CHECK_PART=${part})
+        target_include_directories(${lib} PRIVATE ${PROJECT_SOURCE_DIR}/src)
+        target_link_libraries(${lib} PRIVATE clap)
+        if (MSVC)
+            target_compile_options(${lib} PRIVATE /W4 /permissive- /utf-8)
+        endif()
+        foreach(target IN LISTS ARGN)
+            set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS $<TARGET_OBJECTS:${lib}>)
+        endforeach()
+    endforeach()
+endfunction()
+
 # The browser demo (web/), built with Emscripten: `.\build-web.ps1`.
 if (EMSCRIPTEN)
     add_subdirectory(web)
@@ -264,6 +285,7 @@ set_target_properties(FMVibe-vst3 PROPERTIES
     ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/vst3-implib
 )
 fmvibe_options(FMVibe-vst3)
+fmvibe_id_checks(FMVibe FMVibe-vst3)
 
 # `cmake --install` puts the plugins into <prefix>/CLAP and <prefix>/VST3. The presets set the prefix to
 # %LOCALAPPDATA%/Programs/Common, which holds the per-user CLAP and VST3 folders. Each is a component of its own, so
@@ -276,8 +298,6 @@ enable_testing()
 # Headless host that loads the built plugin, plays notes and opens the editor.
 add_executable(fmvibe-smoke tests/smoke_host.cpp src/params.cpp src/state.cpp src/uistrings.cpp src/usersettings.cpp)
 target_link_libraries(fmvibe-smoke PRIVATE clap shell32 ole32)
-# The core checks the param ids' layout already (see params.cpp).
-target_compile_definitions(fmvibe-smoke PRIVATE FMVIBE_ID_CHECKS_ELSEWHERE)
 # For the param id helpers in params.h, the wordings in uistrings.h and a state of its own to load (state.h); the
 # test still talks to the plugin only through CLAP.
 target_include_directories(fmvibe-smoke PRIVATE src)
