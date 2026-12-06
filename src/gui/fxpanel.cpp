@@ -10,6 +10,7 @@
 #include "icons.h"
 #include "layout.h"
 #include "routing.h"
+#include "routingmodel.h"
 
 #include <algorithm>
 #include <cmath>
@@ -34,7 +35,7 @@ Rect boxAround(Point c, float halfW, float halfH) {
 }
 
 Rect nodeRect(int node, Point c) {
-    if (node == kFxOutNode)
+    if (fxNodeBusOut(node) >= 0) // a bus's end
         return boxAround(c, kFxEndHalfW, kFxEndHalfH);
     if (fxNodeSum(node) >= 0)
         return boxAround(c, kFxJoinHalfW, kFxJoinHalfH);
@@ -189,6 +190,13 @@ std::vector<int> FxPanel::fxChain() const {
     return FxGraphModel::chain(fxLine());
 }
 
+int FxPanel::fxTaken() const {
+    int taken = 0;
+    for (int slot = 0; slot < kFxSlots; ++slot)
+        taken += fx_.slotType(slot) != FxType::None ? 1 : 0;
+    return taken;
+}
+
 Color FxPanel::fxColor(int slot) const {
     return fxTypeColor(fx_.slotType(slot));
 }
@@ -198,7 +206,7 @@ float FxPanel::fxCardSpan(int slot) const {
 }
 
 bool FxPanel::fxShadow() const {
-    return fxChain().size() < static_cast<size_t>(kFxSlots);
+    return !fxFull();
 }
 
 float FxPanel::rowLength() const {
@@ -264,6 +272,33 @@ float FxPanel::fxGraphScroll(const FxGridLayout &grid) const {
     return std::clamp(fxGraphScroll_, 0.0f, fxGraphScrollMost(grid));
 }
 
+void FxPanel::showEffect(int slot) {
+    controller().layout().fxSelected = slot;
+    if (fxGraph())
+        revealFxNode(slot);
+    else
+        revealFxRow(slot);
+}
+
+void FxPanel::showBus(int bus) {
+    controller().layout().fxBus = bus;
+    forgetScoped(); // the line of the bus it showed before
+    fxMenuOpen_ = false;
+    fxScroll_ = 0.0f;
+    fxGraphScroll_ = 0.0f;
+}
+
+void FxPanel::openEffectList() {
+    if (fxFull()) {
+        host_.flash(trf(Str::MsgChainFull, {std::to_string(kFxSlots)}));
+        return;
+    }
+    fxMenuOpen_ = true;
+    fxMenuAt_ = {-1.0f, -1.0f};
+    // In the row, at the main line's end; in the graph, after the node picked.
+    fxSlot_ = fxGraph() ? FxSlotAt{} : FxSlotAt{0, static_cast<int>(fxLine().size()), 0};
+}
+
 void FxPanel::revealFxNode(int node) {
     const FxGridLayout grid = fxGridLayout(fxLine());
     const float scroll = fxGraphScroll(grid);
@@ -316,14 +351,15 @@ Rect FxPanel::fxGraphScrollTrack() const {
 
 int FxPanel::fxSelectedNode() const {
     const int node = controller().layout().fxSelected;
-    if (node >= 0 && node < kFxNodes && node != kFxOutNode && fx_.nodeShown(node))
+    const FxLine line = fxLine(); // the bus shown's
+    if (node >= 0 && node < kFxNodes && fxNodeBusOut(node) < 0 && placeOf(line, node).item >= 0)
         return node;
-    const std::vector<int> chain = fxChain(); // none picked: the first effect, else the first split
+    const std::vector<int> chain = FxGraphModel::chain(line); // none picked: the first effect, else the first split
     if (!chain.empty())
         return chain.front();
-    for (int split = 0; split < kFxSplits; ++split)
-        if (fx_.nodeShown(fxSplitNode(split)))
-            return fxSplitNode(split);
+    for (const FxLineItem &item : line)
+        if (fxNodeSplit(item.node))
+            return item.node;
     return -1;
 }
 
@@ -565,7 +601,7 @@ std::vector<FxPanel::FxGraphWire> FxPanel::fxGraphWires(const FxLine &line, cons
     // runs straight through where it would be.
     const bool dragging = drag_.kind == DragKind::FxNodeMove && drag_.moved && fxDrag_.has_value();
     const float plusHalf = dragging ? 0.0f : kFxSlotHalf;
-    Tail tail{{in.x + kFxEndHalfW, in.y}, mainLine, kFxPortIn};
+    Tail tail{{in.x + kFxEndHalfW, in.y}, mainLine, fxBusInPort(fx_.shownBus())};
     bool open = false;
     for (int i = 0; i < static_cast<int>(line.size()); ++i) {
         const FxLineItem &item = line[i];
@@ -1593,7 +1629,7 @@ void FxPanel::paintFxGraph(Canvas &c) {
     // IN and OUT.
     for (const auto &[p, name] : {std::pair{at.in, Str::NodeFxIn}, std::pair{at.out, Str::NodeFxOut}}) {
         const Rect r = boxAround(p, kFxEndHalfW, kFxEndHalfH);
-        if (const float glow = name == Str::NodeFxIn ? fxGlow(kFxPortIn) : outGlow; glow > 0.01f)
+        if (const float glow = name == Str::NodeFxIn ? fxGlow(fxBusInPort(fx_.shownBus())) : outGlow; glow > 0.01f)
             featherRect(c, r, kRadiusControl, 14.0f, plainGlow.alpha(0.18f * glow * nodeGlow));
         paintNodeShadow(c, r, kRadiusControl);
         c.fillRect(r, look.flat ? kTrack : kCardColor, kRadiusControl);
@@ -1932,6 +1968,8 @@ void FxPanel::cardWidgets(std::vector<Widget> &list, int slot, size_t pos, Rect 
 void FxPanel::widgets(std::vector<Widget> &list) const {
     const WidgetAdder add{list};
     add(Kind::FxMenuButton, fxMenuButton());
+    for (int bus = 0; bus < kFxBuses; ++bus)
+        add(Kind::FxBusTab, fxBusTab(bus), -1, bus);
     const size_t cardsStart = list.size();
     if (fxGraph()) {
         fxGraphWidgets(list);
@@ -2035,12 +2073,11 @@ void FxPanel::paintFx(Canvas &c, std::optional<Rect> only) {
     auto away = [&](Rect r) { return only && (r.right() <= only->x || r.x >= only->right()); };
     if (!only) {
         const std::vector<int> chain = fxChain();
-        // How many of the effects' places are taken, beside ADD EFFECT.
-        const Rect count{fxMenuButton().right() + 10.0f, fxMenuButton().y, 44.0f, fxMenuButton().h};
-        const bool full = chain.size() >= static_cast<size_t>(kFxSlots);
-        c.text(count, std::to_string(chain.size()) + "/" + std::to_string(kFxSlots), kTextBody, full ? kText : kDim,
-               Align::Left, full);
-        const float hintX = count.right() + 8.0f;
+        // How many of the effects' places are taken, on every bus, beside ADD EFFECT.
+        const bool full = fxFull();
+        c.text(fxCountRect(), std::to_string(fxTaken()) + "/" + std::to_string(kFxSlots), kTextBody,
+               full ? kText : kDim, Align::Left, full);
+        const float hintX = fxBusTab(kFxBuses - 1).right() + 8.0f;
         // How to work the cards or the graph's nodes, while there are some and the mouse is over what it tells how to
         // work: a card's title, or a node or a wire.
         const bool over =
@@ -2344,9 +2381,24 @@ bool FxPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         break;
     }
     case Kind::FxMenuButton: // its list, not the dashed card's
-        paintMenuButton(c, w.rect, tr(Str::ButtonEffect), hovered, fxMenuOpen_ && fxMenuAt_.x < 0.0f,
-                        fxChain().size() >= static_cast<size_t>(kFxSlots));
+        paintMenuButton(c, w.rect, tr(Str::ButtonEffect), hovered, fxMenuOpen_ && fxMenuAt_.x < 0.0f, fxFull());
         break;
+    case Kind::FxBusTab: { // its name, a dot in its color before it (hollow while not in use), how many effects after
+        const bool used = host_.routingModel().busInUse(w.a);
+        const Color color = busColor(w.a);
+        const std::string name = trf(Str::ParamBus, {std::to_string(w.a + 1)});
+        paintTab(c, w.rect, name, fx_.shownBus() == w.a, hovered, color);
+        const float textW = c.textWidth(name, kTextLabel, true);
+        const Point dot{w.rect.center().x - 0.5f * textW - 7.0f, w.rect.center().y};
+        if (used)
+            c.fillCircle(dot, 2.5f, color);
+        else
+            c.strokeCircle(dot, 2.0f, color.alpha(0.7f), 1.0f);
+        if (const size_t n = used ? FxGraphModel::chain(fx_.line(w.a)).size() : 0; n > 0)
+            c.text({w.rect.center().x + 0.5f * textW + 4.0f, w.rect.y, 16.0f, w.rect.h}, std::to_string(n),
+                   kTextSmall, kFaint, Align::Left);
+        break;
+    }
     case Kind::FxInsert: // drawn with the arrows between the cards
         break;
     case Kind::FxMode: {
@@ -2442,8 +2494,13 @@ bool FxPanel::press(const Widget &w, Point p, Modifiers) {
     if (fxGraphPress(w, p)) // the effects graph's own
         return true;
     switch (w.kind) {
+    case Kind::FxBusTab: // its line, taking the bus into use as its ghost in the routing graph does
+        if (!host_.routingModel().busInUse(w.a))
+            host_.routingModel().useBus(w.a);
+        showBus(w.a);
+        break;
     case Kind::FxMenuButton:
-        if (fxChain().size() >= static_cast<size_t>(kFxSlots)) {
+        if (fxFull()) {
             host_.flash(trf(Str::MsgChainFull, {std::to_string(kFxSlots)}));
         } else {
             fxMenuOpen_ = !fxMenuOpen_ || fxMenuAt_.x >= 0.0f; // from another list, to the button's
@@ -2806,7 +2863,7 @@ bool FxPanel::contextMenu(const std::optional<Widget> &hit, Point, std::vector<M
     if (hit->kind == Kind::FxGrip || hit->kind == Kind::FxPower || hit->kind == Kind::FxNode ||
         hit->kind == Kind::FxNodePower) {
         menuFx_ = hit->a;
-        if (fxChain().size() < static_cast<size_t>(kFxSlots))
+        if (!fxFull())
             items.push_back({kMenuDuplicate, tr(Str::MenuDuplicate)});
         items.push_back({kMenuReset, tr(Str::MenuResetSettings)});
         if (fx_.slotType(menuFx_) == FxType::MultiDyn)

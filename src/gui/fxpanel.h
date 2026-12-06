@@ -60,6 +60,12 @@ public:
     // `midTo` -1, the confirm dialog asks first where they go (0 removed, 1 the high band's start, 2 the low band's
     // end).
     void setSplitBands(int split, int bands, int midTo = -1);
+    // An effect picked and scrolled into sight, in the row or the graph; and the list of effects opened as + EFFECT
+    // opens it (refused, with a message, while every slot is taken).
+    void showEffect(int slot);
+    void openEffectList();
+    // The line of effects bus `bus` shown, from its start (scrolled back, the list of effects closed).
+    void showBus(int bus);
 
     // Its questions (see confirmWords()), numbered apart from the others' (see View::confirm_).
     static constexpr int kConfirmFxClear = 4;     // asking before every effect goes
@@ -136,6 +142,9 @@ private:
 
     // The slots that hold an effect, in the line's order (see FxGraphModel::chain()).
     std::vector<int> fxChain() const;
+    // How many slots hold an effect, on any bus; and whether every one does.
+    int fxTaken() const;
+    bool fxFull() const { return fx_.freeSlot() < 0; }
     // FxGraphModel's edits, with what the editor's own state needs around them: an effect added where the list was
     // opened (see fxSlot_), shown in either view; a slot filled or emptied (see effectFilled()).
     void addEffect(FxType type, int copyOf = -1);

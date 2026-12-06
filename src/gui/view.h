@@ -728,6 +728,7 @@ private:
     void clearShapePick() override { shapes_.clearShapePick(); }
     Rect shapeHome(int shape) const override;
     void revealCard(int card) override { revealSource(card); }
+    void showFxBus(int bus, int slot, bool add) override;
     std::optional<std::pair<double, double>> lfoNow(int lfo) const override;
     double lfoLevelNow(int lfo) const override;
     std::vector<Widget> listedWidgets() const override { return widgets(); }

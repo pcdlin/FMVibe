@@ -780,6 +780,7 @@ STR(BusOut, "OUT") // the output, in the graph and the matrix
 STR(HeadingHowToRead, "LEGEND")
 STR(HeadingInputs, "INPUTS")
 STR(HeadingOutputs, "OUTPUTS") // over the routes out of an operator, on its I/O tab
+STR(HeadingEffects, "EFFECTS") // over a bus's effects, on its page
 STR(HeadingLevel, "LEVEL")
 STR(HeadingPhase, "PHASE")
 STR(HeadingGrid, "Grid")
@@ -994,6 +995,7 @@ STR(LegendFm, "From an operator")
 STR(LegendFeedback, "Diagonal: feedback")
 STR(LegendFilter, "From a filter")
 STR(LegendShaper, "From a shaper")
+STR(LegendBus, "Into an effects bus")
 STR(LegendOut, "Straight to the output")
 STR(MatrixClick, "click a name to show it in the inspector")
 STR(MatrixClickThen, "click the one shown to switch it off or on")
@@ -1319,6 +1321,7 @@ STR(TipBendHandle, "Drag to assign pitch bend")
 STR(TipMacroHandle, "Drag to assign {1}")
 STR(TipSourceHandle, "Drag to assign {1}") // an LFO's or an envelope's handle, with its name
 STR(TipShowNode, "Show {1}")
+STR(TipShowInFx, "Show in the FX view") // a bus's button on its page, and its effects' rows
 STR(TipSwitchOnAndShow, "Turn on and show {1}")
 STR(TipSwitchNodeOff, "Turn off {1}")
 STR(TipSwitchNodeOn, "Turn on {1}")

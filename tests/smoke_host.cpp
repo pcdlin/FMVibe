@@ -6278,10 +6278,12 @@ int main(int argc, char **argv) {
     }
 
     // Every remote control page has an id of its own, the macros' too, also with sources in the first place and the
-    // last, whose pages go by their places, the last's depths on its page.
+    // last, whose pages go by their places, the last's depths on its page; and with FX 2 in use, its page (its switch,
+    // level and pan, into FX 3 and out) and the page of what goes into it, where FX 3, not in use, has neither, and the
+    // page of what goes straight out.
     {
         MemoryStream first;
-        const uint32_t header[] = {0x38454C43, 1, 2};
+        const uint32_t header[] = {0x38454C43, 1, 3};
         const double lfo = static_cast<double>(SourceType::Lfo);
         const auto *parts = reinterpret_cast<const uint8_t *>(header);
         first.data.assign(parts, parts + sizeof(header));
@@ -6292,10 +6294,17 @@ int main(int argc, char **argv) {
             first.data.insert(first.data.end(), reinterpret_cast<const uint8_t *>(&lfo),
                               reinterpret_cast<const uint8_t *>(&lfo) + sizeof(lfo));
         }
+        const uint32_t usedId = idOfIndex(paramIndex(1, BusParam::Used));
+        const double used = 1.0;
+        first.data.insert(first.data.end(), reinterpret_cast<const uint8_t *>(&usedId),
+                          reinterpret_cast<const uint8_t *>(&usedId) + sizeof(usedId));
+        first.data.insert(first.data.end(), reinterpret_cast<const uint8_t *>(&used),
+                          reinterpret_cast<const uint8_t *>(&used) + sizeof(used));
         const bool loaded = state->load(plugin, &first.in);
         plugin->on_main_thread(plugin);
         std::set<clap_id> pageIds;
-        bool unique = true, sourcePage = false, lastPage = false;
+        bool unique = true, sourcePage = false, lastPage = false, busPage = false, intoPage = false, direct = false;
+        bool unused = true;
         for (uint32_t i = 0; i < remote->count(plugin); ++i) {
             clap_remote_controls_page_t page;
             remote->get(plugin, i, &page);
@@ -6303,9 +6312,22 @@ int main(int argc, char **argv) {
             sourcePage = sourcePage || std::strcmp(page.section_name, tr(Str::ModuleModulation)) == 0;
             lastPage = lastPage || (page.page_id == 2000 + kMaxSources - 1 &&
                                     page.param_ids[0] == idOfIndex(slotAmountIndex(kMaxSources - 1, 0)));
+            busPage = busPage || (std::string(page.page_name) == trf(Str::ParamBus, {"2"}) &&
+                                  page.param_ids[0] == idOfIndex(paramIndex(1, BusParam::On)) &&
+                                  page.param_ids[3] == idOfIndex(busSendIndex(1, 2)) &&
+                                  page.param_ids[4] == idOfIndex(paramIndex(1, BusParam::Out)) &&
+                                  page.param_ids[5] == CLAP_INVALID_ID);
+            intoPage = intoPage || (std::string(page.page_name) == trf(Str::PageInto, {trf(Str::ParamBus, {"2"})}) &&
+                                    page.param_ids[0] == idOfIndex(paramIndex(0, OpParam::BusSends)));
+            direct = direct || (std::string(page.page_name) == trf(Str::PageInto, {tr(Str::BusOut)}) &&
+                                page.param_ids[1] == idOfIndex(paramIndex(1, OpParam::Direct)));
+            unused = unused && std::string(page.page_name) != trf(Str::ParamBus, {"3"}) &&
+                     std::string(page.page_name) != trf(Str::PageInto, {trf(Str::ParamBus, {"3"})});
         }
         check(loaded && sourcePage && lastPage && unique,
               "every remote control page has an id of its own, the last place's source with a page of its own");
+        check(busPage && intoPage && direct && unused,
+              "a bus in use has a remote control page, as what goes into it does, and what goes straight out");
     }
 
     // A slot's aux names its source by the number it is stored by: a version 15 state's auxes (from before the places
@@ -6465,6 +6487,11 @@ int main(int argc, char **argv) {
         layout.push_back(static_cast<float>((1 << (kOps + kFilters + kShapers)) - 1));
         for (int op = 0; op < kOps; ++op) // the wave each operator's source switch goes back to
             layout.push_back(static_cast<float>(op % 4));
+        for (int axis = 0; axis < 2; ++axis) // the buses' places, across and down
+            for (int bus = 0; bus < kFxBuses; ++bus)
+                layout.push_back(0.25f * static_cast<float>(bus + 1));
+        layout.push_back(2.0f); // the bus the inspector shows
+        layout.push_back(1.0f); // and the one the FX view shows
 
         MemoryStream big;
         auto put = [&](const void *data, size_t size) {

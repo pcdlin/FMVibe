@@ -31,6 +31,8 @@ namespace fmvibe::gui {
 
 class RoutingPanel : public Panel {
 public:
+    // A port of the effects graph's level as a glow, 0 to 1 (see sentOutLevel()); a bus's meter shows it too.
+    static float portGlow(const Telemetry &t, int port);
     explicit RoutingPanel(PanelHost &host);
 
     // The routing graph shows (ROUTING picked, no editor over the panels), with its glow behind it; and either view
@@ -128,8 +130,11 @@ private:
     // The route whose arrowhead or start is being dragged elsewhere, which the graph then draws following the mouse;
     // else -1.
     int rerouting() const;
-    // The node whose circle or box is at `p`, -1 for none.
-    int nodeAt(Point p) const;
+    // The node whose circle or box is at `p`, -1 for none; a bus's ghost docked under OUT too, with `ghosts`.
+    int nodeAt(Point p, bool ghosts = false) const;
+    // The ghosts docked under OUT, in the graph's bottom right, left to right: the nodes that are off and not shown dim,
+    // then FX 2 and FX 3 while they aren't in use.
+    std::vector<std::pair<int, Rect>> dockedGhosts() const;
     // A route's amount where modulation takes the newest voice right now (0..1), or as set while nothing plays.
     double liveAmount(int param) const;
     // Whether `node` is heard in the end: it goes out, or feeds or modulates a node that is, by routes open where
@@ -162,6 +167,11 @@ private:
     // its power switch goes, at its upper right.
     int hoveredNode() const;
     static Point nodePowerAt(int node, Point center);
+    static float ghostWidth(int node);
+    bool inspected(int node) const; // whether the inspector shows it (a bus's node, its page)
+    // The node whose page the inspector shows: the bus picked while it is in use (see InspectorPanel::pageNode()).
+    int inspectedNode() const;
+    void select(int node);
     // Ctrl+drag in the routing graph: where a node dragged to `want` goes on its grid, the nearest point it fits at
     // clear of the other nodes; and whether the grid's points show now.
     Point gridPointFor(int node, Point want) const;
@@ -186,6 +196,7 @@ private:
     void paintRouting(Canvas &c);
     void paintMatrixLabels(Canvas &c);
     void paintNode(Canvas &c, const Widget &w, bool hovered);
+    void paintBusNode(Canvas &c, const Widget &w, bool hovered);
     void paintOpBacking(Canvas &c, int op, Point center);
     bool opHeard(int op) const;
     // Whether the graph's and the matrix's hints show: while no node feeds another yet (its feedback aside), or while
@@ -199,7 +210,7 @@ private:
     Drag drag_;
     RadarGlow radarGlow_;
     RadarGlow fxRadarGlow_;                          // the same behind the effects graph (see paintFxBackdrop())
-    std::array<float, kNodes> nodeGlow_{};           // what the routing graph shows of each node's halo, following it
+    std::array<float, kGraphNodes> nodeGlow_{};           // what the routing graph shows of each node's halo, following it
     std::vector<std::pair<int, float>> wireAmounts_; // and of each wire's amount, by route
     float radarLevel_ = 0.0f; // the output's level the glow has risen or fallen to, 0 to 1 (see followOutput())
     bool algorithmMenuOpen_ = false; // the panel of algorithms, under ALGORITHM

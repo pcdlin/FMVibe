@@ -34,16 +34,30 @@ public:
     // Where a node dragged to `want` goes: there, unless it would cover another node shown (see routingmodel.cpp).
     Point nodePlace(int node, Point want, bool *found = nullptr) const;
     void placeSwitchedOn(int node); // moves a node just switched on off the others shown, as part of the edit
+    void placeBuses(); // the buses in use never placed, off the nodes shown (see the poll)
+    // Puts a node's center at `at` (in the graph area) in the layout.
+    void placeAt(int node, Point at);
 
-    // Whether a route shows its wire: it is on, or it was and has only been turned down to 0 %.
+    // Whether a route shows its wire: it is on, or it was and has only been turned down to 0 %. (-1, no route: not.)
     bool wired(int param) const;
-    // Whether the graph shows `node`'s line to OUT: it is wired, and a filter has something to put out.
+    // Whether the graph shows `node`'s line to OUT (outParam(): a node's Direct send, a bus's Out): it is wired.
     bool goesOut(int node) const;
+    // Whether an operator, a filter or a shaper sends into a bus or out (a bus always goes on).
+    bool sendsOut(int node) const;
+    // The effects buses in the graph (see busShown()): FX 1 always, FX 2 and FX 3 while in use. useBus() takes one
+    // into use, as part of the edit (sending it out, as FX 1 does to begin with, unless it goes on already); one that
+    // nothing goes into any more, holding no effects, docks again (see hideUnwired()). busFed(): something goes in.
+    bool busInUse(int bus) const;
+    void useBus(int bus);
+    bool busFed(int bus) const;
+    // Whether a bus's line holds an effect (see FxGraphModel).
+    bool busHoldsEffects(int bus) const;
     // Every route that is on kept (UiLayout::keptRoutes), so it shows even once turned down to 0 %.
     void keepRoutes();
     void disconnect(int param); // to 0 %, and its wire goes
     void connect(int from, int to);
-    // Moves the route from `from` into `to` over to `into` (kNodes: the output), with its amount and modulation.
+    // Moves the route from `from` into `to` over to `into` (kNodes: the output; a bus's node), with its amount and
+    // modulation.
     void reroute(int from, int to, int into);
     // Moves the route from `from` into `to` (kNodes: the output) over to come from `source`, with its amount, mode and
     // modulation.
@@ -77,8 +91,8 @@ public:
 
 private:
     // The route `param` moved onto `next`, which isn't wired yet: its depth, mode and modulation go along, undoably, and
-    // the filter or shaper `goesOut` (if there is one) goes out.
-    void moveRoute(int param, int next, int goesOut = -1);
+    // the send `takeOver` (if there is one: a filter's or a shaper's that takes a send moved into it over) goes on.
+    void moveRoute(int param, int next, int takeOver = -1);
     // Hides (UiLayout::hiddenNodes) the nodes shown dim `before` an edit that no longer show: their last
     // connection went.
     void hideUnwired(const std::vector<int> &before);

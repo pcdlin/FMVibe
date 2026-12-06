@@ -1029,25 +1029,43 @@ Point slopeItem(int slope) {
 }
 
 // Every node has its row and column, A..F, F1 and F2, then S1 and S2; the output is the last column.
-Point gridCellCenter(int row, int col) {
-    return detail::gridCell(row, col).center();
+Point gridCellCenter(int row, int col) { // `col` kNodes the OUT column, a bus's node its column
+    return detail::matrixCell(row, col).center();
 }
 
 Point nodeCenter(const UiLayout &layout, int node) {
     const Rect g = detail::kGraph;
+    if (detail::isBusNode(node)) { // where it was put, or where it goes until then
+        const int bus = detail::busOfNode(node);
+        const bool placed = layout.busX[bus] >= 0.0f && layout.busY[bus] >= 0.0f;
+        return {g.x + (placed ? layout.busX[bus] : kBusHomeX[bus]) * g.w,
+                g.y + (placed ? layout.busY[bus] : kBusHomeY[bus]) * g.h};
+    }
     if (node >= kOps)
         return {g.x + layout.boxX[node - kOps] * g.w, g.y + layout.boxY[node - kOps] * g.h};
     return {g.x + layout.nodeX[node] * g.w, g.y + layout.nodeY[node] * g.h};
 }
 
-// A node's label on its line to OUT: halfway between its outline and the arrowhead on OUT's edge, or left of the
-// line where the node sits too close to OUT for it (see outWireOf()). The arrowhead's middle.
-Point outLabelOf(const UiLayout &layout, int node) {
+// A node's label on its line to OUT, its direct send: halfway between its outline and the arrowhead on OUT's edge, or
+// left of the line where the node sits too close to OUT for it (see outWireOf()). The arrowhead's middle.
+Point directLabelOf(const UiLayout &layout, int node) {
     return detail::outWireOf(node, nodeCenter(layout, node)).label;
 }
-Point outArrowOf(const UiLayout &layout, int node) {
+Point directArrowOf(const UiLayout &layout, int node) {
     const detail::OutWire w = detail::outWireOf(node, nodeCenter(layout, node));
     return {w.end.x + w.dir.x * 4.0f, w.end.y + w.dir.y * 4.0f};
+}
+// The same for its send into FX 1 (its Out), a straight wire into FX 1's node.
+detail::Wire fxOneWireOf(const UiLayout &layout, int node) {
+    const int fx1 = detail::busNode(0);
+    return detail::wireBetween(node, nodeCenter(layout, node), fx1, nodeCenter(layout, fx1), 0.0f);
+}
+Point outLabelOf(const UiLayout &layout, int node) {
+    return fxOneWireOf(layout, node).label;
+}
+Point outArrowOf(const UiLayout &layout, int node) {
+    const detail::Wire w = fxOneWireOf(layout, node);
+    return {w.end.x + w.tangent.x * 4.0f, w.end.y + w.tangent.y * 4.0f};
 }
 
 // The middle of a wire's arrowhead, from operator center `a` to operator center `b`, bowed as in view.cpp: the head
@@ -1102,10 +1120,16 @@ Point ghostOf(const FakeController &model, int node) {
                    std::find(layout.keptRoutes.begin(), layout.keptRoutes.end(), param) != layout.keptRoutes.end();
         },
         layout.hiddenNodes);
-    auto off = [&](int n) { return !shown[n]; };
-    auto width = [](int n) { return n >= kOps ? 34.0f : 24.0f; };
+    // The nodes off, then FX 2 and FX 3 while not in use.
+    auto off = [&](int n) {
+        if (detail::isBusNode(n))
+            return n != detail::busNode(0) && !fxBusUsed([&](int index) { return model.value(index); },
+                                                         detail::busOfNode(n));
+        return n < kNodes && !shown[n];
+    };
+    auto width = [](int n) { return detail::isBusNode(n) ? 42.0f : n >= kOps ? 34.0f : 24.0f; };
     float x = detail::kRouting.right() - 16.0f + 6.0f;
-    for (int n = 0; n < kNodes; ++n)
+    for (int n = 0; n < kGraphNodes; ++n)
         if (off(n))
             x -= width(n) + 6.0f;
     for (int n = 0; n < node; ++n)
@@ -1117,6 +1141,8 @@ Point ghostOf(const FakeController &model, int node) {
 // A point on a node's edge, where a drag connects it: an operator's lower right, a filter's or shaper's right side.
 Point portOf(const UiLayout &layout, int node) {
     const Point c = nodeCenter(layout, node);
+    if (detail::isBusNode(node)) // a bus's hexagon's bottom
+        return {c.x, c.y + detail::kBusHalfH + 1.0f};
     if (node >= kOps)
         return {c.x + 33.0f, c.y};
     return {c.x + 17.3f, c.y + 17.3f};
@@ -1387,15 +1413,16 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
     type(view, "35");
     view.typeKey(View::Key::Enter);
     check(menuTyping && std::abs(model.value(opPhase) - 0.35) < 1e-9, "a knob's menu has Edit value, which types into it");
-    // Ctrl+Click types into a route: A's label on its line to OUT in the graph, then its OUT cell in the matrix.
+    // Ctrl+Click types into a route: A's label on its send into FX 1 in the graph, then its OUT cell in the matrix (its
+    // Direct send).
     const Point aOut = outLabelOf(model.layout(), 0);
     view.mouseDown(aOut, {false, true});
     type(view, "50");
     view.mouseMove({600.0f, 328.0f}, {});
     check(view.typing() && renderer.save(view, dir / "16b-typing-route.png"), "render a route's value being typed");
     view.typeKey(View::Key::Enter);
-    const int aOutParam = paramIndex(0, OpParam::Out);
-    const bool outTyped = std::abs(model.value(aOutParam) - 0.5) < 1e-9;
+    const int aOutParam = detail::outParam(0);
+    const bool outTyped = std::abs(model.value(paramIndex(0, OpParam::Out)) - 0.5) < 1e-9;
     click(view, kMatrixTab);
     view.mouseDown(gridCellCenter(0, kNodes), {false, true});
     type(view, "25");
@@ -1411,7 +1438,7 @@ void runMore(const std::filesystem::path &dir, Renderer &renderer) {
         const Rect g = detail::kGraph;
         model.layout().nodeX[0] = (1060.0f - g.x) / g.w;
         model.layout().nodeY[0] = (170.0f - g.y) / g.h;
-        const Point at{outLabelOf(model.layout(), 0).x, 0.5f * (detail::moreMenuItem(detail::kMoreLoadMapping).bottom() +
+        const Point at{directLabelOf(model.layout(), 0).x, 0.5f * (detail::moreMenuItem(detail::kMoreLoadMapping).bottom() +
                                                                 detail::moreMenuItem(detail::kMoreManual).y)};
         view.mouseMove(at, {});
         const bool labelTakes = view.cursor() == CursorKind::Vertical;
@@ -3486,6 +3513,7 @@ void checkAlgorithms(const std::filesystem::path &dir, Renderer &renderer) {
     // A patch of its own: A, B, C and F1 on; B into A at 35 %, B's feedback at 30 %, C into A at 55 % as Linear FM with
     // an LFO on it, A into F1 at 40 % (and going out too), C into F1 at 60 % and F1 out at 80 %.
     FakeController model;
+    auto fxOneSend = [](int node) { return detail::busSendParam(node, 0); }; // what goes out, into FX 1
     model.glowLevel = 0.5;
     View view(model);
     const int f1 = kOps;
@@ -3498,12 +3526,12 @@ void checkAlgorithms(const std::filesystem::path &dir, Renderer &renderer) {
     model.set(detail::routeModeParam(2, 0), static_cast<double>(RouteMode::LinearFm));
     model.set(detail::routeParam(0, f1), 0.40);
     model.set(detail::routeParam(2, f1), 0.60);
-    model.set(detail::outParam(f1), 0.80);
+    model.set(fxOneSend(f1), 0.80);
     model.set(paramIndex(0, SourceParam::Type), static_cast<double>(SourceType::Lfo));
     model.set(sourceEnabledIndex(0), 1.0);
     model.set(slotTargetIndex(0, 0), slotTargetValue(matrixIndex(2, 0)));
-    model.ui.keptRoutes = {detail::outParam(0), matrixIndex(1, 0), matrixIndex(1, 1), matrixIndex(2, 0),
-                           detail::routeParam(0, f1), detail::routeParam(2, f1), detail::outParam(f1)};
+    model.ui.keptRoutes = {fxOneSend(0), matrixIndex(1, 0), matrixIndex(1, 1), matrixIndex(2, 0),
+                           detail::routeParam(0, f1), detail::routeParam(2, f1), fxOneSend(f1)};
     view.poll();
     const ParamValues before = model.values;
     const UiLayout layoutBefore = model.ui;
@@ -3525,12 +3553,12 @@ void checkAlgorithms(const std::filesystem::path &dir, Renderer &renderer) {
               std::find(model.ui.keptRoutes.begin(), model.ui.keptRoutes.end(), matrixIndex(2, 0)) ==
                   model.ui.keptRoutes.end(),
           "an algorithm disconnects the routes it hasn't, their modes and modulation with them");
-    check(model.value(detail::outParam(0)) == 1.0 && model.value(detail::outParam(2)) == 0.0 &&
-              about(model.value(detail::outParam(4)), third) && model.value(detail::outParam(1)) == 0.0 &&
-              model.value(detail::outParam(3)) == 0.0 && model.value(detail::outParam(5)) == 0.0,
+    check(model.value(fxOneSend(0)) == 1.0 && model.value(fxOneSend(2)) == 0.0 &&
+              about(model.value(fxOneSend(4)), third) && model.value(fxOneSend(1)) == 0.0 &&
+              model.value(fxOneSend(3)) == 0.0 && model.value(fxOneSend(5)) == 0.0,
           "an algorithm's carriers go out (as they did, through a filter too, or at 1 / sqrt(carriers)), the others not");
     check(model.value(paramIndex(0, FilterParam::Enabled)) == 1.0 && model.value(detail::routeParam(0, f1)) == 0.40 &&
-              model.value(detail::routeParam(2, f1)) == 0.60 && model.value(detail::outParam(f1)) == 0.80 &&
+              model.value(detail::routeParam(2, f1)) == 0.60 && model.value(fxOneSend(f1)) == 0.80 &&
               model.ui.boxX == layoutBefore.boxX && model.ui.boxY == layoutBefore.boxY,
           "an algorithm leaves the filters, their places and the sends into them alone");
     check(view.currentAlgorithm() == 4, "an operator going out through a filter counts as a carrier");
@@ -3541,7 +3569,7 @@ void checkAlgorithms(const std::filesystem::path &dir, Renderer &renderer) {
     view.applyAlgorithm(32); // four operators' 1: D into C into B into A
     view.poll();
     check(model.value(paramIndex(4, OpParam::Enabled)) == 0.0 && model.value(paramIndex(5, OpParam::Enabled)) == 0.0 &&
-              model.value(matrixIndex(5, 4)) == View::kAlgorithmDepth && model.value(detail::outParam(4)) == third,
+              model.value(matrixIndex(5, 4)) == View::kAlgorithmDepth && model.value(fxOneSend(4)) == third,
           "a four-operator algorithm switches E and F off, leaving their routes and outputs as they were");
     check(model.value(detail::outParam(2)) == 0.0 && model.value(detail::routeParam(2, f1)) == 0.0 &&
               model.value(detail::routeParam(0, f1)) == 0.40 && view.currentAlgorithm() == 32,
@@ -4330,14 +4358,18 @@ void checkHints(const std::filesystem::path &dir, Renderer &renderer) {
     // The matrix: its hints under the legend, likewise.
     click(view, kMatrixTab);
     const Rect matrixHints{detail::kRouting.right() - 300.0f, detail::kRouting.y + 160.0f, 290.0f, 200.0f};
+    // (And under the panel, where they mustn't reach: the same with them as without.)
+    const Rect underPanel{detail::kLegendX, detail::kRouting.bottom() + 1.0f, detail::kLegendW, 10.0f};
     const std::vector<uint32_t> matrixWired = shot("45d-hint-matrix-wired.png", away, matrixHints);
+    const std::vector<uint32_t> underWired = region(underPanel);
     const std::vector<uint32_t> overCell =
         shot("45e-hint-matrix-cell.png", rectCenter(detail::gridCell(2, 3)), matrixHints);
+    const std::vector<uint32_t> underCell = region(underPanel);
     model.set(matrixIndex(1, 0), 0.0);
     view.poll();
     const std::vector<uint32_t> matrixBare = shot("45f-hint-matrix-new.png", away, matrixHints);
-    check(matrixWired != matrixBare && overCell == matrixBare,
-          "the matrix's hints show while no node feeds another, or while the mouse is over a cell");
+    check(matrixWired != matrixBare && overCell == matrixBare && underCell == underWired,
+          "the matrix's hints show while no node feeds another, or while the mouse is over a cell, inside the panel");
     // The effects: with a delay in the row, its hint only while the mouse is over its title.
     click(view, kFxTab);
     addFx(view, FxType::Delay);
@@ -12225,6 +12257,352 @@ void testPillOnTop(const std::filesystem::path &dir, Renderer &renderer) {
           "a resting label takes a drag over the wire's start under it");
 }
 
+// A node's sends and the buses' wires, dragged: from A's edge onto FX 2's ghost, ringed while held there (read off the
+// rendered pixels), a send into FX 2, which comes into use (out to OUT, placed clear of the nodes), one undo step; its
+// arrowhead onto FX 3's ghost moving it there, FX 2 docked again as nothing goes into it, and onto OUT making it A's
+// Direct send, FX 3 docked; FX 1's edge onto FX 2's ghost sending FX 1 into FX 2, and that wire's arrowhead let go of
+// in empty space taking it away, FX 2 docked again; a send drawn straight to begin with.
+void testBusWires(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    const UiLayout &layout = model.layout();
+    view.poll();
+    const int fx1 = detail::busNode(0), fx2 = detail::busNode(1), fx3 = detail::busNode(2);
+    auto used = [&](int bus) { return model.value(paramIndex(bus, BusParam::Used)) >= 0.5; };
+    auto send = [&](int node, int bus) { return model.value(detail::busSendParam(node, bus)); };
+    auto arrow = [&](int from, int to) { // a straight send's arrowhead
+        const detail::Wire w = detail::wireBetween(from, nodeCenter(layout, from), to, nodeCenter(layout, to), 0.0f);
+        return Point{w.end.x + w.tangent.x * 4.0f, w.end.y + w.tangent.y * 4.0f};
+    };
+    auto brightest = [&](Point at) {
+        const uint32_t p = renderer.pixel(at);
+        return std::max({p >> 16 & 255, p >> 8 & 255, p & 255});
+    };
+    // Held over FX 2's ghost, it is ringed above its top.
+    const Point ghost2 = ghostOf(model, fx2), ringAt{ghost2.x, ghost2.y - 16.0f};
+    renderer.save(view, dir / "1r-send-ghost-before.png");
+    const unsigned before = brightest(ringAt);
+    const Point port = portOf(layout, 0);
+    view.mouseDown(port, {});
+    view.mouseMove({0.5f * (port.x + ghost2.x), 0.5f * (port.y + ghost2.y)}, {});
+    view.mouseMove(ghost2, {});
+    const bool heldShot = renderer.save(view, dir / "1r-send-onto-ghost.png");
+    const unsigned held = brightest(ringAt);
+    view.mouseUp(ghost2, {});
+    const bool intoTwo = used(1) && send(0, 1) == 1.0 && send(0, 0) == 1.0 && layout.busX[1] >= 0.0f &&
+                         model.value(detail::outParam(fx2)) == 1.0;
+    view.mouseMove({600.0f, 600.0f}, {});
+    const bool shot = renderer.save(view, dir / "1r-send-into-fx2.png");
+    std::printf("      above FX 2's ghost: %u, %u with a send held over it\n", before, held);
+    check(heldShot && shot && held > before + 40 && intoTwo,
+          "a node's edge dragged onto a bus's ghost sends into it, the bus in use, out to OUT (read off the rendered "
+          "pixels)");
+    view.undo();
+    const bool undone = !used(1) && send(0, 1) == 0.0;
+    view.redo();
+    const bool straight = std::none_of(layout.wireBends.begin(), layout.wireBends.end(), [&](const auto &bend) {
+        return bend.first == detail::busSendParam(0, 1);
+    });
+    check(undone && used(1) && straight, "a send into a bus taking it into use is one undo step, drawn straight");
+    // Its arrowhead onto FX 3's ghost: FX 3 in use, FX 2 docked again.
+    drag(view, arrow(0, fx2), ghostOf(model, fx3));
+    const bool movedThree = used(2) && !used(1) && send(0, 2) == 1.0 && send(0, 1) == 0.0;
+    view.undo();
+    const bool backTwo = used(1) && !used(2) && send(0, 1) == 1.0;
+    view.redo();
+    check(movedThree && backTwo, "a send's arrowhead onto another bus's ghost moves it there, the bus it left docked, "
+                                 "undoably");
+    // Onto OUT: A's Direct send, past the effects, FX 3 docked.
+    drag(view, arrow(0, fx3), detail::kOutCore);
+    check(!used(2) && send(0, 2) == 0.0 && send(0, kFxBuses) == 1.0,
+          "a send's arrowhead onto OUT makes it the node's Direct send, the bus it left docked");
+    // FX 1's edge onto FX 2's ghost: FX 1 into FX 2, as well as out; let go of in empty space, that wire goes.
+    drag(view, portOf(layout, fx1), ghostOf(model, fx2));
+    const int oneTwo = detail::routeParam(fx1, fx2);
+    const bool chained = used(1) && model.value(oneTwo) == 1.0 && model.value(detail::outParam(fx1)) == 1.0;
+    view.mouseMove({600.0f, 600.0f}, {});
+    renderer.save(view, dir / "1r-fx1-into-fx2.png");
+    drag(view, arrow(fx1, fx2), {700.0f, 200.0f});
+    check(chained && model.value(oneTwo) == 0.0 && !used(1),
+          "a bus's edge dragged onto a later bus's ghost sends it there, and its arrowhead let go of in empty space "
+          "takes it away, the bus docked again");
+}
+
+// A bus's page in the inspector: a click on FX 1's node shows it, FX 1 lit on its title row (read off the rendered
+// pixels) and no node's tab; FX 2 picked there taking it into use and showing its page, one undo step; its power switch,
+// Level and Pan, each undoable; A's send into it listed under INPUTS, its label setting it, its name showing A's page;
+// + Effect opening the FX view on FX 2 with its list of effects, the effect picked going on FX 2's line alone; that
+// effect's row on the page, its power switch switching it off and a click on it showing it in the FX view, picked;
+// OUT under OUTPUTS, its label setting FX 2's Out, FX 3 listed once in use; and FX 2's node double-clicked in the graph
+// showing it in the FX view.
+void testBusPage(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    const UiLayout &layout = model.layout();
+    view.poll();
+    const int fx1 = detail::busNode(0), fx2 = detail::busNode(1);
+    auto used = [&](int bus) { return model.value(paramIndex(bus, BusParam::Used)) >= 0.5; };
+    auto away = [&] { view.mouseMove({600.0f, 600.0f}, {}); };
+    auto brightest = [&](Point at) {
+        const uint32_t px = renderer.pixel(at);
+        return std::max({px >> 16 & 255, px >> 8 & 255, px & 255});
+    };
+    // FX 1's node clicked: its page, FX 1 lit on its title row, FX 3 not.
+    click(view, nodeCenter(layout, fx1));
+    away();
+    const bool fx1Shot = renderer.save(view, dir / "1s-bus-page-fx1.png");
+    auto segment = [](int bus) {
+        const Rect r = detail::busPickButton(bus);
+        return Point{r.x + 4.0f, r.center().y};
+    };
+    const unsigned lit = brightest(segment(0)), unlit = brightest(segment(2));
+    std::printf("      FX 1's segment shown %u, FX 3's %u\n", lit, unlit);
+    check(fx1Shot && layout.selectedBus == 0 && lit > unlit + 25,
+          "a click on a bus's node shows its page, the bus lit on its title row (read off the rendered pixels)");
+
+    // FX 2 picked there: in use, its page; undone, not in use.
+    click(view, detail::busPickButton(1).center());
+    const bool picked = used(1) && layout.selectedBus == 1;
+    view.undo();
+    const bool unpicked = !used(1);
+    view.redo();
+    check(picked && unpicked && used(1), "a bus picked on a bus's page comes into use and shows its page, undoably");
+
+    // Its power switch, Level and Pan.
+    const int on = paramIndex(1, BusParam::On), level = paramIndex(1, BusParam::Level), pan = paramIndex(1, BusParam::Pan);
+    click(view, detail::kBusPowerButton.center());
+    const bool off = model.value(on) < 0.5;
+    away();
+    const bool offShot = renderer.save(view, dir / "1s-bus-page-off.png");
+    view.undo();
+    const Point levelKnob = detail::busKnob(0), panKnob = detail::busKnob(1);
+    const double levelWas = model.value(level);
+    drag(view, levelKnob, {levelKnob.x, levelKnob.y + 30.0f});
+    const bool levelDown = model.value(level) < levelWas;
+    view.undo();
+    drag(view, panKnob, {panKnob.x, panKnob.y - 30.0f});
+    const bool panRight = model.value(pan) > 0.0;
+    view.undo();
+    check(off && offShot && model.value(on) >= 0.5 && levelDown && model.value(level) == levelWas && panRight &&
+              model.value(pan) == 0.0,
+          "a bus's page's power switch, Level and Pan set it, undoably");
+
+    // A's send into FX 2 under INPUTS: its label sets it, its name shows A's page.
+    const int aSend = detail::busSendParam(0, 1);
+    model.set(aSend, 0.5);
+    view.poll();
+    const float inY = detail::kBusIoTop + detail::kIoHeadH;
+    const Point aLabel = detail::inputsDepth(inY).center();
+    drag(view, aLabel, {aLabel.x, aLabel.y - 20.0f});
+    const bool sendUp = model.value(aSend) > 0.5;
+    view.undo();
+    click(view, detail::inputsName(inY).center());
+    const bool aShown = layout.selectedBus < 0 && layout.selectedNode == 0;
+    click(view, nodeCenter(layout, fx2));
+    check(sendUp && model.value(aSend) == 0.5 && aShown && layout.selectedBus == 1,
+          "a send into a bus is listed on its page, its label setting it and its name showing its node");
+
+    // + Effect: the FX view on FX 2, its list open; a delay picked goes on FX 2's line, not FX 1's.
+    const float effectsY = inY + detail::kInputsStep + detail::kIoGap + detail::kIoHeadH;
+    click(view, detail::busEffectAdd(effectsY).center());
+    const bool fxShown = layout.view == RoutingView::Fx && layout.fxBus == 1;
+    click(view, fxMenuItem(FxType::Delay));
+    FxGraphModel graph(model);
+    const std::vector<int> two = FxGraphModel::chain(graph.line(1)), one = FxGraphModel::chain(graph.line(0));
+    const int slot = two.size() == 1 ? two[0] : -1;
+    check(fxShown && slot >= 0 && one.empty() && graph.slotType(slot) == FxType::Delay,
+          "+ Effect on a bus's page opens the FX view on that bus with its list of effects, which puts it on that bus");
+
+    // Its row on the page: its power switch, and a click showing it in the FX view, picked.
+    click(view, kRoutingTab);
+    away();
+    const bool rowShot = renderer.save(view, dir / "1s-bus-page-fx2.png");
+    click(view, detail::busEffectPower(effectsY).center());
+    const bool effectOff = model.value(paramIndex(slot, FxParam::Enabled)) < 0.5;
+    view.undo();
+    click(view, detail::busEffectRow(effectsY).center());
+    const bool effectShown = layout.view == RoutingView::Fx && layout.fxBus == 1 && layout.fxSelected == slot;
+    click(view, kRoutingTab);
+    check(rowShot && effectOff && model.value(paramIndex(slot, FxParam::Enabled)) >= 0.5 && effectShown,
+          "a bus's effect's row switches it off by its power switch and shows it in the FX view by a click");
+
+    // OUTPUTS: OUT, its label setting FX 2's Out; FX 3 listed before it once in use.
+    const float outY = effectsY + 2.0f * detail::kBusEffectH + detail::kIoGap + detail::kIoHeadH;
+    const Point outLabel = detail::inputsDepth(outY).center();
+    const int out = detail::outParam(fx2);
+    const double outWas = model.value(out);
+    drag(view, outLabel, {outLabel.x, outLabel.y + 20.0f});
+    const bool outDown = model.value(out) < outWas;
+    view.undo();
+    click(view, detail::busPickButton(2).center()); // FX 3 into use, and back to FX 2's page
+    click(view, detail::busPickButton(1).center());
+    const int twoThree = detail::routeParam(fx2, detail::busNode(2));
+    drag(view, outLabel, {outLabel.x, outLabel.y - 20.0f}); // FX 3's row now, OUT's under it
+    const bool intoThree = model.value(twoThree) > 0.0 && model.value(out) == outWas;
+    away();
+    renderer.save(view, dir / "1s-bus-page-outputs.png");
+    check(outDown && intoThree, "a bus's page lists the later buses in use and OUT, their labels setting its sends");
+
+    // FX 2's node double-clicked in the graph: the FX view on FX 2.
+    click(view, kRoutingTab);
+    doubleClick(view, nodeCenter(layout, fx2));
+    check(layout.view == RoutingView::Fx && layout.fxBus == 1, "a bus's node double-clicked shows it in the FX view");
+}
+
+// The FX view's bus tabs: FX 1's shown to begin with, a line under it in its color (read off the rendered pixels); FX 2's
+// taking it into use and showing its line, empty, one undo step; + EFFECT putting an effect on FX 2's line alone, the
+// count beside it counting every bus's effects; FX 1's tab showing FX 1's line again, the graph's inspector showing
+// FX 1's effect rather than the one picked on FX 2; and the bin on FX 2 removing its effects alone, with the
+// modulation of their knobs, FX 1's effect and its modulation staying.
+void testFxBusTabs(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    const UiLayout &layout = model.layout();
+    view.poll();
+    click(view, kFxTab);
+    FxGraphModel graph(model);
+    ModulationModel mods(model);
+    click(view, detail::fxMenuButton().center()); // an effect on FX 1, modulated
+    click(view, fxMenuItem(FxType::Chorus));
+    const std::vector<int> first = FxGraphModel::chain(graph.line(0));
+    const int chorus = first.size() == 1 ? first[0] : -1;
+    if (chorus < 0) {
+        check(false, "an effect added on FX 1 goes on its line");
+        return;
+    }
+    mods.assign(kMaxSources, paramIndex(chorus, FxParam::ChorusMix)); // Macro 1
+    view.poll();
+    auto modulated = [&](int slot) {
+        const std::vector<Assignment> all = mods.assignments();
+        return std::any_of(all.begin(), all.end(), [&](const Assignment &m) { return fxSlotOf(m.target) == slot; });
+    };
+    auto apart = [](uint32_t a, uint32_t b) {
+        int sum = 0;
+        for (int shift : {16, 8, 0})
+            sum += std::abs(static_cast<int>(a >> shift & 0xFF) - static_cast<int>(b >> shift & 0xFF));
+        return sum;
+    };
+    auto underline = [](int bus) { return Point{detail::fxBusTab(bus).center().x, detail::fxBusTab(bus).bottom() - 1.0f}; };
+    auto away = [&] { view.mouseMove({600.0f, 600.0f}, {}); };
+    away();
+    const bool firstShot = renderer.save(view, dir / "1t-fx-bus-tabs-fx1.png");
+    const int lined = apart(renderer.pixel(underline(0)), renderer.pixel(underline(1)));
+    std::printf("      FX 1's tab's line apart from FX 2's by %d\n", lined);
+    check(firstShot && graph.shownBus() == 0 && lined > 60,
+          "the FX view shows FX 1 to begin with, its tab marked by a line in its color (read off the rendered pixels)");
+
+    // FX 2's tab: in use, its line shown (empty); undone, not in use, FX 1 shown again.
+    const int used2 = paramIndex(1, BusParam::Used);
+    click(view, detail::fxBusTab(1).center());
+    const bool shown2 = model.value(used2) >= 0.5 && layout.fxBus == 1 && graph.shownBus() == 1 && graph.line().empty();
+    view.undo();
+    const bool undone = model.value(used2) < 0.5 && graph.shownBus() == 0;
+    view.redo();
+    check(shown2 && undone && model.value(used2) >= 0.5, "a bus's tab takes it into use and shows its line, undoably");
+
+    // + EFFECT on FX 2: on its line alone, the count counting both.
+    click(view, detail::fxMenuButton().center());
+    click(view, fxMenuItem(FxType::Delay));
+    const std::vector<int> second = FxGraphModel::chain(graph.line(1));
+    const int delay = second.size() == 1 ? second[0] : -1;
+    mods.assign(kMaxSources, paramIndex(std::max(delay, 0), FxParam::DelayMix));
+    view.poll();
+    away();
+    const bool secondShot = renderer.save(view, dir / "1t-fx-bus-tabs-fx2.png");
+    check(secondShot && delay >= 0 && FxGraphModel::chain(graph.line(0)) == std::vector<int>{chorus} &&
+              layout.fxSelected == delay,
+          "+ EFFECT on a bus's tab puts the effect on that bus's line alone");
+
+    // FX 1's tab: its line, the graph's inspector showing its effect, not FX 2's picked one.
+    click(view, detail::fxModeButton(1).center());
+    click(view, detail::fxBusTab(0).center());
+    away();
+    renderer.save(view, dir / "1t-fx-bus-tabs-graph.png");
+    click(view, detail::cardPower(detail::fxInspectorCard(detail::fxSpan(FxType::Chorus)), false).center());
+    const bool chorusCard = model.value(paramIndex(chorus, FxParam::Enabled)) < 0.5;
+    const bool delayCard = model.value(paramIndex(delay, FxParam::Enabled)) < 0.5;
+    view.undo();
+    check(graph.shownBus() == 0 && chorusCard && !delayCard,
+          "a bus's tab shows its line in the graph, its inspector showing an effect of that line");
+
+    // The bin on FX 2: its effect and that effect's modulation go, FX 1's stay.
+    click(view, detail::fxBusTab(1).center());
+    click(view, detail::fxClearButton().center());
+    view.dialogKey(View::Key::Enter);
+    const bool cleared = graph.line(1).empty() && graph.slotType(delay) == FxType::None && !modulated(delay);
+    const bool kept = FxGraphModel::chain(graph.line(0)) == std::vector<int>{chorus} && modulated(chorus);
+    view.undo();
+    check(cleared && kept && FxGraphModel::chain(graph.line(1)) == std::vector<int>{delay} && modulated(delay),
+          "the bin on a bus's tab removes that bus's effects alone, with their modulation, undoably");
+}
+
+// The matrix's outputs and buses: the node grid's cells as large as before (kCellAspect wide, filling the panel's
+// height), the outputs' narrower after them; A's FX 1 cell filled in FX 1's color, its empty FX 2 cell not (read off the
+// rendered pixels); A's FX 2 cell double-clicked sending A into FX 2 and taking FX 2 into use, one undo step; the
+// staircase's FX 1 -> FX 2 cell double-clicked sending FX 1 on into FX 2, its FX 2 -> OUT cell dragged setting FX 2's
+// Out; FX 3's name over its output column showing its page and taking it into use; and Ctrl+Click typing a send.
+void testMatrixBuses(const std::filesystem::path &dir, Renderer &renderer) {
+    FakeController model;
+    View view(model);
+    const UiLayout &layout = model.layout();
+    view.poll();
+    click(view, kMatrixTab);
+    view.mouseMove({600.0f, 900.0f}, {});
+    const bool shot = renderer.save(view, dir / "6m-matrix-buses.png");
+    const int fx1 = detail::busNode(0), fx2 = detail::busNode(1), fx3 = detail::busNode(2);
+    const Rect node = detail::gridCell(0, 0), out = detail::matrixCell(0, fx1);
+    std::printf("      a node's cell %.1f x %.1f, an output's %.1f x %.1f\n", node.w, node.h, out.w, out.h);
+    auto apart = [](uint32_t a, uint32_t b) {
+        int sum = 0;
+        for (int shift : {16, 8, 0})
+            sum += std::abs(static_cast<int>(a >> shift & 0xFF) - static_cast<int>(b >> shift & 0xFF));
+        return sum;
+    };
+    auto edge = [](Rect r) { return Point{r.x + 4.0f, r.center().y}; }; // inside its fill, clear of its number
+    const int filled = apart(renderer.pixel(edge(out)), renderer.pixel(edge(detail::matrixCell(0, fx2))));
+    std::printf("      A's FX 1 cell apart from its FX 2 cell by %d\n", filled);
+    check(shot && std::abs(node.w / node.h - detail::kCellAspect) < 1e-4f && node.h > 27.0f && out.w < node.w &&
+              out.h == node.h && filled > 60,
+          "the matrix's node cells keep their size, its outputs' narrower, a send filled in its bus's color "
+          "(read off the rendered pixels)");
+
+    // A's FX 2 cell: A into FX 2, FX 2 into use, one undo step.
+    const int aFx2 = detail::busSendParam(0, 1), used2 = paramIndex(1, BusParam::Used);
+    doubleClick(view, gridCellCenter(0, fx2));
+    const bool sent = model.value(aFx2) == 1.0 && model.value(used2) >= 0.5;
+    view.undo();
+    const bool unsent = model.value(aFx2) == 0.0 && model.value(used2) < 0.5;
+    view.redo();
+    check(sent && unsent && model.value(aFx2) == 1.0, "a matrix cell into a bus sends a node into it and takes it into "
+                                                      "use, undoably");
+
+    // The staircase: FX 1 on into FX 2; FX 2's Out dragged down.
+    const int oneTwo = detail::routeParam(fx1, fx2), twoOut = detail::outParam(fx2);
+    doubleClick(view, gridCellCenter(fx1, fx2));
+    const bool onward = model.value(oneTwo) == 1.0;
+    const double outWas = model.value(twoOut);
+    const Point twoOutCell = gridCellCenter(fx2, kNodes);
+    drag(view, twoOutCell, {twoOutCell.x, twoOutCell.y + 20.0f});
+    const bool outDown = model.value(twoOut) < outWas;
+    view.mouseMove({600.0f, 900.0f}, {});
+    renderer.save(view, dir / "6n-matrix-staircase.png");
+    view.undo();
+    check(onward && outDown && model.value(twoOut) == outWas,
+          "the matrix's staircase sends a bus on into a later bus and sets its Out");
+
+    // FX 3's name over its output column: its page, FX 3 into use.
+    click(view, detail::matrixColumnName(detail::outputCell(0, 2)).center());
+    check(layout.selectedBus == 2 && model.value(paramIndex(2, BusParam::Used)) >= 0.5,
+          "a bus's name in the matrix shows its page, taking it into use");
+
+    // Ctrl+Click on B's OUT cell types its direct send.
+    view.mouseDown(gridCellCenter(1, kNodes), {false, true});
+    type(view, "40");
+    view.typeKey(View::Key::Enter);
+    check(std::abs(model.value(detail::outParam(1)) - 0.4) < 1e-9 && model.value(detail::routeParam(1, fx3)) == 0.0,
+          "Ctrl+Click types a send's amount in the matrix");
+}
+
 // The node the inspector shows is filled with its color and ringed in it in the graph, and picking another node moves
 // both there (read off the rendered pixels); a switched-off node's ghost is filled while it is the one shown.
 // A node's line to OUT bends as a wire does: straight to begin with, dragged sideways from a third of the way along
@@ -12233,7 +12611,9 @@ void testOutBend(const std::filesystem::path &dir, Renderer &renderer) {
     FakeController model;
     View view(model);
     const UiLayout &layout = model.layout();
-    const int out = paramIndex(0, OpParam::Out);
+    const int out = detail::outParam(0); // A's Direct send, on beside its send into FX 1
+    model.set(out, 1.0);
+    view.poll();
     const Point a = nodeCenter(layout, 0);
     auto along = [&](float bend, float t) {
         const detail::OutWire w = detail::outWireOf(0, a, bend);
@@ -13067,15 +13447,19 @@ void testLabelClearOfNode(const std::filesystem::path &dir, Renderer &renderer) 
 }
 
 // A label beside its wire, where nowhere along it is clear: A on OUT's row, close to it, B sitting across the middle of
-// A's short line to OUT. Its label goes just above or below the line, off B (whose menu a right-click on it then
-// opens, where the label, drawn over the nodes, would open its own), and not over OUT. Where a label is is read off
+// A's short line to OUT (its Direct send; FX 1 moved off the row). Its label goes just above or below the line, off B
+// (whose menu a right-click on it then opens, where the label, drawn over the nodes, would open its own), and not over
+// OUT. Where a label is is read off
 // the right-click menu: a label's offers Edit value.
 void testLabelBesideWire(const std::filesystem::path &dir, Renderer &renderer) {
     FakeController model;
     View view(model);
     UiLayout &layout = model.ui;
     model.set(paramIndex(1, OpParam::Enabled), 1.0);
-    model.set(detail::outParam(0), 1.0);
+    model.set(detail::outParam(0), 1.0); // A straight out, sending nothing into FX 1, which sits out of the way
+    model.set(paramIndex(0, OpParam::Out), 0.0);
+    layout.busX[0] = kBusHomeX[2];
+    layout.busY[0] = kBusHomeY[2];
     const Point aAt{detail::kOutCore.x - 190.0f, detail::kOutCore.y};
     const Point bAt{detail::kOutCore.x - 101.0f, detail::kOutCore.y};
     layout.nodeX[0] = (aAt.x - detail::kGraph.x) / detail::kGraph.w;
@@ -17164,27 +17548,31 @@ void run(const std::filesystem::path &dir, float scale) {
     doubleClick(view, kPanKnob);
     check(panned && model.value(paramIndex(0, OpParam::Pan)) == 0.0 && model.value(paramIndex(0, OpParam::Out)) == 1.0,
           "an operator's Pan knob turns from the middle and resets to it, its output left alone");
-    // Modulation dropped on a silent operator's OUT cell in the matrix shows its wire to OUT; Disconnect takes both
-    // away. (Its arrowhead's menu has Disconnect too; its label has slid down the line, off E under B.)
+    // Modulation dropped on a silent operator's OUT cell in the matrix shows its wire to OUT, its direct send;
+    // Disconnect takes both away. (Its arrowhead's menu has Disconnect too; its label has slid down the line, off E
+    // under B.)
     click(view, b);
     click(view, kMatrixTab);
     drag(view, sourceHandle(0), gridCellCenter(1, kNodes));
     click(view, kRoutingTab);
-    const Point bOut = outArrowOf(layout, 1);
-    check(slotTarget(model.value(slotTargetIndex(0, 1))) == paramIndex(1, OpParam::Out) &&
-              model.value(paramIndex(1, OpParam::Out)) == 0.0 && outDisconnect(bOut) >= 0,
+    // (Asked along its line: by OUT's edge the arrowheads of the lines to it lie close, FX 1's among them.)
+    const detail::OutWire bWire = detail::outWireOf(1, nodeCenter(layout, 1));
+    const Point bOut{bWire.start.x + (bWire.end.x - bWire.start.x) * 0.7f,
+                     bWire.start.y + (bWire.end.y - bWire.start.y) * 0.7f};
+    const int bDirect = detail::outParam(1);
+    check(slotTarget(model.value(slotTargetIndex(0, 1))) == bDirect && model.value(bDirect) == 0.0 &&
+              outDisconnect(bOut) >= 0,
           "modulating an operator's output at 0 % shows its wire to OUT");
     view.mouseMove({400.0f, 328.0f}, {});
     check(renderer.save(view, dir / "2c-modulated-out.png"), "render a modulated output at 0 %");
     view.menuCommand(outDisconnect(bOut));
-    // (Asked along its line: by OUT's edge the arrowheads of the lines to it lie close, A's among them.)
-    const Point bLine = detail::outWireOf(1, nodeCenter(layout, 1)).start;
-    check(outDisconnect({bLine.x + 12.0f, bLine.y}) < 0 && slotTarget(model.value(slotTargetIndex(0, 1))) < 0,
+    check(outDisconnect(bOut) < 0 && slotTarget(model.value(slotTargetIndex(0, 1))) < 0 &&
+              model.value(detail::outParam(detail::busNode(0))) == 1.0,
           "Disconnect takes an output's wire away with its modulation");
     click(view, a);
 
     // Dragging a wire's arrowhead moves the route there, with its amount and modulation: B -> A onto C, Env 1
-    // going along, and back by undo; A's arrow to OUT onto C, then A -> C's onto the bus, so A goes out again.
+    // going along, and back by undo; A's arrow into FX 1 onto C, then A -> C's onto FX 1, so A goes out again.
     // Let go of in empty space, an arrowhead takes its route away, with its modulation, and undo brings it back.
     {
         const Point cNode = nodeCenter(layout, 2);
@@ -17212,9 +17600,9 @@ void run(const std::filesystem::path &dir, float scale) {
         const int aOutParam = paramIndex(0, OpParam::Out);
         drag(view, outArrowOf(layout, 0), cNode);
         const bool outMoved = model.value(aOutParam) == 0.0 && model.value(matrixIndex(0, 2)) == 1.0;
-        drag(view, arrowOf(a, cNode), kOutCore);
+        drag(view, arrowOf(a, cNode), nodeCenter(layout, detail::busNode(0)));
         check(outMoved && model.value(aOutParam) == 1.0 && model.value(matrixIndex(0, 2)) == 0.0,
-              "an arrow to OUT moves onto a node, and a wire's arrow onto the OUT bus");
+              "an arrow into FX 1 moves onto a node, and a wire's arrow onto FX 1");
         view.mouseDown(arrowOf(b, a), {});
         view.mouseMove({400.0f, 298.0f}, {});
         view.mouseMove({400.0f, 268.0f}, {});
@@ -18212,11 +18600,11 @@ void run(const std::filesystem::path &dir, float scale) {
     view.mouseMove({400.0f, 328.0f}, {});
     renderer.save(view, dir / "3d-filter-unfed.png");
     const uint32_t unfed = tabDot(renderer, kOps);
-    // Like an operator or a shaper, it starts routed nowhere; its edge dragged onto the bus sends it out, with its
-    // line to OUT, though nothing goes into it, and that line's arrowhead let go of in empty space takes it away.
+    // Like an operator or a shaper, it starts routed nowhere; its edge dragged onto FX 1 sends it there, with its
+    // wire, though nothing goes into it, and that wire's arrowhead let go of in empty space takes it away.
     const int f1Out = paramIndex(0, FilterParam::Out);
     const bool startsNowhere = model.value(f1Out) == 0.0;
-    drag(view, portOf(layout, kOps), kOutCore);
+    drag(view, portOf(layout, kOps), nodeCenter(layout, detail::busNode(0)));
     view.mouseMove({400.0f, 328.0f}, {});
     const bool routedOut = model.value(f1Out) == 1.0 && renderer.save(view, dir / "3d-filter-out.png");
     drag(view, outArrowOf(layout, kOps), {kOutCore.x, kOutCore.y + 110.0f});
@@ -18551,7 +18939,8 @@ void run(const std::filesystem::path &dir, float scale) {
     {
         // Its cells are as much wider than tall as kCellAspect says, the mouse finding each across its whole width, and
         // the cells, then the legend, stay inside the panel: nothing is drawn along the panel's right edge.
-        const Rect first = detail::gridCell(0, 0), last = detail::gridCell(kNodes - 1, detail::kGridCols - 1);
+        const Rect first = detail::gridCell(0, 0), last = detail::matrixCell(kNodes - 1, kNodes);
+        const Rect stair = detail::stairCell(kFxBuses - 1, kFxBuses);
         const bool ratio = std::abs(first.w / first.h - detail::kCellAspect) < 1e-4f;
         const std::vector<MenuItem> inCell = view.contextMenu({first.right() - 1.0f, first.center().y});
         const std::vector<MenuItem> inGap = view.contextMenu({first.right() + 0.5f * detail::kCellGap, first.center().y});
@@ -18559,7 +18948,8 @@ void run(const std::filesystem::path &dir, float scale) {
         bool clear = true;
         for (float y = detail::kRouting.y + 12.0f; y < detail::kRouting.bottom() - 12.0f; y += 1.0f)
             clear = clear && renderer.pixel({edge, y}) == renderer.pixel({edge, detail::kRouting.y + 12.0f});
-        check(ratio && !inCell.empty() && inGap.empty() && last.right() < detail::kLegendX && clear,
+        check(ratio && !inCell.empty() && inGap.empty() && last.right() < detail::kLegendX &&
+                  stair.bottom() < detail::kLegendY - 18.0f && clear,
               "the matrix's cells keep their ratio, and they and the legend stay inside the panel");
     }
     // The tab shown opens the panel's top edge under it, the edge running on under the others; one under the mouse
@@ -18642,7 +19032,7 @@ void run(const std::filesystem::path &dir, float scale) {
     view.undo();
     check(backward && itself && model.value(filterLinkIndex(1, 0)) == 0.0 && model.value(filterLinkIndex(0, 0)) == 0.0,
           "a filter's edge dragged onto an earlier filter feeds it, and onto itself feeds it back");
-    drag(view, bottomEdge(s1), kOutCore); // onto OUT
+    drag(view, bottomEdge(s1), nodeCenter(layout, detail::busNode(0))); // into FX 1
     check(model.value(filterLinkIndex(0, 1)) == 0.5 && model.value(shaperModIndex(0, 1)) == 0.3 &&
               model.value(shaperFilterIndex(0, 0)) == 1.0 && model.value(shaperSendIndex(0, 0)) == 1.0 &&
               model.value(filterShaperIndex(0, 0)) > 0.0 && model.value(paramIndex(0, ShaperParam::Out)) == 1.0,
@@ -20173,6 +20563,10 @@ void run(const std::filesystem::path &dir, float scale) {
     testDimNode(dir, renderer);
     testRadarGlow(dir, renderer);
     testOutBend(dir, renderer);
+    testBusWires(dir, renderer);
+    testBusPage(dir, renderer);
+    testFxBusTabs(dir, renderer);
+    testMatrixBuses(dir, renderer);
     testModsEmpty(dir, renderer);
     testModsOpSource(dir, renderer);
     testOpNameHandle(dir, renderer);

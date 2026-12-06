@@ -167,6 +167,8 @@ void splitIcon(Canvas &c, Rect r, Color color, int bands = 2); // a fork into tw
 void joinIcon(Canvas &c, Rect r, Color color, int bands = 2);
 // A bin, about 12 x 14 around `m`: removing everything.
 void binIcon(Canvas &c, Point m, Color color);
+// A box with an arrow going out of its upper right, about 12 x 12 around `m`: showing what it is about in another view.
+void jumpIcon(Canvas &c, Point m, Color color);
 // The FX panel's switch between the chain (cards in a row) and the graph (nodes and wires).
 void fxModeIcon(Canvas &c, Point m, bool graph, Color color);
 void peqIcon(Canvas &c, Rect r, PeqType type, Color color);

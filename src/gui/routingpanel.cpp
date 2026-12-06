@@ -9,6 +9,7 @@
 
 #include "algorithms.h"
 #include "fxgraph.h"
+#include "fxgraphmodel.h"
 #include "icons.h"
 #include "layout.h"
 #include "routing.h"
@@ -315,13 +316,18 @@ int RoutingPanel::rerouting() const {
                                                                                                     : -1;
 }
 
-int RoutingPanel::nodeAt(Point p) const {
+int RoutingPanel::nodeAt(Point p, bool ghosts) const {
+    if (ghosts)
+        for (const auto &[node, rect] : dockedGhosts())
+            if (isBusNode(node) && rect.inset(-4.0f).contains(p))
+                return node;
     const std::vector<int> shown = routing_.shownNodes(); // a dim operator's too
-    for (int node = kNodes - 1; node >= 0; --node) {
-        if (std::find(shown.begin(), shown.end(), node) == shown.end())
+    for (int node = kGraphNodes - 1; node >= 0; --node) {
+        if (node == kNodes || std::find(shown.begin(), shown.end(), node) == shown.end())
             continue;
         const Point c = routing_.nodeCenter(node);
-        const bool inside = isBoxNode(node)
+        const bool inside = isBusNode(node) ? busOutside(c, p) <= 4.0f
+                            : isBoxNode(node)
                                 ? std::abs(p.x - c.x) <= kFilterHalfW + 4.0f && std::abs(p.y - c.y) <= kFilterHalfH + 4.0f
                                 : std::hypot(p.x - c.x, p.y - c.y) <= kNodeRadius + 4.0f;
         if (inside)
@@ -332,21 +338,23 @@ int RoutingPanel::nodeAt(Point p) const {
 
 // A route's amount as modulation takes it now (see PanelHost::liveValue()), as a share of its range.
 double RoutingPanel::liveAmount(int param) const {
+    if (param < 0)
+        return 0.0;
     const ParamDef &def = table_[param];
     return (host_.liveValue(param) - def.min) / (def.max - def.min);
 }
 
 bool RoutingPanel::reachesOut(int node) const {
     // A search along the routes that are open, from `node` through switched-on nodes to one that goes out.
-    std::array<bool, kNodes> visited{};
+    std::array<bool, kGraphNodes> visited{};
     auto reaches = [&](auto &self, int from) -> bool {
-        if (visited[from] || !routing_.nodeOn(from))
+        if (visited[from] || (!isBusNode(from) && !routing_.nodeOn(from)))
             return false;
         visited[from] = true;
         if (liveAmount(outParam(from)) > 0.0)
             return true;
-        for (int to = 0; to < kNodes; ++to)
-            if (to != from && liveAmount(routeParam(from, to)) > 0.0 && self(self, to))
+        for (int to = 0; to < kGraphNodes; ++to)
+            if (to != from && to != kNodes && liveAmount(routeParam(from, to)) > 0.0 && self(self, to))
                 return true;
         return false;
     };
@@ -357,8 +365,8 @@ double RoutingPanel::outLevel(int node) const {
     if (!routing_.nodeOn(node))
         return 0.0;
     double level = liveAmount(outParam(node));
-    for (int to = 0; to < kNodes; ++to)
-        if (to != node && liveAmount(routeParam(node, to)) > level && reachesOut(to))
+    for (int to = 0; to < kGraphNodes; ++to)
+        if (to != node && to != kNodes && liveAmount(routeParam(node, to)) > level && reachesOut(to))
             level = liveAmount(routeParam(node, to));
     return level;
 }
@@ -562,7 +570,14 @@ int RoutingPanel::hoveredNode() const {
     return k == Kind::Node || k == Kind::Port || k == Kind::NodePower ? hover->a : -1;
 }
 
+// A ghost docked under OUT: a circle's, a filter's or shaper's box, a bus's hexagon, wide enough for "FX 2".
+float RoutingPanel::ghostWidth(int node) {
+    return isBusNode(node) ? 42.0f : isBoxNode(node) ? 34.0f : 24.0f;
+}
+
 Point RoutingPanel::nodePowerAt(int node, Point center) {
+    if (isBusNode(node)) // at its top's right end
+        return busHexagon(center)[1];
     if (!isBoxNode(node)) // on the circle, up and to the right
         return {center.x + 0.72f * kNodeRadius, center.y - 0.72f * kNodeRadius};
     return {center.x + kFilterHalfW - 2.0f, center.y - kFilterHalfH + 2.0f}; // at a box's corner
@@ -610,8 +625,9 @@ bool RoutingPanel::followRoutes() {
         moved = moved || std::abs(next - shown) > 0.002f;
         shown = next;
     };
-    for (int node = 0; node < kNodes; ++node)
-        track(nodeGlow_[node], nodeGlowTarget(node));
+    for (int node = 0; node < kGraphNodes; ++node)
+        if (node != kNodes)
+            track(nodeGlow_[node], nodeGlowTarget(node));
     std::vector<int> wired;
     const std::vector<int> shown = routing_.shownNodes();
     for (int from : shown) {
@@ -646,6 +662,8 @@ bool RoutingPanel::step() {
 // envelope and the routes that take it to the output let it through, where modulation takes them now, so a route an LFO
 // opens from 0 % lights it up; a filter's or shaper's alike, as loud as what goes through it (see boxLevel()).
 float RoutingPanel::nodeGlowTarget(int node) const {
+    if (isBusNode(node)) // as loud as what comes out of it, as OUT's glow (see sentOutLevel())
+        return routing_.nodeShown(node) ? portGlow(host_.telemetry(), fxBusOutPort(busOfNode(node))) : 0.0f;
     if (!routing_.nodeOn(node))
         return 0.0f;
     const float level = node < kOps ? std::min(host_.telemetry().opLevels[node], 1.0f) : boxLevel(node);
@@ -687,7 +705,14 @@ float RoutingPanel::shownAmount(int param) const {
 // the voices' sum before any effect (a peak falling away about 90 dB a second, as the effects graph's nodes glow), the
 // 12 dB the voices go into the effects with given back, from -48 dB up to full scale.
 float RoutingPanel::sentOutLevel(const Telemetry &t) {
-    const float level = t.age < 0.5f ? t.fxPortLevels[kFxPortIn] : 0.0f;
+    float most = 0.0f; // what goes into the buses, and straight out
+    for (int dest = 0; dest <= kFxBuses; ++dest)
+        most = std::max(most, portGlow(t, fxVoicePort(dest)));
+    return most;
+}
+
+float RoutingPanel::portGlow(const Telemetry &t, int port) {
+    const float level = t.age < 0.5f ? t.fxPortLevels[port] : 0.0f;
     if (!(level > 0.0f))
         return 0.0f;
     return std::clamp((20.0f * std::log10(level) + 12.0f + 48.0f) / 48.0f, 0.0f, 1.0f);
@@ -734,18 +759,22 @@ void RoutingPanel::widgets(std::vector<Widget> &list) const {
     // (see graphNodes()); the others are left out of it, docked as ghosts. Their tabs switch them back on.
     const std::vector<int> on = routing_.shownNodes();
     if (view == RoutingView::Matrix) {
-        // Rows feed columns; the last column is the output. The rows' and columns' names work like the
-        // nodes' tabs.
+        // Rows feed columns: the nodes', then the outputs' (into each bus, and straight out), then the buses' into the
+        // later buses and out. A cell's `b` is the node it goes into (kNodes for OUT). The rows' and columns' names work
+        // like the nodes' tabs.
+        auto cell = [&](int from, int to) { add(Kind::GridCell, matrixCell(from, to), routeTo(from, to), from, to); };
         for (int row = 0; row < kNodes; ++row) {
-            for (int col = 0; col < kGridCols; ++col) {
-                add(Kind::GridCell, gridCell(row, col), gridParam(row, col), row, col);
-            }
+            for (int col = 0; col < kNodes; ++col)
+                cell(row, col);
+            for (int dest = 0; dest <= kFxBuses; ++dest)
+                cell(row, dest < kFxBuses ? busNode(dest) : kNodes);
         }
-        for (int node = 0; node < kNodes; ++node) {
-            const Rect row = gridCell(node, 0), col = gridCell(0, node);
-            add(Kind::MatrixLabel, {row.x - 32.0f, row.y, 28.0f, row.h}, -1, node);
-            add(Kind::MatrixLabel, {col.x - 2.0f, col.y - kMatrixNamesH, col.w + 4.0f, 18.0f}, -1, node);
-        }
+        for (int bus = 0; bus < kFxBuses; ++bus)
+            for (int dest = bus + 1; dest <= kFxBuses; ++dest)
+                cell(busNode(bus), dest < kFxBuses ? busNode(dest) : kNodes);
+        for (const MatrixName &name : matrixNames())
+            if (name.node != kNodes)
+                add(Kind::MatrixLabel, name.rect, -1, name.node);
         return;
     }
     // The wires between the nodes, under everything else: dragged sideways, they bend. Then the nodes, each with
@@ -777,7 +806,8 @@ void RoutingPanel::widgets(std::vector<Widget> &list) const {
     }
     for (int node : on) {
         const Point c = routing_.nodeCenter(node);
-        const Rect r = isBoxNode(node)
+        const Rect r = isBusNode(node) ? Rect{c.x - kBusHalfW, c.y - kBusHalfH, 2.0f * kBusHalfW, 2.0f * kBusHalfH}
+                       : isBoxNode(node)
                            ? Rect{c.x - kFilterHalfW, c.y - kFilterHalfH, 2.0f * kFilterHalfW, 2.0f * kFilterHalfH}
                            : Rect{c.x - kNodeRadius, c.y - kNodeRadius, 2.0f * kNodeRadius, 2.0f * kNodeRadius};
         add(Kind::Node, r, -1, node);
@@ -842,20 +872,29 @@ void RoutingPanel::widgets(std::vector<Widget> &list) const {
             const Point x = nodePowerAt(node, routing_.nodeCenter(node));
             add(Kind::NodePower, {x.x - 8.0f, x.y - 8.0f, 16.0f, 16.0f}, -1, node);
         }
-    // The nodes that are off and not shown dim, as dashed ghosts docked under OUT, in the graph's bottom right, over
-    // any node moved there.
-    auto docked = [&](int node) { return std::find(on.begin(), on.end(), node) == on.end(); };
+    // The nodes that are off and not shown dim, and FX 2 and FX 3 while not in use, as dashed ghosts docked under OUT,
+    // over any node moved there.
+    for (const auto &[node, rect] : dockedGhosts())
+        add(Kind::NodeGhost, rect, -1, node);
+}
+
+std::vector<std::pair<int, Rect>> RoutingPanel::dockedGhosts() const {
+    const std::vector<int> on = routing_.shownNodes();
+    auto docked = [&](int node) {
+        return node != kNodes && node != busNode(0) && std::find(on.begin(), on.end(), node) == on.end();
+    };
     float x = kRouting.right() - 16.0f + 6.0f;
-    for (int node = 0; node < kNodes; ++node)
+    for (int node = 0; node < kGraphNodes; ++node)
         if (docked(node))
-            x -= (isBoxNode(node) ? 34.0f : 24.0f) + 6.0f;
-    for (int node = 0; node < kNodes; ++node) {
+            x -= ghostWidth(node) + 6.0f;
+    std::vector<std::pair<int, Rect>> ghosts;
+    for (int node = 0; node < kGraphNodes; ++node) {
         if (!docked(node))
             continue;
-        const float w = isBoxNode(node) ? 34.0f : 24.0f;
-        add(Kind::NodeGhost, {x, kRouting.bottom() - 34.0f, w, 24.0f}, -1, node);
-        x += w + 6.0f;
+        ghosts.push_back({node, {x, kRouting.bottom() - 34.0f, ghostWidth(node), 24.0f}});
+        x += ghostWidth(node) + 6.0f;
     }
+    return ghosts;
 }
 
 void RoutingPanel::popups(std::vector<Widget> &list) const {
@@ -938,8 +977,8 @@ void RoutingPanel::paintRouting(Canvas &c) {
         paintGridMarks(c, kGraph, kRoutingGridCols, kRoutingGridRows, drag_.kind == DragKind::Node ? &target : nullptr);
     }
     // The lens's leader: from the node the inspector shows, while it is in the graph, level across to the lens.
-    if (const std::optional<Point> leader = lensLeaderStart(routing_, controller().layout().selectedNode, graphShown())) {
-        const Color color = nodeColor(controller().layout().selectedNode);
+    if (const std::optional<Point> leader = lensLeaderStart(routing_, inspectedNode(), graphShown())) {
+        const Color color = nodeColor(inspectedNode());
         c.line(*leader, {kInspector.right(), leader->y}, color.alpha(0.18f), 1.5f, true);
         c.fillCircle(*leader, 2.5f, color.alpha(0.4f));
     }
@@ -1006,33 +1045,44 @@ void RoutingPanel::paintMatrixLabels(Canvas &c) {
     // lights up. The node the inspector shows has its names on a plate, like its tab: a click on them switches
     // it off or on again, as on the tab, and a click on another name selects that node (switching it on, unless
     // the graph shows it dim).
-    const int selected = controller().layout().selectedNode;
+    // A bus's names are in its color, faint while it isn't in use; OUT's in the text's.
+    const int selected = inspectedNode();
     auto nameColor = [&](int node) {
         if (const std::optional<Widget> &hover = host_.hovered();
             hover && hover->kind == Kind::MatrixLabel && hover->a == node)
             return kText;
+        if (node == kNodes)
+            return kText;
+        if (isBusNode(node))
+            return routing_.busInUse(busOfNode(node)) ? busColor(busOfNode(node)) : kFaint;
         // In a flat theme an operator's name takes its own color too, as its cells, its tab and its plate do.
         const Color color = isBoxNode(node) || look.flat ? nodeColor(node) : (node == selected ? kText : kDim);
         return routing_.nodeOn(node) ? color : (isBoxNode(node) ? color.alpha(kDimOpacity) : kFaint);
     };
-    const Color plate = nodeColor(selected).alpha(routing_.nodeOn(selected) ? 0.22f : 0.1f);
-    const Rect first = gridCell(selected, 0), top = gridCell(0, selected); // the first cells of its row and column
-    c.fillRect({first.x - 31.0f, first.y + 3.0f, 26.0f, first.h - 6.0f}, plate, kRadiusControl);
-    c.fillRect({top.x - 1.0f, top.y - kMatrixNamesH, top.w + 2.0f, 18.0f}, plate, kRadiusControl);
-    for (int col = 0; col < kGridCols; ++col) {
-        const Rect cell = gridCell(0, col);
-        const bool out = col == kGridCols - 1;
-        c.text({cell.x - 6.0f, cell.y - kMatrixNamesH, cell.w + 12.0f, 18.0f},
-               out ? tr(Str::BusOut) : kNodeNames[col], kTextValue, out ? kText : nameColor(col), Align::Center, true);
+    const Color plate = (isBusNode(selected) ? busColor(busOfNode(selected)) : nodeColor(selected))
+                            .alpha(routing_.nodeOn(selected) ? 0.22f : 0.1f);
+    const std::vector<MatrixName> names = matrixNames();
+    for (const MatrixName &name : names) {
+        if (name.node == selected) { // a row's name's plate a little in from its cells', a column's as wide as its
+            const bool row = name.rect.h > 18.0f;
+            c.fillRect(row ? Rect{name.rect.x + 1.0f, name.rect.y + 3.0f, name.rect.w - 2.0f, name.rect.h - 6.0f}
+                           : Rect{name.rect.x + 1.0f, name.rect.y, name.rect.w - 2.0f, name.rect.h},
+                       plate, kRadiusControl);
+        }
+        const bool bus = isBusNode(name.node) || name.node == kNodes;
+        const std::string text = name.node == kNodes ? std::string(tr(Str::BusOut))
+                                 : isBusNode(name.node) ? trf(Str::ParamBus, {std::to_string(busOfNode(name.node) + 1)})
+                                                        : std::string(kNodeNames[name.node]);
+        c.text({name.rect.x - 4.0f, name.rect.y, name.rect.w + 8.0f, name.rect.h}, text, bus ? kTextLabel : kTextValue,
+               nameColor(name.node), Align::Center, true);
     }
-    for (int row = 0; row < kNodes; ++row) {
-        const Rect cell = gridCell(row, 0);
-        c.text({cell.x - 32.0f, cell.y, 28.0f, cell.h}, kNodeNames[row], kTextValue, nameColor(row), Align::Center, true);
-    }
+    // A hairline between the node grid and the outputs.
+    const float rule = kOutputsX - 0.5f * (kOutputsX - (kGridOrigin.x + kNodes * kCellStepX - kCellGap));
+    c.line({rule, kGridOrigin.y - kMatrixNamesH}, {rule, gridCell(kNodes - 1, 0).bottom()}, kBorder, 1.0f);
 
     // Legend beside the grid, its lines broken at their spaces to fit the width the cells leave it.
     const float width = kLegendW;
-    constexpr float kLineH = 15.0f;
+    constexpr float kLineH = 13.0f;
     auto wrapped = [&](float x, float top, float room, std::string_view text, float size, Color color) {
         int lines = 0;
         while (!text.empty()) {
@@ -1051,26 +1101,30 @@ void RoutingPanel::paintMatrixLabels(Canvas &c) {
         }
         return lines;
     };
-    float y = kRouting.y + 36.0f;
-    c.text({kLegendX, y - 22.0f, width, 16.0f}, tr(Str::HeadingHowToRead), kTextLabel, kFaint, Align::Left, true);
+    float y = kLegendY;
+    c.text({kLegendX, y - 18.0f, width, 16.0f}, tr(Str::HeadingHowToRead), kTextLabel, kFaint, Align::Left, true);
+    enum class Strips { One, Operators, Buses };
     struct Entry {
         Color color;
         bool outline;
         const char *text;
-        bool operators = false; // in a flat theme, in the operators' colors, a strip each, as their cells are
+        Strips strips = Strips::One; // in the operators' colors (in a flat theme) or the buses', a strip each
     };
     const Entry entries[] = {
-        {kAccent, false, tr(Str::LegendFm), true},
-        {kAccent, true, tr(Str::LegendFeedback), true},
+        {kAccent, false, tr(Str::LegendFm), Strips::Operators},
+        {kAccent, true, tr(Str::LegendFeedback), Strips::Operators},
         {kFilterColor, false, tr(Str::LegendFilter)},
         {kShaperColor, false, tr(Str::LegendShaper)},
+        {kText, false, tr(Str::LegendBus), Strips::Buses},
         {kText, false, tr(Str::LegendOut)},
     };
     for (const Entry &e : entries) {
         const Rect swatch{kLegendX, y + 3.0f, 14.0f, 14.0f};
-        const int strips = e.operators && look.flat ? kOps : 1;
+        const int strips = e.strips == Strips::Buses                    ? kFxBuses
+                           : e.strips == Strips::Operators && look.flat ? kOps
+                                                                        : 1;
         for (int k = 0; k < strips; ++k) {
-            const Color color = strips > 1 ? opColor(k) : e.color;
+            const Color color = strips == 1 ? e.color : e.strips == Strips::Buses ? busColor(k) : opColor(k);
             const float x0 = swatch.x + swatch.w * static_cast<float>(k) / static_cast<float>(strips);
             const float x1 = swatch.x + swatch.w * static_cast<float>(k + 1) / static_cast<float>(strips);
             if (strips > 1)
@@ -1083,15 +1137,17 @@ void RoutingPanel::paintMatrixLabels(Canvas &c) {
                 c.popClip();
         }
         const int lines = wrapped(kLegendX + 24.0f, y, width - 24.0f, e.text, kTextBody, kDim);
-        y += 26.0f + static_cast<float>(lines - 1) * kLineH;
+        y += 19.0f + static_cast<float>(lines - 1) * kLineH;
     }
     // How to work it: hints, as every panel's (its rows, its cells and its names), a line each.
     if (!hintShown({Kind::GridCell, Kind::MatrixLabel}))
         return;
-    y += 8.0f;
+    y += 4.0f;
+    c.pushClip({kLegendX, kRouting.y, width, kRouting.h - 4.0f}); // where a wider font wraps them further, cut short
     for (const Str hint :
          {Str::HintMatrixRows, Str::HintMatrixDrag, Str::HintMatrixToggle, Str::MatrixClick, Str::MatrixClickThen})
         y += static_cast<float>(wrapped(kLegendX, y, width, tr(hint), kTextLabel, kFaint)) * kLineH;
+    c.popClip();
 }
 
 bool RoutingPanel::hintShown(std::initializer_list<WidgetKind> kinds) const {
@@ -1106,7 +1162,9 @@ bool RoutingPanel::hintShown(std::initializer_list<WidgetKind> kinds) const {
 }
 
 bool RoutingPanel::opHeard(int op) const {
-    bool heard = value(paramIndex(op, OpParam::Out)) > 0.0;
+    bool heard = false;
+    for (int dest = 0; dest <= kFxBuses; ++dest) // into a bus, or straight out
+        heard = heard || value(busSendParam(op, dest)) > 0.0;
     for (int filter = 0; filter < kFilters; ++filter)
         heard = heard || (routing_.nodeOn(kOps + filter) && value(sendIndex(op, filter)) > 0.0);
     for (int shaper = 0; shaper < kShapers; ++shaper)
@@ -1136,9 +1194,73 @@ void RoutingPanel::paintOpBacking(Canvas &c, int op, Point center) {
     }
 }
 
+int RoutingPanel::inspectedNode() const {
+    const UiLayout &layout = controller().layout();
+    const int bus = layout.selectedBus;
+    return bus >= 0 && bus < kFxBuses && routing_.busInUse(bus) ? busNode(bus) : layout.selectedNode;
+}
+
+bool RoutingPanel::inspected(int node) const {
+    return inspectedNode() == node;
+}
+
+// A bus's hexagon, outlined from the middle of its top, so the line's two ends meet on a straight edge.
+static void strokeHexagon(Canvas &c, Point center, float grow, Color color, float width, bool dashed = false) {
+    const std::array<Point, 6> h = busHexagon(center, grow);
+    const Point top{center.x, h[0].y};
+    const Point points[] = {top, h[1], h[2], h[3], h[4], h[5], h[0], top};
+    c.polyline(points, std::size(points), color, width, dashed);
+}
+
+// An effects bus: a hexagon in its color, its name on top and its effects' icons under it, up to four of them (and how
+// many more as +n), faint while it is switched off, passing what goes in on.
+void RoutingPanel::paintBusNode(Canvas &c, const Widget &w, bool hovered) {
+    const int bus = busOfNode(w.a);
+    const bool selected = inspected(w.a);
+    const Point center = w.rect.center();
+    const float fade = routing_.nodeOn(w.a) ? 1.0f : kDimNode;
+    const Color color = nodeColor(w.a).alpha(fade);
+    const std::array<Point, 6> outline = busHexagon(center);
+    if (const float level = nodeGlow_[w.a]; level > 0.01f) { // as a box's halo, the hexagon grown in rings
+        constexpr int kRings = 6;
+        for (int ring = kRings; ring >= 1; --ring) {
+            const std::array<Point, 6> halo = busHexagon(center, (glowing > 0.0f ? 16.0f : 7.0f) * ring / kRings);
+            c.fillPolygon(halo.data(), halo.size(), color.alpha((glowing > 0.0f ? 0.3f : 0.22f) * level / kRings));
+        }
+    }
+    const Color face = nodeFace(nodeColor(w.a), selected, hovered);
+    c.fillPolygon(outline.data(), outline.size(), fade < 1.0f && selected ? mix(kPanel, face, fade) : face);
+    if (!selected)
+        strokeHexagon(c, center, 0.0f, color, 1.5f);
+    else
+        strokeHexagon(c, center, kSelectedRing, color.alpha(0.8f), 1.5f);
+    c.text({w.rect.x, w.rect.y + 3.0f, w.rect.w, 16.0f}, nodeTitle(w.a), kTextValue, selected ? kPanel : color,
+           Align::Center, true);
+    const std::vector<int> effects = FxGraphModel(controller()).chain(FxGraphModel(controller()).line(bus));
+    constexpr int kShown = 4;
+    constexpr float kIcon = 14.0f, kGap = 4.0f;
+    const int count = static_cast<int>(effects.size()), icons = std::min(count, kShown);
+    const bool more = count > kShown;
+    const float moreW = more ? 18.0f : 0.0f;
+    const float rowW = icons * kIcon + std::max(icons - 1, 0) * kGap + (more ? kGap + moreW : 0.0f);
+    float x = center.x - 0.5f * rowW;
+    const float y = w.rect.y + 22.0f;
+    const Color ink = selected ? kPanel.alpha(0.8f) : kDim.alpha(fade);
+    for (int i = 0; i < icons; ++i) {
+        fxIcon(c, {x, y, kIcon, kIcon}, fxType(value(paramIndex(effects[i], FxParam::Type))), ink);
+        x += kIcon + kGap;
+    }
+    if (more)
+        c.text({x, y - 1.0f, moreW, 16.0f}, "+" + std::to_string(count - kShown), kTextLabel, ink, Align::Left);
+}
+
 void RoutingPanel::paintNode(Canvas &c, const Widget &w, bool hover) {
     const bool hovered = hover || host_.isActive(w);
-    const bool selected = controller().layout().selectedNode == w.a;
+    if (isBusNode(w.a)) {
+        paintBusNode(c, w, hovered);
+        return;
+    }
+    const bool selected = inspected(w.a);
     const Point center = w.rect.center();
 
     if (isBoxNode(w.a)) { // a filter's box with its type, or a shaper's, squarer, with its curve's name
@@ -1249,6 +1371,19 @@ void RoutingPanel::paintFxBackdrop(Canvas &c, Rect area, Point out) {
     c.strokeCircle(out, 500.0f * kFxRadarShare, mix(kDisplayColor, kBorder, 0.27f), 1.0f);
 }
 
+// A bus's hexagon flattened into a ghost's rect `r`: stroked `width` wide (dashed or not), or filled where `width` is 0.
+static void ghostHexagon(Canvas &c, Rect r, Color color, float width, bool dashed) {
+    const Point m = r.center();
+    const float side = 0.5f * r.w, half = 0.5f * r.h, in = side - 7.0f;
+    const Point outline[] = {{m.x, m.y - half},      {m.x + in, m.y - half}, {m.x + side, m.y},
+                             {m.x + in, m.y + half}, {m.x - in, m.y + half}, {m.x - side, m.y},
+                             {m.x - in, m.y - half}, {m.x, m.y - half}};
+    if (width <= 0.0f)
+        c.fillPolygon(outline + 1, 6, color);
+    else
+        c.polyline(outline, std::size(outline), color, width, dashed);
+}
+
 void RoutingPanel::paintDrag(Canvas &c) {
     if (drag_.kind == DragKind::RerouteFrom && drag_.moved) {
         const int to = drag_.widget.b;
@@ -1269,7 +1404,9 @@ void RoutingPanel::paintDrag(Canvas &c) {
             const int param = routeTo(source, to);
             const Color ring = param == drag_.widget.param || !routing_.wired(param) ? color : kFaint;
             const Point center = routing_.nodeCenter(source);
-            if (isBoxNode(source))
+            if (isBusNode(source))
+                strokeHexagon(c, center, 5.0f, ring, 2.0f);
+            else if (isBoxNode(source))
                 c.strokeRect({center.x - kFilterHalfW - 5.0f, center.y - kFilterHalfH - 5.0f,
                               2.0f * kFilterHalfW + 10.0f, 2.0f * kFilterHalfH + 10.0f},
                              ring, 2.0f, kRadiusControl + 5.0f);
@@ -1279,7 +1416,7 @@ void RoutingPanel::paintDrag(Canvas &c) {
     } else if (drag_.kind == DragKind::Connect || rerouting() >= 0) {
         const int from = drag_.widget.a;
         // A moving route away from the nodes and the bus is faint: let go of there, it goes.
-        const bool removing = rerouting() >= 0 && nodeAt(drag_.now) < 0 && !onOutCore(drag_.now);
+        const bool removing = rerouting() >= 0 && nodeAt(drag_.now, true) < 0 && !onOutCore(drag_.now);
         const Color color = removing ? kFaint : nodeColor(from);
         // The route leaves its node toward the mouse; a moving one has its arrowhead under it.
         const Point origin = routing_.nodeCenter(from);
@@ -1305,14 +1442,21 @@ void RoutingPanel::paintDrag(Canvas &c) {
             c.line(start, base, color, 2.0f, true);
             arrowHead(c, base, dir, color);
         }
-        const int target = nodeAt(drag_.now);
-        if (target >= 0) {
+        const int target = nodeAt(drag_.now, true);
+        if (target >= 0 && isBusNode(target) && !routing_.busInUse(busOfNode(target))) {
+            // A bus's ghost, taken into use as the route lands on it: its flattened hexagon ringed.
+            for (const auto &[node, r] : dockedGhosts())
+                if (node == target)
+                    ghostHexagon(c, r.inset(-4.0f), color, 2.0f, false);
+        } else if (target >= 0) {
             const Point center = routing_.nodeCenter(target);
             // A route a moving one would find there already rings faintly.
             const int param = routeParam(from, target);
             const bool fits = drag_.kind == DragKind::Connect || param == drag_.widget.param || !routing_.wired(param);
             const Color ring = fits ? color : kFaint;
-            if (isBoxNode(target))
+            if (isBusNode(target))
+                strokeHexagon(c, center, 5.0f, ring, 2.0f);
+            else if (isBoxNode(target))
                 c.strokeRect({center.x - kFilterHalfW - 5.0f, center.y - kFilterHalfH - 5.0f,
                               2.0f * kFilterHalfW + 10.0f, 2.0f * kFilterHalfH + 10.0f},
                              ring, 2.0f, kRadiusControl + 5.0f);
@@ -1341,8 +1485,15 @@ bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     case Kind::NodeGhost: {
         // Dashed, like the cards that add things, and in the node's color while hovered; the one the inspector shows
         // filled with its color, as a node shown in the graph is.
-        const bool selected = controller().layout().selectedNode == w.a;
+        const bool selected = inspected(w.a);
         const Color color = hovered || selected ? nodeColor(w.a) : kFaint;
+        if (isBusNode(w.a)) { // its hexagon, flattened to the ghost's size
+            if (selected)
+                ghostHexagon(c, w.rect, nodeColor(w.a).alpha(kSelectedFill), 0.0f, false);
+            ghostHexagon(c, w.rect, color, 1.0f, true);
+            c.text(w.rect, nodeTitle(w.a), kTextLabel, selected ? kText : color, Align::Center, true);
+            break;
+        }
         const float corner = isShaperNode(w.a) ? kRadiusMark : isFilterNode(w.a) ? kRadiusControl : w.rect.h * 0.5f;
         if (selected)
             c.fillRect(w.rect, nodeColor(w.a).alpha(kSelectedFill), corner);
@@ -1355,7 +1506,10 @@ bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
             break;
         const Color color = nodeColor(w.a);
         const Rect node = w.rect.inset(kEdgeOut);
-        if (isBoxNode(w.a)) {
+        if (isBusNode(w.a)) {
+            strokeHexagon(c, node.center(), 2.0f, color.alpha(0.35f), 5.0f);
+            strokeHexagon(c, node.center(), 0.0f, color, 2.5f);
+        } else if (isBoxNode(w.a)) {
             const float radius = isShaperNode(w.a) ? kRadiusMark : kRadiusControl;
             c.strokeRect(node.inset(-2.0f), color.alpha(0.35f), 5.0f, radius + 2.0f);
             c.strokeRect(node, color, 2.5f, radius);
@@ -1456,13 +1610,20 @@ bool RoutingPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
     }
     case Kind::GridCell: {
         const double amount = value(w.param);
-        const bool out = w.b == kGridCols - 1;
+        // Into a bus, in its color; straight out, in the text's; else in the row's node's.
+        const bool out = w.b == kNodes, send = out || isBusNode(w.b);
         const float a = static_cast<float>(liveAmount(w.param)); // the fill follows modulation (the macros' with no note)
-        const bool boxes = isBoxNode(w.a) || (!out && isBoxNode(w.b));
-        const Color fill = out ? kText.alpha(0.1f + 0.3f * a)
-                               : routeColor(w.a, out ? w.a : w.b).alpha(0.12f + (boxes ? 0.5f : 0.55f) * a);
-        // The row and column of a node that is off are greyed out; their routes keep their amounts.
-        const bool off = !routing_.nodeOn(w.a) || (!out && !routing_.nodeOn(w.b));
+        const bool boxes = isBoxNode(w.a) || (!send && isBoxNode(w.b));
+        const Color fill = out    ? kText.alpha(0.1f + 0.3f * a)
+                           : send ? busColor(busOfNode(w.b)).alpha(0.12f + 0.5f * a)
+                                  : routeColor(w.a, w.b).alpha(0.12f + (boxes ? 0.5f : 0.55f) * a);
+        // The row and column of a node that is off, or of a bus not in use, are greyed out; their routes keep their
+        // amounts.
+        auto heard = [&](int node) {
+            return node == kNodes ||
+                   (isBusNode(node) ? routing_.busInUse(busOfNode(node)) : routing_.nodeOn(node));
+        };
+        const bool off = !heard(w.a) || !heard(w.b);
         const float dim = off ? kDimOpacity : 1.0f;
         c.fillRect(w.rect, (amount > 0.0 ? fill : kRaised).alpha(dim), kRadiusControl);
         if (w.a == w.b)
@@ -1620,6 +1781,8 @@ std::optional<CursorKind> RoutingPanel::cursor(const Widget &w) const {
 std::optional<bool> RoutingPanel::hits(const Widget &w, Point p) const {
     switch (w.kind) {
     case Kind::Node:
+        if (isBusNode(w.a))
+            return busOutside(w.rect.center(), p) <= 0.0f;
         if (isBoxNode(w.a))
             return std::nullopt;
         return std::hypot(p.x - w.rect.center().x, p.y - w.rect.center().y) <= kNodeRadius;
@@ -1636,6 +1799,17 @@ std::optional<bool> RoutingPanel::hits(const Widget &w, Point p) const {
 }
 
 // --- Input.
+
+// Shows a node in the inspector, a bus's node its page.
+void RoutingPanel::select(int node) {
+    UiLayout &layout = controller().layout();
+    if (isBusNode(node)) {
+        layout.selectedBus = busOfNode(node);
+        return;
+    }
+    layout.selectedNode = node;
+    layout.selectedBus = -1;
+}
 
 void RoutingPanel::startDrag(DragKind kind, const Widget &w, Point p, bool step) {
     drag_ = Drag{};
@@ -1654,7 +1828,7 @@ bool RoutingPanel::press(const Widget &w, Point p, Modifiers mods) {
         host_.dragValue(w, p, mods);
         break;
     case Kind::Node:
-        layout.selectedNode = w.a;
+        select(w.a);
         controller().beginStep(); // moving it is an undo step
         startDrag(DragKind::Node, w, p, true);
         break;
@@ -1698,8 +1872,11 @@ bool RoutingPanel::press(const Widget &w, Point p, Modifiers mods) {
         routing_.applyAlgorithm(w.a);
         break;
     case Kind::NodeGhost: // into the graph where it was, and into the inspector (the graph shows no partial editor)
-        edit(enabledParam(w.a), 1.0);
-        layout.selectedNode = w.a;
+        if (isBusNode(w.a))
+            routing_.useBus(busOfNode(w.a));
+        else
+            edit(enabledParam(w.a), 1.0);
+        select(w.a);
         break;
     case Kind::LabelMode: // its list of modes, or closed again
         host_.showList(host_.openList() == w.param ? -1 : w.param);
@@ -1717,6 +1894,11 @@ bool RoutingPanel::press(const Widget &w, Point p, Modifiers mods) {
 
 bool RoutingPanel::doubleClick(const Widget &w, Point, Modifiers) {
     switch (w.kind) {
+    case Kind::Node: // a bus's: in the FX view
+        if (!isBusNode(w.a))
+            return false;
+        host_.showFxBus(busOfNode(w.a), -1, false);
+        return true;
     case Kind::Wire: { // back to how it bows to begin with (a line to OUT straight)
         const UndoScope step(controller());
         routing_.setWireBend(w.param, RoutingModel::defaultWireBend(w.param));
@@ -1760,15 +1942,8 @@ void RoutingPanel::drag(const DragState &d) {
         UiLayout &layout = controller().layout();
         // Kept off the other nodes; Ctrl held, onto the grid's nearest point it fits at.
         const Point at = d.mods.ctrl ? gridPointFor(w.a, d.now) : routing_.nodePlace(w.a, d.now);
-        const float x = std::clamp((at.x - kGraph.x) / kGraph.w, 0.0f, 1.0f);
-        const float y = std::clamp((at.y - kGraph.y) / kGraph.h, 0.0f, 1.0f);
-        if (isBoxNode(w.a)) {
-            layout.boxX[w.a - kOps] = x;
-            layout.boxY[w.a - kOps] = y;
-        } else {
-            layout.nodeX[w.a] = x;
-            layout.nodeY[w.a] = y;
-        }
+        (void)layout;
+        routing_.placeAt(w.a, at);
         break;
     }
     case DragKind::Bend: {
@@ -1805,10 +1980,10 @@ void RoutingPanel::drop(const DragState &d) {
         break;
     case DragKind::Connect: {
         if (!d.moved) { // a click on the edge picks the node, like one further inside
-            controller().layout().selectedNode = w.a;
+            select(w.a);
             break;
         }
-        const int to = nodeAt(p);
+        const int to = nodeAt(p, true); // a bus's ghost taken into use
         if (to >= 0) {
             routing_.connect(w.a, to);
         } else if (onOutCore(p) && value(outParam(w.a)) <= 0.0) {
@@ -1828,7 +2003,7 @@ void RoutingPanel::drop(const DragState &d) {
     case DragKind::Reroute: {
         if (!d.moved) // a click leaves it be
             break;
-        const int into = nodeAt(p) >= 0 ? nodeAt(p) : (onOutCore(p) ? kNodes : -1);
+        const int into = nodeAt(p, true) >= 0 ? nodeAt(p, true) : (onOutCore(p) ? kNodes : -1);
         if (into >= 0)
             routing_.reroute(w.a, w.b, into);
         else // let go of off the nodes and the bus, the route goes, with its modulation

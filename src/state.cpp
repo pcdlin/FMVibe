@@ -431,6 +431,11 @@ void layoutFields(Io &io, Layout &ui) {
     io.number(ui.hiddenNodes, 0.0f, static_cast<float>((1u << gui::kNodes) - 1u), rounded<uint32_t>);
     // After them, the wave each operator's source list goes back to (any but the data waves, which come after Vowel).
     io.numbers(ui.plainWave, 0.0f, static_cast<float>(OpWave::Vowel), rounded<int>);
+    // The effects buses' nodes (below 0 not placed yet), the bus the inspector shows (-1 none) and the FX view's.
+    io.numbers(ui.busX, -1.0f, 1.0f);
+    io.numbers(ui.busY, -1.0f, 1.0f);
+    io.number(ui.selectedBus, -1.0f, kFxBuses - 1.0f, rounded<int>);
+    io.number(ui.fxBus, 0.0f, kFxBuses - 1.0f, rounded<int>);
 }
 
 } // namespace

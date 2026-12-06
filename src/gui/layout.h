@@ -7,6 +7,7 @@
 #include "view.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iterator>
 #include <numbers>
@@ -54,10 +55,33 @@ constexpr float kSelectedFill = 0.25f;
 constexpr float kSelectedRing = 5.0f;
 constexpr float kFilterHalfW = 33.0f;
 constexpr float kFilterHalfH = 17.0f;
-constexpr int kGridCols = kNodes + 1; // operators, filters, shapers, output
+// An effects bus's node is a hexagon, flat on top and bottom, its corners on the left and right kBusCorner in from
+// its box's sides.
+constexpr float kBusHalfW = 46.0f;
+constexpr float kBusHalfH = 23.0f;
+constexpr float kBusCorner = 14.0f;
+// The hexagon grown by `grow` all round (shrunk where it is below 0), its corners from the top left clockwise.
+inline std::array<Point, 6> busHexagon(Point center, float grow = 0.0f) {
+    const float slant = std::sqrt(1.0f + (kBusCorner / kBusHalfH) * (kBusCorner / kBusHalfH));
+    const float side = kBusHalfW + grow * slant;                          // the left and right corners
+    const float top = side - (kBusHalfH + grow) * kBusCorner / kBusHalfH; // the top's and bottom's ends
+    const float y = kBusHalfH + grow;
+    return {Point{center.x - top, center.y - y}, Point{center.x + top, center.y - y}, Point{center.x + side, center.y},
+            Point{center.x + top, center.y + y}, Point{center.x - top, center.y + y}, Point{center.x - side, center.y}};
+}
+// How far `p` is outside the hexagon at `center` (below 0 inside it): its top and bottom's distance, or its slanted
+// sides'.
+inline float busOutside(Point center, Point p) {
+    const float dx = std::abs(p.x - center.x), dy = std::abs(p.y - center.y);
+    const float slant = std::sqrt(1.0f + (kBusCorner / kBusHalfH) * (kBusCorner / kBusHalfH));
+    return std::max(dy - kBusHalfH, (dx + dy * kBusCorner / kBusHalfH - kBusHalfW) / slant);
+}
 // The matrix lists every operator, filter and shaper, and fills the panel's height: the column names 14 px below
-// the panel's top, then the rows, the last one 14 px above its bottom. Its cells are kCellAspect times as wide as
-// they are tall, and the legend takes what is left of the panel at their right.
+// the panel's top, then the rows, the last one 14 px above its bottom. Its node grid's cells are kCellAspect times as
+// wide as they are tall. After a hairline the outputs' narrow columns (into FX 1, FX 2 and FX 3, then straight to OUT)
+// take the same rows; at their right the buses' staircase, a row a bus and a column for each later bus and OUT, holds
+// only the cells over its diagonal, and the legend takes what is left of the panel under it.
+constexpr int kMatrixOutputs = kFxBuses + 1;
 constexpr float kMatrixMargin = 14.0f;
 constexpr float kMatrixNamesH = 22.0f; // the column names' row, over the first row of cells
 constexpr float kCellGap = 4.0f;
@@ -67,9 +91,14 @@ constexpr float kCellH = kCellStepY - kCellGap;
 constexpr float kCellW = kCellH * kCellAspect;
 constexpr float kCellStepX = kCellW + kCellGap;
 constexpr Point kGridOrigin{kRouting.x + 56.0f, kRouting.y + kMatrixMargin + kMatrixNamesH};
-constexpr float kLegendX = kGridOrigin.x + kGridCols * kCellStepX - kCellGap + 28.0f;
+constexpr float kOutCellW = kCellH > 30.0f ? kCellH : 30.0f; // an output's cell, wide enough for "100"
+constexpr float kOutCellStepX = kOutCellW + kCellGap;
+constexpr float kOutputsX = kGridOrigin.x + kNodes * kCellStepX - kCellGap + 14.0f; // its hairline 7 px before it
+constexpr float kStairX = kOutputsX + kMatrixOutputs * kOutCellStepX - kCellGap + 46.0f; // its rows' names before it
+constexpr float kLegendX = kStairX - 34.0f;
+constexpr float kLegendY = kGridOrigin.y + kFxBuses * kCellStepY + 20.0f; // its first entry's top, its heading over it
 constexpr float kLegendW = kRouting.x + kRouting.w - 16.0f - kLegendX;
-static_assert(kLegendW >= 150.0f, "the matrix's legend needs this much of the panel beside the cells");
+static_assert(kLegendW >= 150.0f, "the matrix's legend needs this much of the panel beside the staircase");
 // The inspector's tabs, one per node along its top: the operators', the filters' and the shapers' in three groups, a
 // hairline between two groups (kNodeTabDivider()), on a band of their own across the lens's top, parted from the page
 // under it by a hairline.
@@ -298,6 +327,22 @@ constexpr Rect kInputsList = ioList(kInputsTop);
 inline Rect inputsScrollTrack() { return ioScrollTrack(kInputsTop); }
 // A filter's and a shaper's well, around their lists.
 constexpr Rect kBoxIoWell{kOpWell.x, kBoxIoTop - 6.0f, kOpWell.w, kOpWellTall.y + kOpWellTall.h - kBoxIoTop + 6.0f};
+// A bus's page: FX 1 | FX 2 | FX 3 on its title row, the bus shown lit, and at the row's right end the button that
+// shows it in the FX view beside its power switch; Level and Pan under them, its meter beside them; then its I/O list,
+// its effects between its inputs and its outputs, a row each (its icon and name, its power switch at the right) and
+// + Effect after them.
+inline Rect busPickButton(int bus) { return {kTitleRow.x + bus * 46.0f, kTitleRow.y, 46.0f, kTitleRow.h}; }
+constexpr Rect kBusPowerButton{kInspector.x + kInspector.w - 16.0f - 26.0f, kInspector.y + 37.0f, 26.0f, 19.0f};
+constexpr Rect kBusShowFxButton{kBusPowerButton.x - 6.0f - 26.0f, kBusPowerButton.y, 26.0f, 19.0f};
+constexpr float kBusKnobsY = kInspector.y + 88.0f;
+inline Point busKnob(int knob) { return {kInspector.x + 0.5f * kInspector.w - 58.0f + knob * 58.0f, kBusKnobsY}; }
+constexpr Rect kBusMeter{kInspector.x + 0.5f * kInspector.w + 44.0f, kBusKnobsY - 17.0f, 6.0f, 34.0f};
+constexpr float kBusIoTop = kInspector.y + 138.0f;
+constexpr Rect kBusIoWell{kOpWell.x, kBusIoTop - 6.0f, kOpWell.w, kOpWellTall.y + kOpWellTall.h - kBusIoTop + 6.0f};
+constexpr float kBusEffectH = 24.0f;
+inline Rect busEffectRow(float y) { return {kOpWell.x + 6.0f, y - 1.0f, kOpWell.w - 6.0f - 12.0f - 26.0f - 6.0f, 21.0f}; }
+inline Rect busEffectPower(float y) { return {kOpWell.right() - 12.0f - 26.0f, y, 26.0f, 19.0f}; }
+inline Rect busEffectAdd(float y) { return {kOpWell.x + 8.0f, y, 100.0f, 19.0f}; }
 inline Rect inputsName(float y) { return {kOpWell.x + 8.0f, y, 26.0f, 18.0f}; }
 inline Rect inputsMode(float y, int mode) { return {kOpWell.x + 36.0f + mode * 26.0f, y, 26.0f, 18.0f}; }
 inline Rect inputsModeName(float y) { return {kOpWell.x + 146.0f, y, 66.0f, 18.0f}; }
@@ -1125,6 +1170,13 @@ inline Point curveKnob(float card, int knob) {
 inline Rect fxMenuButton() {
     return {kFxPanel.x + 16.0f, kFxPanel.y + 9.0f, 116.0f, 22.0f};
 }
+// How many of the effects' places are taken, after it; then a tab for each effects bus.
+inline Rect fxCountRect() {
+    return {fxMenuButton().right() + 10.0f, fxMenuButton().y, 44.0f, fxMenuButton().h};
+}
+inline Rect fxBusTab(int bus) {
+    return {fxCountRect().right() + 8.0f + bus * 70.0f, kFxPanel.y + 9.0f, 70.0f, 22.0f};
+}
 
 // The effects the list offers, in its order: every type but None and the retired three-band compressor, whose place
 // the three-band dynamics takes. They go by kind in six groups (kFxMenuGroups), each under its name.
@@ -1732,9 +1784,24 @@ constexpr bool isBlackKey(int key) {
 // roll's: about 35 ms up and 80 ms down at 60 polls a second.
 constexpr float kKeyLightRise = 0.5f, kKeyLightFall = 0.22f;
 
-// Position in the grid: rows are nodes, columns nodes and then the output.
+// Position in the node grid: rows and columns are nodes.
 inline Rect gridCell(int row, int col) {
     return {kGridOrigin.x + col * kCellStepX, kGridOrigin.y + row * kCellStepY, kCellW, kCellH};
+}
+// An output's cell in node `row`'s row: `dest` 0 to kFxBuses - 1 into that bus, kFxBuses straight out.
+inline Rect outputCell(int row, int dest) {
+    return {kOutputsX + dest * kOutCellStepX, kGridOrigin.y + row * kCellStepY, kOutCellW, kCellH};
+}
+// A cell of the buses' staircase: bus `from` into a later bus `dest`, or with kFxBuses out.
+inline Rect stairCell(int from, int dest) {
+    return {kStairX + (dest - 1) * kOutCellStepX, kGridOrigin.y + from * kCellStepY, kOutCellW, kCellH};
+}
+// A column's name over its first cell, and a row's before it.
+inline Rect matrixColumnName(Rect first) {
+    return {first.x - 2.0f, first.y - kMatrixNamesH, first.w + 4.0f, 18.0f};
+}
+inline Rect matrixRowName(Rect first) {
+    return {first.x - 32.0f, first.y, 28.0f, first.h};
 }
 
 inline Rect knobRect(Point center, float diameter) {

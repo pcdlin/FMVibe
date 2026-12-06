@@ -23,7 +23,7 @@ FxType FxGraphModel::slotType(int slot) const {
 }
 
 bool FxGraphModel::nodeShown(int node) const {
-    if (node == kFxOutNode)
+    if (fxNodeBusOut(node) >= 0) // a bus's end
         return true;
     if (node < 0 || node >= kFxNodes)
         return false;
@@ -33,7 +33,26 @@ bool FxGraphModel::nodeShown(int node) const {
         return value(paramIndex(sum, SumParam::Used)) >= 0.5;
     if (fxNodeSplit(node))
         return value(paramIndex(node - kFxSlots, SplitParam::Used)) >= 0.5;
-    return false; // FX 2's and FX 3's ends, and what joins the buses up
+    return false; // what joins the buses up, which the buses' params wire
+}
+
+int FxGraphModel::busOf(int node) const {
+    const std::array<FxLine, kFxBuses> all = lines();
+    for (int bus = 0; bus < kFxBuses; ++bus)
+        if (placeOf(all[bus], node).item >= 0)
+            return bus;
+    return 0;
+}
+
+bool FxGraphModel::splitInUse(int split) const {
+    const std::array<FxLine, kFxBuses> all = lines();
+    return std::any_of(all.begin(), all.end(),
+                       [&](const FxLine &line) { return placeOf(line, fxSplitNode(split)).item >= 0; });
+}
+
+int FxGraphModel::shownBus() const {
+    const int bus = std::clamp(controller_.layout().fxBus, 0, kFxBuses - 1);
+    return fxBusUsed([&](int index) { return value(index); }, bus) ? bus : 0;
 }
 
 std::vector<FxWireRef> FxGraphModel::wires() const {
@@ -46,7 +65,7 @@ std::vector<FxWireRef> FxGraphModel::wires() const {
             if (port < 0)
                 continue;
             const int from = fxPortNode(port);
-            if (from >= 0 && !nodeShown(from))
+            if (from >= 0 && !nodeShown(from) && fxNodeBusIn(from) < 0) // a bus's start is where its line comes from
                 continue;
             // A split of two bands has no middle one.
             if (fxPortBand(port) == 1 && std::lround(value(paramIndex(fxPortSplit(port), SplitParam::Bands))) < 3)
@@ -58,19 +77,46 @@ std::vector<FxWireRef> FxGraphModel::wires() const {
 }
 
 FxLine FxGraphModel::line() const {
+    return lines()[shownBus()];
+}
+
+FxLine FxGraphModel::line(int bus) const {
+    return lines()[std::clamp(bus, 0, kFxBuses - 1)];
+}
+
+std::array<FxLine, kFxBuses> FxGraphModel::lines() const {
     const std::vector<FxWireRef> wires = this->wires();
-    // Where a port goes: the first node that takes it other than the output, else the output, else nowhere.
+    std::vector<bool> taken(kFxNodes, false);
+    std::array<FxLine, kFxBuses> lines;
+    for (int bus = 0; bus < kFxBuses; ++bus)
+        lines[bus] = walkLine(wires, bus, taken);
+    // The effects the wires leave out go at FX 1's end, by number, on the high band while a split is open.
+    FxLine &line = lines[0];
+    const bool open = openSplit(line);
+    for (int slot = 0; slot < kFxSlots; ++slot)
+        if (!taken[slot] && slotType(slot) != FxType::None) {
+            if (open)
+                line.back().hi.push_back(slot);
+            else
+                line.push_back({slot, {}, {}, false});
+        }
+    return lines;
+}
+
+FxLine FxGraphModel::walkLine(const std::vector<FxWireRef> &wires, int bus, std::vector<bool> &taken) const {
+    const int end = fxBusOutNode(bus);
+    // Where a port goes: the first node that takes it other than the bus's end, else its end, else nowhere.
     auto into = [&](int port) {
         int out = -1;
         for (const FxWireRef &w : wires)
             if (w.port == port) {
-                if (w.node != kFxOutNode)
+                if (fxNodeBusOut(w.node) < 0)
                     return w.node;
-                out = kFxOutNode;
+                if (w.node == end)
+                    out = end;
             }
         return out;
     };
-    std::vector<bool> taken(kFxNodes, false);
     // A band's effects, from its port on as far as effects take it; where it goes after them.
     auto band = [&](int port, std::vector<int> &slots) {
         for (int node = into(port); node >= 0 && node < kFxSlots && !taken[node]; node = into(port)) {
@@ -81,8 +127,8 @@ FxLine FxGraphModel::line() const {
         return into(port);
     };
     FxLine line;
-    int port = kFxPortIn;
-    for (int node = into(port); node >= 0 && node != kFxOutNode && !taken[node]; node = into(port)) {
+    int port = fxBusInPort(bus);
+    for (int node = into(port); node >= 0 && node != end && !taken[node]; node = into(port)) {
         if (node < kFxSlots) {
             taken[node] = true;
             line.push_back({node, {}, {}, false});
@@ -105,32 +151,53 @@ FxLine FxGraphModel::line() const {
         taken[high] = true;
         port = fxSumPort(fxNodeSum(high));
     }
-    // The effects the wires leave out go at its end, by number, on the high band while a split is open.
-    const bool open = openSplit(line);
-    for (int slot = 0; slot < kFxSlots; ++slot)
-        if (!taken[slot] && slotType(slot) != FxType::None) {
-            if (open)
-                line.back().hi.push_back(slot);
-            else
-                line.push_back({slot, {}, {}, false});
-        }
     return line;
 }
 
 void FxGraphModel::writeLine(const FxLine &line) {
+    writeLine(shownBus(), line);
+}
+
+void FxGraphModel::writeLine(int bus, const FxLine &line) {
+    std::array<FxLine, kFxBuses> all = lines();
+    // What `line` holds leaves the other buses' lines: an effect or a split goes in one place.
+    std::vector<int> mine = chain(line);
+    for (const FxLineItem &item : line)
+        if (fxNodeSplit(item.node))
+            mine.push_back(item.node);
+    auto isMine = [&](int node) { return std::find(mine.begin(), mine.end(), node) != mine.end(); };
+    for (int other = 0; other < kFxBuses; ++other) {
+        if (other == bus)
+            continue;
+        FxLine kept;
+        for (FxLineItem item : all[other]) {
+            if (isMine(item.node))
+                continue; // a split goes with its bands
+            for (int lane : item.lanes())
+                std::erase_if(item.band(lane), isMine);
+            kept.push_back(item);
+        }
+        all[other] = kept;
+    }
+    all[std::clamp(bus, 0, kFxBuses - 1)] = line;
+    writeLines(all);
+}
+
+void FxGraphModel::writeLines(const std::array<FxLine, kFxBuses> &lines) {
     std::map<int, double> want;
     std::array<bool, kFxSplits> used{}, joined{}, three{};
-    for (const FxLineItem &item : line)
-        if (fxNodeSplit(item.node)) {
-            used[item.node - kFxSlots] = true;
-            joined[item.node - kFxSlots] = item.joined;
-            three[item.node - kFxSlots] = item.three;
-        }
+    for (const FxLine &line : lines)
+        for (const FxLineItem &item : line)
+            if (fxNodeSplit(item.node)) {
+                used[item.node - kFxSlots] = true;
+                joined[item.node - kFxSlots] = item.joined;
+                three[item.node - kFxSlots] = item.three;
+            }
     // Every wire goes, at full level, but for a join's bands, which keep theirs. A level reset loses its
     // modulation: the grid shows no other wire's level.
     std::vector<int> reset;
     for (int node = 0; node < kFxNodes; ++node)
-        for (int input = 0; input < fxInputCount(node) && fxNodeBusOut(node) <= 0; ++input) {
+        for (int input = 0; input < fxInputCount(node); ++input) {
             want[fxInputIndex(node, input, FxInputField::From)] = 0.0;
             const int sum = fxNodeSum(node);
             if (sum >= 0 && joined[sum] && input < (three[sum] ? 3 : 2))
@@ -141,27 +208,30 @@ void FxGraphModel::writeLine(const FxLine &line) {
     auto wire = [&](int node, int input, int port) {
         want[fxInputIndex(node, input, FxInputField::From)] = fxPortValue(port);
     };
-    int port = kFxPortIn;
-    for (const FxLineItem &item : line) {
-        if (item.node < kFxSlots) {
-            wire(item.node, 0, port);
-            port = fxSlotPort(item.node);
-            continue;
-        }
-        const int split = item.node - kFxSlots;
-        wire(item.node, 0, port);
-        for (int lane : item.lanes()) { // each band from its port through its effects into the join, or out
-            int band = fxBandPort(split, laneBand(lane));
-            for (int slot : item.band(lane)) {
-                wire(slot, 0, band);
-                band = fxSlotPort(slot);
+    for (int bus = 0; bus < kFxBuses; ++bus) { // each from its start through its line to its end
+        const int end = fxBusOutNode(bus);
+        int port = fxBusInPort(bus);
+        for (const FxLineItem &item : lines[bus]) {
+            if (item.node < kFxSlots) {
+                wire(item.node, 0, port);
+                port = fxSlotPort(item.node);
+                continue;
             }
-            wire(item.joined ? fxJoinNode(split) : kFxOutNode, laneJoinInput(lane), band);
+            const int split = item.node - kFxSlots;
+            wire(item.node, 0, port);
+            for (int lane : item.lanes()) { // each band from its port through its effects into the join, or out
+                int band = fxBandPort(split, laneBand(lane));
+                for (int slot : item.band(lane)) {
+                    wire(slot, 0, band);
+                    band = fxSlotPort(slot);
+                }
+                wire(item.joined ? fxJoinNode(split) : end, laneJoinInput(lane), band);
+            }
+            port = item.joined ? fxSumPort(split) : -1; // open, the line's last: its bands go out
         }
-        port = item.joined ? fxSumPort(split) : -1; // open, the line's last: its bands go out
+        if (port >= 0)
+            wire(end, 0, port);
     }
-    if (port >= 0)
-        wire(kFxOutNode, 0, port);
     for (int split = 0; split < kFxSplits; ++split) {
         want[paramIndex(split, SplitParam::Used)] = used[split] ? 1.0 : 0.0;
         want[paramIndex(split, SplitParam::Bands)] = used[split] && three[split] ? 3.0 : 2.0;
@@ -339,8 +409,9 @@ void FxGraphModel::removeEffect(int slot) {
         if (fxSlotOf(m.target) == slot)
             modulation().removeSlot(m.source, m.slot);
     modulation().forgetEmptyTargets([slot](int target) { return fxSlotOf(target) == slot; });
-    // Out of the line, which closes up behind it.
-    FxLine line = this->line();
+    // Out of the line that holds it, which closes up behind it.
+    const int bus = busOf(slot);
+    FxLine line = this->line(bus);
     for (FxLineItem &item : line)
         for (int lane : {1, 2, 3}) {
             std::vector<int> &band = item.band(lane);
@@ -348,7 +419,7 @@ void FxGraphModel::removeEffect(int slot) {
         }
     line.erase(std::remove_if(line.begin(), line.end(), [slot](const FxLineItem &i) { return i.node == slot; }),
                line.end());
-    writeLine(line);
+    writeLine(bus, line);
     edit(paramIndex(slot, FxParam::Type), static_cast<double>(FxType::None));
 }
 
@@ -359,11 +430,15 @@ bool FxGraphModel::anyToClear() const {
 
 std::vector<int> FxGraphModel::clear() {
     const UndoScope step(controller_);
+    const std::vector<int> chain = this->chain(); // the bus shown's
+    auto ours = [&](int target) {
+        const int slot = fxSlotOf(target);
+        return slot >= 0 && std::find(chain.begin(), chain.end(), slot) != chain.end();
+    };
     for (const Assignment &m : modulation().assignments()) // the modulation of their knobs goes with them
-        if (fxSlotOf(m.target) >= 0)
+        if (ours(m.target))
             modulation().removeSlot(m.source, m.slot);
-    modulation().forgetEmptyTargets([](int target) { return fxSlotOf(target) >= 0; });
-    const std::vector<int> chain = this->chain();
+    modulation().forgetEmptyTargets(ours);
     for (int slot : chain)
         setFolded(true, slot, false);
     writeLine({}); // IN straight out, every split and join out of use
@@ -387,7 +462,7 @@ int FxGraphModel::addSplit(int bands, FxSlotAt at) {
         return -1; // the main line has no + while a split is open (only an earlier patch leaves one so)
     int split = -1;
     for (int s = 0; s < kFxSplits && split < 0; ++s)
-        if (placeOf(line, fxSplitNode(s)).item < 0)
+        if (!splitInUse(s))
             split = s;
     if (split < 0) {
         say(trf(Str::MsgSplitsFull, {std::to_string(kFxSplits)}));
@@ -573,9 +648,8 @@ std::optional<FxLineItem> FxGraphModel::copyItem(const FxLineItem &item, std::ma
     }
     int to = -1; // a split the line doesn't use
     if (split) {
-        const FxLine line = this->line();
         for (int s = 0; s < kFxSplits && to < 0; ++s)
-            if (placeOf(line, fxSplitNode(s)).item < 0)
+            if (!splitInUse(s))
                 to = s;
         if (to < 0) {
             say(trf(Str::MsgSplitsFull, {std::to_string(kFxSplits)}));

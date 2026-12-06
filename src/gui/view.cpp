@@ -584,6 +584,17 @@ void View::showView(RoutingView view) {
     listMenu_ = -1;
 }
 
+void View::showFxBus(int bus, int slot, bool add) {
+    controller_.layout().fxBus = bus;
+    tables_.close();
+    showView(RoutingView::Fx);
+    fxPanel_.showBus(bus);
+    if (slot >= 0)
+        fxPanel_.showEffect(slot);
+    if (add)
+        fxPanel_.openEffectList();
+}
+
 double View::steadySeconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -631,9 +642,16 @@ bool View::dwellStep() {
         layout.opTab = static_cast<InspectorTab>(w.a);
         return true;
     }
-    if (layout.selectedNode == w.a)
+    if (isBusNode(w.a)) { // a bus's page
+        if (layout.selectedBus == busOfNode(w.a))
+            return false;
+        layout.selectedBus = busOfNode(w.a);
+        return true;
+    }
+    if (layout.selectedNode == w.a && layout.selectedBus < 0)
         return false;
     layout.selectedNode = w.a; // shown, as it is, on or off
+    layout.selectedBus = -1;
     shapes_.closePartialsBut(w.a);
     return true;
 }
@@ -1117,6 +1135,7 @@ bool View::poll() {
     {
         routing_.keepRoutes(); // whatever turned a route on, the editor or the host
         routing_.unhideOnNodes(); // and whatever switched a node on
+        routing_.placeBuses(); // or took a bus into use
     }
     if (bendMoved)
         in(keyboardPanel(keyboardTop(), controller_.layout().keysCollapsed));
@@ -2661,7 +2680,12 @@ void View::paint(Canvas &c, Rect area) {
     // An operator's page in the inspector is painted in its operator's color, its widgets as its displays (see
     // InspectorPanel::paintBack()).
     const int opPage = panelsShown ? inspector_.opPageShown() : -1;
-    auto onOpPage = [&](const Widget &w) { return opPage >= 0 && kInspector.contains(w.rect.center()); };
+    const int busPage = panelsShown ? inspector_.busPageShown() : -1;
+    const Color pageColor = opPage >= 0 ? opColor(opPage) : busPage >= 0 ? busColor(busPage) : kAccent;
+    // A bus's page above its I/O list alone: the labels there keep their routes' colors.
+    auto onOpPage = [&](const Widget &w) {
+        return (opPage >= 0 || (busPage >= 0 && w.rect.y < kBusIoWell.y)) && kInspector.contains(w.rect.center());
+    };
     // The open lists (of effects, curves, EQ shapes, waves) go over everything else, the dimmed cards included.
     auto paintWidgets = [&](bool lists) {
         for (const Widget &w : list) {
@@ -2679,7 +2703,7 @@ void View::paint(Canvas &c, Rect area) {
                 c.pushLayer({0.0f, 0.0f}, idleOnly ? idleOpacity() : kDimOpacity, w.rect.inset(-kWidgetReach));
             std::optional<AccentAs> accent;
             if (onOpPage(w))
-                accent.emplace(opColor(opPage));
+                accent.emplace(pageColor);
             paintWidget(c, w);
             if (dim)
                 c.popLayer();
@@ -2695,7 +2719,7 @@ void View::paint(Canvas &c, Rect area) {
                 c.pushClip(w.clip);
             std::optional<AccentAs> accent;
             if (onOpPage(w))
-                accent.emplace(opColor(opPage));
+                accent.emplace(pageColor);
             paintEnvReadout(c, w);
             if (w.clip.w > 0.0f)
                 c.popClip();
@@ -4488,6 +4512,8 @@ void View::paintWidget(Canvas &c, const Widget &w) {
             color = kShaperColor;
         if (w.param >= kFilterBase && w.param < kFilterLinkBase) // a filter's
             color = kFilterColor;
+        if (busOf(w.param) >= 0)
+            color = busColor(busOf(w.param));
         if (modeChoice)
             color = routeColor(routeModeFrom(w.param), routeModeTo(w.param));
         paintButtonFace(c, w, on, hovered, color, 0.22f, kRadiusControl);
@@ -7440,7 +7466,7 @@ std::vector<View::DimArea> View::dimmedAreas() const {
     for (const auto &[slot, p, clip] : fxPanel_.offCards())
         areas.push_back({body(p), cardFace(fxTypeColor(fx_.slotType(slot)), false), clip});
     // And the inspector's page while its operator, filter or shaper is off, below the tabs, title and switch.
-    if (!inspectorCovered() && !routing_.nodeOn(controller_.layout().selectedNode))
+    if (!inspectorCovered() && !routing_.nodeOn(inspector_.pageNode()))
         areas.push_back({kInspectorPage, Color{0.0f, 0.0f, 0.0f, 0.0f}, kInspectorPage});
     return areas;
 }

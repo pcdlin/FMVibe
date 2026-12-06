@@ -15,10 +15,12 @@
 
 namespace fmvibe::gui::detail {
 
-// The routes of a patch's graph between the nodes it shows (kNodes standing for OUT), its loops among them.
+// The routes of a patch's graph between the nodes it shows (kNodes standing for OUT), its loops among them. A send
+// (into a bus or out) runs straight to begin with, a route between nodes bowed.
 struct ArrangeGraph {
     struct Route {
         int from, to, param;
+        bool send = false;
     };
     std::vector<int> nodes;
     std::vector<Route> routes;
@@ -35,12 +37,15 @@ inline ArrangeGraph arrangeGraph(const ParamValues &values, const UiLayout &layo
     for (int node = 0; node < kNodes; ++node)
         if (shown[node])
             graph.nodes.push_back(node);
+    for (int bus = 0; bus < kFxBuses; ++bus)
+        if (busShown([&](int index) { return values[index]; }, bus))
+            graph.nodes.push_back(busNode(bus));
     for (int from : graph.nodes) {
         for (int to : graph.nodes)
-            if (wired(routeParam(from, to)))
-                graph.routes.push_back({from, to, routeParam(from, to)});
+            if (const int param = routeParam(from, to); param >= 0 && wired(param))
+                graph.routes.push_back({from, to, param, isBusNode(to) || isBusNode(from)});
         if (wired(outParam(from)))
-            graph.routes.push_back({from, kNodes, outParam(from)});
+            graph.routes.push_back({from, kNodes, outParam(from), true});
     }
     return graph;
 }
@@ -48,13 +53,22 @@ inline ArrangeGraph arrangeGraph(const ParamValues &values, const UiLayout &layo
 inline Point arrangeCenter(const UiLayout &layout, int node) {
     if (node == kNodes)
         return kOutCore;
+    if (isBusNode(node)) { // where it was put, or where it goes until then (see RoutingModel::nodeCenter())
+        const int bus = busOfNode(node);
+        const bool placed = layout.busX[bus] >= 0.0f && layout.busY[bus] >= 0.0f;
+        return {kGraph.x + (placed ? layout.busX[bus] : kBusHomeX[bus]) * kGraph.w,
+                kGraph.y + (placed ? layout.busY[bus] : kBusHomeY[bus]) * kGraph.h};
+    }
     if (isBoxNode(node))
         return {kGraph.x + layout.boxX[node - kOps] * kGraph.w, kGraph.y + layout.boxY[node - kOps] * kGraph.h};
     return {kGraph.x + layout.nodeX[node] * kGraph.w, kGraph.y + layout.nodeY[node] * kGraph.h};
 }
 
 inline void arrangePlace(UiLayout &layout, int node, float x, float y) {
-    if (isBoxNode(node)) {
+    if (isBusNode(node)) {
+        layout.busX[busOfNode(node)] = x;
+        layout.busY[busOfNode(node)] = y;
+    } else if (isBoxNode(node)) {
         layout.boxX[node - kOps] = x;
         layout.boxY[node - kOps] = y;
     } else {
@@ -67,17 +81,19 @@ inline float arrangeBend(const UiLayout &layout, const ArrangeGraph::Route &rout
     for (const auto &[param, bend] : layout.wireBends)
         if (param == route.param)
             return bend;
-    return route.to == kNodes ? 0.0f : kDefaultWireBend;
+    return route.send ? 0.0f : kDefaultWireBend;
 }
 
 inline void arrangeSetBend(UiLayout &layout, const ArrangeGraph::Route &route, float bend) {
     std::erase_if(layout.wireBends, [&](const auto &b) { return b.first == route.param; });
-    if (bend != (route.to == kNodes ? 0.0f : kDefaultWireBend))
+    if (bend != (route.send ? 0.0f : kDefaultWireBend))
         layout.wireBends.push_back({route.param, bend});
 }
 
 // How far `p` is outside a node's outline (below 0 inside it).
 inline float arrangeOutside(int node, Point center, Point p) {
+    if (isBusNode(node))
+        return busOutside(center, p);
     if (!isBoxNode(node))
         return std::hypot(p.x - center.x, p.y - center.y) - kNodeRadius;
     const float dx = std::abs(p.x - center.x) - kFilterHalfW, dy = std::abs(p.y - center.y) - kFilterHalfH;
@@ -86,15 +102,18 @@ inline float arrangeOutside(int node, Point center, Point p) {
     return std::hypot(std::max(dx, 0.0f), std::max(dy, 0.0f));
 }
 
-// How far apart two nodes' outlines are (below 0 where they overlap).
+// How far apart two nodes' outlines are (below 0 where they overlap): a bus's hexagon taken as its box.
 inline float arrangeGap(int a, Point ca, int b, Point cb) {
-    if (!isBoxNode(a) && !isBoxNode(b))
+    const bool roundA = !isBoxNode(a) && !isBusNode(a), roundB = !isBoxNode(b) && !isBusNode(b);
+    if (roundA && roundB)
         return std::hypot(ca.x - cb.x, ca.y - cb.y) - 2.0f * kNodeRadius;
-    if (!isBoxNode(a))
+    if (roundA)
         return arrangeOutside(b, cb, ca) - kNodeRadius;
-    if (!isBoxNode(b))
+    if (roundB)
         return arrangeOutside(a, ca, cb) - kNodeRadius;
-    const float dx = std::abs(ca.x - cb.x) - 2.0f * kFilterHalfW, dy = std::abs(ca.y - cb.y) - 2.0f * kFilterHalfH;
+    auto halfW = [](int n) { return isBusNode(n) ? kBusHalfW : kFilterHalfW; };
+    auto halfH = [](int n) { return isBusNode(n) ? kBusHalfH : kFilterHalfH; };
+    const float dx = std::abs(ca.x - cb.x) - halfW(a) - halfW(b), dy = std::abs(ca.y - cb.y) - halfH(a) - halfH(b);
     if (dx <= 0.0f && dy <= 0.0f)
         return std::max(dx, dy);
     return std::hypot(std::max(dx, 0.0f), std::max(dy, 0.0f));
@@ -113,31 +132,41 @@ inline ArrangeScore arrangeScore(const ArrangeGraph &graph, const UiLayout &layo
     constexpr float kNodeRoom = 26.0f; // between two nodes' outlines, for their labels and wires
     constexpr float kWireRoom = 10.0f; // between a wire and a node it doesn't join
     constexpr int kSamples = 16;
-    std::array<Point, kNodes + 1> centers{};
+    std::array<Point, kGraphNodes> centers{};
     for (int node : graph.nodes)
         centers[node] = arrangeCenter(layout, node);
     centers[kNodes] = kOutCore;
-    std::array<bool, kNodes> looped{};
+    std::array<bool, kGraphNodes> looped{};
     for (const auto &r : graph.routes)
         if (r.from == r.to)
             looped[r.from] = true;
-    // The ghosts of the nodes that are off, docked in the graph's bottom right, under OUT (see View's widgets).
+    // The ghosts of the nodes that are off and of the buses not in use, docked in the graph's bottom right, under OUT
+    // (see RoutingPanel::widgets()).
     float dockW = 0.0f;
-    for (int node = 0; node < kNodes; ++node)
-        if (std::find(graph.nodes.begin(), graph.nodes.end(), node) == graph.nodes.end())
-            dockW += (isBoxNode(node) ? 34.0f : 24.0f) + 6.0f;
+    for (int node = 0; node < kGraphNodes; ++node)
+        if (node != kNodes && node != busNode(0) &&
+            std::find(graph.nodes.begin(), graph.nodes.end(), node) == graph.nodes.end())
+            dockW += (isBusNode(node) ? 42.0f : isBoxNode(node) ? 34.0f : 24.0f) + 6.0f;
     const Rect dock{kRouting.right() - 16.0f - dockW - 6.0f, kRouting.bottom() - 40.0f, dockW + 6.0f, 32.0f};
-    auto overDock = [&](int node, Point c) {
-        const float half = isBoxNode(node) ? kFilterHalfH : kNodeRadius;
-        const float halfW = isBoxNode(node) ? kFilterHalfW : kNodeRadius;
-        return c.y + half > dock.y && c.x + halfW > dock.x;
+    auto halfOf = [](int node) {
+        return isBusNode(node)   ? Point{kBusHalfW, kBusHalfH}
+               : isBoxNode(node) ? Point{kFilterHalfW, kFilterHalfH}
+                                 : Point{kNodeRadius, kNodeRadius};
+    };
+    auto overDock = [&](int node, Point c) { return c.y + halfOf(node).y > dock.y && c.x + halfOf(node).x > dock.x; };
+    // On the ghosts themselves (6 px in from the dock's edges), a clash.
+    auto onGhosts = [&](int node, Point c) {
+        return dockW > 0.0f && c.y + halfOf(node).y > dock.y + 6.0f && c.x + halfOf(node).x > dock.x + 6.0f;
     };
     for (size_t i = 0; i < graph.nodes.size(); ++i) {
         const int a = graph.nodes[i];
         if (overDock(a, centers[a]))
             score.cost += 400.0f;
-        const float core = std::hypot(centers[a].x - kOutCore.x, centers[a].y - kOutCore.y) -
-                           (isBoxNode(a) ? kFilterHalfW : kNodeRadius) - kOutCoreRadius;
+        if (onGhosts(a, centers[a])) {
+            score.cost += 3000.0f;
+            ++score.clashes;
+        }
+        const float core = std::hypot(centers[a].x - kOutCore.x, centers[a].y - kOutCore.y) - halfOf(a).x - kOutCoreRadius;
         if (core < kNodeRoom)
             score.cost += 1000.0f * (kNodeRoom - core) / kNodeRoom;
         for (size_t j = i + 1; j < graph.nodes.size(); ++j) {
@@ -238,6 +267,13 @@ inline ArrangeScore arrangeScore(const ArrangeGraph &graph, const UiLayout &layo
             if (overNode(node, centers[node], path.label, 1.0f))
                 ++score.clashes;
         }
+        // Its label on the ghosts docked under OUT.
+        if (const Rect ghosts{dock.x + 6.0f, dock.y + 6.0f, dockW - 6.0f, 24.0f};
+            dockW > 0.0f && path.label.x < ghosts.right() && ghosts.x < path.label.right() &&
+            path.label.y < ghosts.bottom() && ghosts.y < path.label.bottom()) {
+            score.cost += 400.0f;
+            ++score.clashes;
+        }
         paths.push_back(path);
     }
     // Wires crossing, and labels on each other.
@@ -281,9 +317,7 @@ inline ArrangeScore arrangeScore(const ArrangeGraph &graph, const UiLayout &layo
         constexpr float kNear = 5.0f;
         const Rect qb = q.bounds.inset(-kNear);
         auto shared = [&](int node) { return node == q.from || node == q.to; };
-        auto reach = [](int node) {
-            return node == kNodes ? kOutCoreRadius + 16.0f : (isBoxNode(node) ? kFilterHalfW : kNodeRadius) + 16.0f;
-        };
+        auto reach = [&](int node) { return (node == kNodes ? kOutCoreRadius : halfOf(node).x) + 16.0f; };
         float run = 0.0f, longest = 0.0f;
         for (const Point &a : p.fine) {
             bool on = qb.contains(a);
@@ -438,13 +472,13 @@ inline void arrangeRouting(const ParamValues &values, UiLayout &layout) {
     // From columns by how far each node is from OUT, the wires bowing as they start.
     UiLayout layered = layout;
     for (const auto &r : graph.routes)
-        arrangeSetBend(layered, r, r.to == kNodes ? 0.0f : kDefaultWireBend);
-    std::array<int, kNodes> depth{};
+        arrangeSetBend(layered, r, r.send ? 0.0f : kDefaultWireBend);
+    std::array<int, kGraphNodes> depth{};
     depth.fill(1000);
     for (const auto &r : graph.routes)
         if (r.to == kNodes)
             depth[r.from] = 1;
-    for (int pass = 0; pass < kNodes; ++pass)
+    for (int pass = 0; pass < kGraphNodes; ++pass)
         for (const auto &r : graph.routes)
             if (r.to != kNodes && r.from != r.to && depth[r.to] < 1000)
                 depth[r.from] = std::min(depth[r.from], depth[r.to] + 1);

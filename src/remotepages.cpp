@@ -122,9 +122,35 @@ std::vector<clap_remote_controls_page_t> buildRemotePages(const ParamValues &val
         for (int to = 0; to < kShapers; ++to)
             shaperLoops.push_back(shaperShaperIndex(from, to));
     add(tr(Str::ModuleMatrix), tr(Str::PageShaperLoops), shaperLoops);
+    // What the operators and shapers send into FX 2 and FX 3 while each is in use, and straight out (into FX 1 is the
+    // Outputs page); then each bus in use, its switch, level and pan and where it goes. Their ids are their own, past
+    // the macros' (4000 on), so a bus coming into use moves no page's.
+    auto get = [&values](int i) { return values[i]; };
+    for (int dest = 1; dest <= kFxBuses; ++dest) {
+        if (dest < kFxBuses && !fxBusUsed(get, dest))
+            continue;
+        std::vector<int> sends;
+        for (int op = 0; op < kOps; ++op)
+            sends.push_back(paramIndex(op, OpParam::BusSends) + dest - 1);
+        for (int shaper = 0; shaper < kShapers; ++shaper)
+            sends.push_back(paramIndex(shaper, ShaperParam::BusSends) + dest - 1);
+        const std::string into =
+            dest < kFxBuses ? trf(Str::ParamBus, {std::to_string(dest + 1)}) : std::string(tr(Str::BusOut));
+        add(mix, trf(Str::PageInto, {into}), sends, static_cast<clap_id>(4000 + dest));
+    }
+    for (int bus = 0; bus < kFxBuses; ++bus) {
+        if (!fxBusUsed(get, bus))
+            continue;
+        std::vector<int> fields{paramIndex(bus, BusParam::On), paramIndex(bus, BusParam::Level),
+                                paramIndex(bus, BusParam::Pan)};
+        for (int to = bus + 1; to < kFxBuses; ++to)
+            fields.push_back(busSendIndex(bus, to));
+        fields.push_back(paramIndex(bus, BusParam::Out));
+        add(tr(Str::ModuleBuses), trf(Str::ParamBus, {std::to_string(bus + 1)}), fields,
+            static_cast<clap_id>(4100 + bus));
+    }
     // Each source its slots' depths, in the editor's order; its own knobs and the targets are set in the editor, and
     // the effects have no pages (hosts aren't given their params: see hostParamCount()). Pages keep their place's id.
-    auto get = [&values](int i) { return values[i]; };
     for (int source : gui::shownSources(layout, get)) {
         std::vector<int> depths;
         for (int slot = 0; slot < kSlots && depths.size() < CLAP_REMOTE_CONTROLS_COUNT; ++slot)

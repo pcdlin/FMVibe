@@ -95,11 +95,23 @@ public:
     FxType slotType(int slot) const;
     bool nodeShown(int node) const;
     std::vector<FxWireRef> wires() const;
-    // The line the wires make, with any effect they leave out put at its end (on the high band while a split is open).
+    // The effects bus the FX view shows (UiLayout::fxBus): FX 1 while the one it names isn't in use.
+    int shownBus() const;
+    // The bus whose line holds `node` (an effect, a split or a join), FX 1 for one none holds; and whether a split is
+    // on any bus's line.
+    int busOf(int node) const;
+    bool splitInUse(int split) const;
+    // The line the wires make for the bus shown, or for `bus`, from its start to its end; lines() each bus's, with any
+    // effect they leave out put at FX 1's end (on the high band while a split is open there).
     FxLine line() const;
-    // Wires the graph as `line` says, the splits and joins it holds in use and the others not, the join's band
-    // levels kept, in the undo step the caller holds.
+    FxLine line(int bus) const;
+    std::array<FxLine, kFxBuses> lines() const;
+    // Wires the graph as `line` says for the bus shown, or for `bus`, what it holds taken out of the other buses'
+    // lines; writeLines() every bus's at once: the splits and joins they hold in use and the others not, the joins'
+    // band levels kept, in the undo step the caller holds.
     void writeLine(const FxLine &line);
+    void writeLine(int bus, const FxLine &line);
+    void writeLines(const std::array<FxLine, kFxBuses> &lines);
     // The slots that hold an effect, in the line's order: the main line's, and each split's high band's then its low
     // band's.
     static std::vector<int> chain(const FxLine &line);
@@ -160,6 +172,8 @@ public:
 
 private:
     ModulationModel modulation() const { return ModulationModel(controller_, messages_); }
+    // The line the wires make from `bus`'s start to its end, the nodes it holds marked in `taken`.
+    FxLine walkLine(const std::vector<FxWireRef> &wires, int bus, std::vector<bool> &taken) const;
 };
 
 } // namespace fmvibe::gui

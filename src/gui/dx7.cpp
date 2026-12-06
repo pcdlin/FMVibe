@@ -427,7 +427,7 @@ void toPatch(const Voice &dxVoice, ParamValues &p, UiLayout &layout) {
                        ? kFullGain * RateEnvelope::outputGain(scaledLevel(voice.op(dxOp, OutputLevel)))
                        : 0.0;
         if (algorithm.carriers >> op & 1) {
-            levels[op].push_back({outParam(op), kFullGain / 2.0 / kCarrierHeadroom});
+            levels[op].push_back({busSendParam(op, 0), kFullGain / 2.0 / kCarrierHeadroom});
             heard += (full[op] / 2.0) * (full[op] / 2.0);
         }
         for (int to = 0; to < kOps; ++to) {

@@ -11,7 +11,9 @@
 #include "icons.h"
 #include "layout.h"
 #include "lists.h"
+#include "fxgraphmodel.h"
 #include "routing.h"
+#include "routingpanel.h"
 #include "shapeeditor.h"
 #include "tablebrowser.h"
 #include "theme.h"
@@ -62,13 +64,24 @@ bool InspectorPanel::covered() const {
 }
 
 int InspectorPanel::scopeShown() const {
-    const int node = controller().layout().selectedNode;
+    const int node = pageNode();
     return node < kOps && !covered() && opTabShown(node) == InspectorTab::Warp ? node : -1;
 }
 
 int InspectorPanel::opPageShown() const {
-    const int node = controller().layout().selectedNode;
+    const int node = pageNode();
     return node >= 0 && node < kOps && !covered() ? node : -1;
+}
+
+int InspectorPanel::pageNode() const {
+    const UiLayout &layout = controller().layout();
+    const int bus = layout.selectedBus;
+    return bus >= 0 && bus < kFxBuses && routing_.busInUse(bus) ? busNode(bus) : layout.selectedNode;
+}
+
+int InspectorPanel::busPageShown() const {
+    const int node = pageNode();
+    return isBusNode(node) && !covered() ? busOfNode(node) : -1;
 }
 
 Rect InspectorPanel::opWell(int op) const {
@@ -81,8 +94,8 @@ Rect InspectorPanel::opWell(int op) const {
 bool InspectorPanel::onPageWell(Rect r) const {
     if (covered())
         return false;
-    const int node = controller().layout().selectedNode;
-    const Rect well = node < kOps ? opWell(node) : kBoxIoWell;
+    const int node = pageNode();
+    const Rect well = node < kOps ? opWell(node) : isBusNode(node) ? kBusIoWell : kBoxIoWell;
     return well.contains(r.center());
 }
 
@@ -115,11 +128,18 @@ void InspectorPanel::showNode(int node) {
     // switching it on if it was off, but for a node the graph shows dim (see graphNodes()), which stays off. A name
     // in the matrix does the same.
     UiLayout &layout = controller().layout();
-    if (layout.selectedNode == node)
+    if (isBusNode(node)) { // a bus's name: its page, taking it into use as its tab on the page does
+        if (!routing_.busInUse(busOfNode(node)))
+            routing_.useBus(busOfNode(node));
+        layout.selectedBus = busOfNode(node);
+        return;
+    }
+    if (layout.selectedNode == node && layout.selectedBus < 0)
         edit(enabledParam(node), routing_.nodeOn(node) ? 0.0 : 1.0);
     else if (!routing_.nodeOn(node) && !routing_.nodeDim(node))
         edit(enabledParam(node), 1.0);
     layout.selectedNode = node;
+    layout.selectedBus = -1; // a bus's page gives way
     shapes_.closePartialsBut(node); // another node shown closes the partial editor, and the table browser
     if (tables_.browsing() != node)
         tables_.close();
@@ -138,11 +158,12 @@ void InspectorPanel::widgets(std::vector<Widget> &list) const {
     // list, ClipDisplay) opens.
     auto drawnCurve = [&](int unit, Rect display) { shapes_.drawnWidgets(list, unit, display); };
 
-    // Tabs, then the selected operator, filter or shaper.
-    const int node = controller().layout().selectedNode;
+    // Tabs, then the selected operator, filter or shaper, or the bus picked.
+    const int node = pageNode();
     for (int i = 0; i < kNodes; ++i) // the operators', the filters' and the shapers', in three groups
         add(Kind::NodeTab, nodeTabRect(i), -1, i);
-    add(Kind::Toggle, {kInspector.right() - 16.0f - 26.0f, kInspector.y + 37.0f, 26.0f, 19.0f}, enabledParam(node));
+    if (!isBusNode(node))
+        add(Kind::Toggle, {kInspector.right() - 16.0f - 26.0f, kInspector.y + 37.0f, 26.0f, 19.0f}, enabledParam(node));
     if (node < kOps) // its letter, the handle of its output as a modulation source
         add(Kind::MacroHandle, kOpNameHandle, -1, kOpSource + node);
     auto knobRow =[&](const int (&params)[5], const char *const (&labels)[5]) {
@@ -173,7 +194,10 @@ void InspectorPanel::widgets(std::vector<Widget> &list) const {
             switch (row.kind) {
             case IoRow::Kind::In:
             case IoRow::Kind::Out: {
-                add(Kind::MatrixLabel, inputsName(y), -1, row.node);
+                Rect name = inputsName(y);
+                if (isBusNode(row.node)) // a bus's, wider
+                    name.w = inputsMode(y, 1).right() - name.x;
+                add(Kind::MatrixLabel, name, -1, row.node);
                 if (to < kOps) {
                     const size_t buttons = list.size();
                     for (int m = 0; m < static_cast<int>(RouteMode::Count); ++m)
@@ -192,8 +216,16 @@ void InspectorPanel::widgets(std::vector<Widget> &list) const {
                 }
                 add(Kind::WireLabel, inputsDepth(y), routeParam(at, at), at, at);
                 break;
-            case IoRow::Kind::Bus: // as the OUT label in the graph
-                add(Kind::OutLabel, inputsDepth(y), outParam(at), at, -1);
+            case IoRow::Kind::Bus: // as the label of its send in the graph
+                add(Kind::OutLabel, inputsDepth(y), routeTo(at, row.node < kFxBuses ? busNode(row.node) : kNodes), at,
+                    -1);
+                break;
+            case IoRow::Kind::Effect: // shown in the FX view by a click, switched on and off by its power switch
+                add(Kind::BusEffect, busEffectRow(y), -1, row.node, busOfNode(at));
+                add(Kind::Toggle, busEffectPower(y), paramIndex(row.node, FxParam::Enabled));
+                break;
+            case IoRow::Kind::AddEffect:
+                add(Kind::BusEffectAdd, busEffectAdd(y), -1, busOfNode(at));
                 break;
             default:
                 break;
@@ -204,6 +236,20 @@ void InspectorPanel::widgets(std::vector<Widget> &list) const {
         if (ioEnd(at) > 0.0f)
             add(Kind::InputsScroll, ioScrollTrack(ioTop(at)).inset(-3.0f));
     };
+    if (isBusNode(node)) {
+        // FX 1 | FX 2 | FX 3, the button that shows it in the FX view and its power switch, Level and Pan, its list.
+        const int bus = busOfNode(node);
+        const size_t picks = list.size();
+        for (int b = 0; b < kFxBuses; ++b)
+            add(Kind::BusPick, busPickButton(b), -1, b);
+        merge(picks);
+        add(Kind::BusShowFx, kBusShowFxButton, -1, bus);
+        add(Kind::Toggle, kBusPowerButton, enabledParam(node));
+        knob(paramIndex(bus, BusParam::Level), busKnob(0), 34.0f, tr(Str::ParamLevel));
+        knob(paramIndex(bus, BusParam::Pan), busKnob(1), 34.0f, tr(Str::LabelPan));
+        ioWidgets(node);
+        return;
+    }
     if (isShaperNode(node)) {
         // The curve's list and the symmetric and link switches (the Stack curve's Stack stepper left of LINK, without
         // a label), then drive, output and mix, centered under the display, what goes straight out being its line to
@@ -445,7 +491,7 @@ void InspectorPanel::popups(std::vector<Widget> &list) const {
     const WidgetAdder add{list};
     const int open = host_.openList();
     // A shaper's list of curves or a filter's types or slopes, under its button on its page.
-    const int pageNode = controller().layout().selectedNode;
+    const int pageNode = this->pageNode();
     const bool shaperList = shaperOf(open) >= 0 && pageNode == kOps + kFilters + shaperOf(open);
     const bool slopeList =
         open >= 0 && isFilterNode(pageNode) && open == paramIndex(pageNode - kOps, FilterParam::Slope);
@@ -467,14 +513,14 @@ void InspectorPanel::popups(std::vector<Widget> &list) const {
                 listItemValue(open, item, shown, model));
     }
     // The open list of more waves, under "...", while its operator shows in the inspector.
-    if (waveMenu_ >= 0 && waveMenu_ == controller().layout().selectedNode) {
+    if (waveMenu_ >= 0 && waveMenu_ == pageNode) {
         add(Kind::WaveMenu, {0.0f, 0.0f, View::kWidth, host_.height()}, -1, 0);
         add(Kind::WaveMenu, waveMenu(), -1, 1);
         for (size_t i = 0; i < std::size(kMoreWaves); ++i)
             add(Kind::WaveMenuItem, waveMenuItem(static_cast<int>(i)), -1, waveMenu_, static_cast<int>(kMoreWaves[i]));
     }
     // The open source list, under its button, while its operator shows in the inspector.
-    if (sourceMenu_ >= 0 && sourceMenu_ == controller().layout().selectedNode) {
+    if (sourceMenu_ >= 0 && sourceMenu_ == pageNode) {
         add(Kind::OpSourceMenu, {0.0f, 0.0f, View::kWidth, host_.height()}, -1, 0);
         add(Kind::OpSourceMenu, opSourceMenu(), -1, 1);
         for (int source = 0; source < 3; ++source)
@@ -485,7 +531,7 @@ void InspectorPanel::popups(std::vector<Widget> &list) const {
 // --- Painting.
 
 void InspectorPanel::paintBack(Canvas &c) {
-    const int node = controller().layout().selectedNode;
+    const int node = pageNode();
     // The lens: a card floating over the panel's left end, the graph's backdrop faintly through it, outlined in the
     // color of the node it shows; a notch on its right side where the leader from that node meets it.
     const Color edge = nodeColor(node).alpha(0.35f);
@@ -543,6 +589,12 @@ void InspectorPanel::paintBack(Canvas &c) {
         ~LensDisplay() { look.display = saved; }
     };
 
+    if (isBusNode(node)) { // its title row is its widgets'
+        const PageDim page(c, !routing_.nodeOn(node));
+        const LensDisplay display;
+        paintBusPage(c, busOfNode(node));
+        return;
+    }
     if (isShaperNode(node)) {
         const int shaper = shaperOfNode(node);
         paintPageTitle(c, node, summaryRect, clipModeName(clipMode(value(paramIndex(shaper, ShaperParam::Mode)))),
@@ -631,6 +683,13 @@ void InspectorPanel::paintBack(Canvas &c) {
     paintIo(c, node);
 }
 
+// A bus's meter, as loud as what it puts out, and its I/O list.
+void InspectorPanel::paintBusPage(Canvas &c, int bus) {
+    paintMeter(c, kBusMeter, RoutingPanel::portGlow(host_.telemetry(), fxBusOutPort(bus)), busColor(bus));
+    c.fillRect(kBusIoWell, kDisplayColor, kRadiusCard);
+    paintIo(c, busNode(bus));
+}
+
 // A filter's or shaper's routes, for its page's summary: what goes into it, the filters and shapers it feeds and the
 // output, and the operators it modulates.
 std::string InspectorPanel::boxRoutes(int node) const {
@@ -645,8 +704,9 @@ std::string InspectorPanel::boxRoutes(int node) const {
         if (value(routeParam(node, other)) > 0.0)
             name(other < kOps ? mods : to, kNodeNames[other]);
     }
-    if (value(outParam(node)) > 0.0)
-        name(to, tr(Str::SummaryOut));
+    for (int dest = 0; dest <= kFxBuses; ++dest) // the buses it sends into, and OUT
+        if (value(busSendParam(node, dest)) > 0.0)
+            name(to, dest == kFxBuses ? tr(Str::SummaryOut) : trf(Str::ParamBus, {std::to_string(dest + 1)}).c_str());
     std::string text = dot + (from.empty() ? std::string(tr(Str::SummaryNoInput)) : trf(Str::SummaryFrom, {from}));
     if (!to.empty())
         text += dot + trf(Str::SummaryTo, {to});
@@ -760,6 +820,30 @@ std::vector<InspectorPanel::IoRow> InspectorPanel::ioRows(int node) const {
         rows.push_back({kind, other, outputs, at});
         at += h;
     };
+    if (isBusNode(node)) { // what goes in (the earlier buses' too), its effects, the later buses and OUT
+        const int bus = busOfNode(node);
+        put(K::Heading, -1, false, kIoHeadH);
+        const size_t first = rows.size();
+        for (int from = 0; from < kGraphNodes; ++from) {
+            const int param = routeParam(from, node);
+            const bool on = isBusNode(from) ? routing_.busInUse(busOfNode(from)) : from < kNodes && routing_.nodeOn(from);
+            if (param >= 0 && on && routing_.wired(param))
+                put(K::In, from, false, kInputsStep);
+        }
+        if (rows.size() == first)
+            put(K::None, -1, false, kIoNoneH);
+        at += kIoGap;
+        put(K::Effects, -1, false, kIoHeadH);
+        for (int slot : FxGraphModel::chain(host_.fxGraphModel().line(bus)))
+            put(K::Effect, slot, false, kBusEffectH);
+        put(K::AddEffect, -1, false, kBusEffectH);
+        at += kIoGap;
+        put(K::Heading, -1, true, kIoHeadH);
+        for (int dest = bus + 1; dest <= kFxBuses; ++dest)
+            if (dest == kFxBuses || routing_.busInUse(dest))
+                put(K::Bus, dest, true, kInputsStep);
+        return rows;
+    }
     put(K::Heading, -1, false, kIoHeadH);
     size_t first = rows.size();
     for (int from = 0; from < kNodes; ++from)
@@ -775,8 +859,9 @@ std::vector<InspectorPanel::IoRow> InspectorPanel::ioRows(int node) const {
     for (int to = 0; to < kNodes; ++to)
         if (to != node && routing_.nodeOn(to) && routing_.wired(routeParam(node, to)))
             put(K::Out, to, true, kInputsStep);
-    if (routing_.goesOut(node))
-        put(K::Bus, -1, true, kInputsStep);
+    for (int dest = 0; dest <= kFxBuses; ++dest) // the buses it sends into, then OUT
+        if (routing_.wired(busSendParam(node, dest)))
+            put(K::Bus, dest, true, kInputsStep);
     if (rows.size() == first)
         put(K::None, -1, true, kIoNoneH);
     return rows;
@@ -791,11 +876,11 @@ float InspectorPanel::ioLength(const std::vector<IoRow> &rows) {
 }
 
 float InspectorPanel::ioTop(int node) {
-    return node < kOps ? kInputsTop : kBoxIoTop;
+    return node < kOps ? kInputsTop : isBusNode(node) ? kBusIoTop : kBoxIoTop;
 }
 
 bool InspectorPanel::ioShown(int node) const {
-    return node >= kOps ? node < kNodes : node >= 0 && opTabShown(node) == InspectorTab::Inputs;
+    return node >= kOps ? node < kNodes || isBusNode(node) : node >= 0 && opTabShown(node) == InspectorTab::Inputs;
 }
 
 float InspectorPanel::ioEnd(int node) const {
@@ -833,8 +918,15 @@ void InspectorPanel::paintIo(Canvas &c, int node) {
         const Rect rest{inputsMode(y, 0).x, y, inputsDepth(y).x - inputsMode(y, 0).x - 6.0f, 18.0f};
         switch (row.kind) {
         case K::Heading:
+        case K::Effects:
             c.text({left, y, kOpWell.right() - 12.0f - left, 14.0f},
-                   tr(row.outputs ? Str::HeadingOutputs : Str::HeadingInputs), kTextLabel, kFaint, Align::Left, true);
+                   tr(row.kind == K::Effects ? Str::HeadingEffects
+                      : row.outputs          ? Str::HeadingOutputs
+                                             : Str::HeadingInputs),
+                   kTextLabel, kFaint, Align::Left, true);
+            break;
+        case K::Effect: // the rows and + Effect draw themselves
+        case K::AddEffect:
             break;
         case K::None:
             c.text({left, y, kOpWell.right() - 12.0f - left, 18.0f}, tr(row.outputs ? Str::OutputsNone : Str::InputsNone),
@@ -844,6 +936,11 @@ void InspectorPanel::paintIo(Canvas &c, int node) {
         case K::Out: {
             const bool hovered = hover && hover->kind == Kind::MatrixLabel && hover->a == row.node &&
                                  hover->rect.y == inputsName(y).y;
+            if (isBusNode(row.node)) { // an earlier bus into this one, by its name
+                c.text({left, y, inputsDepth(y).x - left - 6.0f, 18.0f}, nodeTitle(row.node), kTextBody,
+                       hovered ? kText : nodeColor(row.node), Align::Left, true);
+                break;
+            }
             c.text(inputsName(y), kNodeNames[row.node], kTextBody, hovered ? kText : nodeColor(row.node), Align::Left,
                    true);
             const int from = row.kind == K::Out ? node : row.node, to = row.kind == K::Out ? row.node : node;
@@ -862,10 +959,16 @@ void InspectorPanel::paintIo(Canvas &c, int node) {
             else
                 c.text(rest, trf(Str::InputsFeedbackBox, {kNodeNames[node]}), kTextLabel, kDim, Align::Left);
             break;
-        case K::Bus:
+        case K::Bus: // a bus in its color, or OUT with a speaker in the modes' column, where a route's buttons go
+            if (row.node < kFxBuses) {
+                c.text({left, y, inputsDepth(y).x - left - 6.0f, 18.0f},
+                       trf(Str::ParamBus, {std::to_string(row.node + 1)}), kTextBody, busColor(row.node), Align::Left,
+                       true);
+                break;
+            }
             c.text({left, y, inputsDepth(y).x - left - 6.0f, 18.0f}, tr(Str::BusOut), kTextBody, kDim, Align::Left,
                    true);
-            speakerIcon(c, inputsMode(y, 0).center(), kDim); // in the modes' column, where a route's buttons go
+            speakerIcon(c, inputsMode(y, 0).center(), kDim);
             break;
         }
     }
@@ -1332,7 +1435,7 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
         break;
     }
     case Kind::NodeTab: {
-        const bool selected = controller().layout().selectedNode == w.a;
+        const bool selected = pageNode() == w.a;
         const bool enabled = routing_.nodeOn(w.a);
         const Color color = nodeColor(w.a);
         // On the lens, the panel's color, as the nodes in the graph are; a switched-off one's not filled.
@@ -1388,9 +1491,42 @@ bool InspectorPanel::paintWidget(Canvas &c, const Widget &w, bool hovered) {
                waveName(static_cast<OpWave>(w.b)), kTextBody, hovered || selected ? kText : kDim, Align::Left, selected);
         break;
     }
+    case Kind::BusPick: { // as a switch, lit in its color; one not in use faint, its dot hollow
+        const bool shown = pageNode() == busNode(w.a), used = routing_.busInUse(w.a);
+        const Color color = busColor(w.a);
+        host_.paintButtonFace(c, w, shown, hovered, color, 0.22f, kRadiusControl);
+        const Color ink = shown ? litInk(color) : hovered ? kText : used ? kDim : kFaint;
+        const std::string name = trf(Str::ParamBus, {std::to_string(w.a + 1)});
+        const float textW = c.textWidth(name, kTextLabel, true);
+        const float x = w.rect.center().x - 0.5f * (textW + 9.0f);
+        const Point dot{x + 2.5f, w.rect.center().y};
+        if (used || shown)
+            c.fillCircle(dot, 2.5f, shown ? ink : color);
+        else
+            c.strokeCircle(dot, 2.0f, color.alpha(0.7f), 1.0f);
+        c.text({x + 9.0f, w.rect.y, textW + 2.0f, w.rect.h}, name, kTextLabel, ink, Align::Left, true);
+        break;
+    }
+    case Kind::BusShowFx:
+        jumpIcon(c, w.rect.center(), paintActionFace(c, w.rect, hovered));
+        break;
+    case Kind::BusEffect: { // its icon and name, in its color; faint while it is off
+        const auto type = static_cast<FxType>(std::lround(value(paramIndex(w.a, FxParam::Type))));
+        const bool on = value(paramIndex(w.a, FxParam::Enabled)) >= 0.5;
+        const Color color = fxTypeColor(type);
+        if (hovered)
+            c.fillRect(w.rect, kTrack, kRadiusControl);
+        fxIcon(c, {w.rect.x + 4.0f, w.rect.center().y - 6.0f, 16.0f, 12.0f}, type, on ? color : kFaint);
+        c.text({w.rect.x + 26.0f, w.rect.y, w.rect.w - 30.0f, w.rect.h}, fxName(type), kTextBody,
+               !on ? kFaint : hovered ? kText : kDim, Align::Left);
+        break;
+    }
+    case Kind::BusEffectAdd: // as + EFFECT
+        paintMenuButton(c, w.rect, tr(Str::ButtonEffect), hovered, false, host_.fxGraphModel().freeSlot() < 0);
+        break;
     case Kind::InputsScroll: {
         const bool lit = hovered || active;
-        const int node = controller().layout().selectedNode;
+        const int node = pageNode();
         paintScrollbar(c, ioScrollTrack(ioTop(node)), ioThumb(node), lit);
         break;
     }
@@ -1455,10 +1591,14 @@ std::string InspectorPanel::tooltip(const Widget &w) const {
     if (std::string tip = sourceTip(w); !tip.empty()) // a Wavetable or Sample operator's (see opsource.cpp)
         return tip;
     const int param = w.param;
+    if (w.kind == Kind::BusShowFx || w.kind == Kind::BusEffect)
+        return tr(Str::TipShowInFx);
+    if (w.kind == Kind::MatrixLabel && isBusNode(w.a))
+        return trf(Str::TipShowNode, {nodeTitle(w.a)});
     if (w.kind == Kind::NodeTab || w.kind == Kind::MatrixLabel) {
         const bool on = routing_.nodeOn(w.a);
         const std::string title = nodeTitle(w.a);
-        return controller().layout().selectedNode != w.a
+        return pageNode() != w.a
                    ? trf(on || routing_.nodeDim(w.a) ? Str::TipShowNode : Str::TipSwitchOnAndShow, {title})
                    : trf(on ? Str::TipSwitchNodeOff : Str::TipSwitchNodeOn, {title});
     }
@@ -1547,6 +1687,9 @@ void InspectorPanel::poll(const Telemetry &t, std::vector<Rect> &repaint) {
     };
     if (t.age < 1.5f && std::any_of(t.filterSpectrum.begin(), t.filterSpectrum.end(), showing))
         repaint.push_back(kInspector);
+    if (const int bus = busPageShown(); bus >= 0 && RoutingPanel::portGlow(t, fxBusOutPort(bus)) !=
+                                                       RoutingPanel::portGlow(was, fxBusOutPort(bus)))
+        repaint.push_back(kBusMeter); // a bus's meter
 }
 
 // --- Input.
@@ -1557,7 +1700,7 @@ bool InspectorPanel::press(const Widget &w, Point p, Modifiers mods) {
     UiLayout &layout = controller().layout();
     switch (w.kind) {
     case Kind::InputsScroll: { // as the MODS view's
-        const int op = layout.selectedNode;
+        const int op = pageNode();
         const Rect track = ioScrollTrack(ioTop(op));
         const Rect thumb = ioThumb(op);
         if (p.y < thumb.y || p.y >= thumb.bottom())
@@ -1569,6 +1712,20 @@ bool InspectorPanel::press(const Widget &w, Point p, Modifiers mods) {
     case Kind::NodeTab:
     case Kind::MatrixLabel:
         showNode(w.a);
+        break;
+    case Kind::BusPick: // its page, taking it into use as its ghost in the graph does
+        if (!routing_.busInUse(w.a))
+            routing_.useBus(w.a);
+        layout.selectedBus = w.a;
+        break;
+    case Kind::BusShowFx:
+        host_.showFxBus(w.a, -1, false);
+        break;
+    case Kind::BusEffect:
+        host_.showFxBus(w.b, w.a, false);
+        break;
+    case Kind::BusEffectAdd:
+        host_.showFxBus(w.a, -1, true);
         break;
     case Kind::OpTab:
         layout.opTab = static_cast<InspectorTab>(w.a);
@@ -1676,7 +1833,7 @@ void InspectorPanel::drag(const DragState &d) {
         break;
     }
     case DragKind::InputsScroll: { // the I/O list's rows follow its thumb
-        const int op = controller().layout().selectedNode;
+        const int op = pageNode();
         const float room = ioScrollTrack(ioTop(op)).h - ioThumb(op).h;
         if (room > 0.0f)
             ioScroll_ = std::clamp(drag_.startValue + (p.y - d.start.y) / room * ioEnd(op), 0.0f, ioEnd(op));
@@ -1740,7 +1897,7 @@ bool InspectorPanel::wheelOn(const Widget &w, Point, float steps, Modifiers) {
 bool InspectorPanel::wheelBehind(Point p, float steps) {
     if (!ioScrollAt(p) || steps == 0.0f)
         return false;
-    const int node = controller().layout().selectedNode;
+    const int node = pageNode();
     ioScroll_ = std::clamp(ioFirst(node) - steps, 0.0f, ioEnd(node));
     return true;
 }
@@ -1752,13 +1909,13 @@ bool InspectorPanel::blocksPan(const Widget &w) const {
 }
 
 std::optional<std::pair<int, float>> InspectorPanel::panAt(Point p) const {
-    if (!ioScrollAt(p) || ioEnd(controller().layout().selectedNode) <= 0.0f)
+    if (!ioScrollAt(p) || ioEnd(pageNode()) <= 0.0f)
         return std::nullopt;
-    return std::pair{0, ioFirst(controller().layout().selectedNode)};
+    return std::pair{0, ioFirst(pageNode())};
 }
 
 std::optional<float> InspectorPanel::pan(int, float first, float, float down) {
-    const int node = controller().layout().selectedNode;
+    const int node = pageNode();
     const float wanted = first - down / kInputsStep;
     const float to = std::clamp(wanted, 0.0f, std::max(ioShown(node) ? ioEnd(node) : 0.0f, 0.0f));
     ioScroll_ = to;
@@ -1766,7 +1923,7 @@ std::optional<float> InspectorPanel::pan(int, float first, float, float down) {
 }
 
 bool InspectorPanel::ioScrollAt(Point p) const {
-    const int node = controller().layout().selectedNode;
+    const int node = pageNode();
     return !covered() && ioShown(node) && detail::ioList(ioTop(node)).contains(p);
 }
 

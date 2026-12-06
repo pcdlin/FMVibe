@@ -36,11 +36,19 @@ void PatchEdits::edit(int index, double v) {
         for (int node = 0; node < kNodes; ++node)
             if (enabledParam(node) == index)
                 switchedOn = node;
+    // So does a bus going into use.
+    int busUsed = -1;
+    if (v >= 0.5 && value(index) < 0.5)
+        for (int bus = 1; bus < kFxBuses; ++bus)
+            if (index == paramIndex(bus, BusParam::Used))
+                busUsed = bus;
     controller_.setValue(index, std::clamp(v, def.min, def.max));
     if (switchedOn >= 0) {
         RoutingModel(controller_, messages_).placeSwitchedOn(switchedOn);
         controller_.layout().hiddenNodes &= ~(1u << switchedOn); // switched off again, it shows dim
     }
+    if (busUsed >= 0)
+        RoutingModel(controller_, messages_).placeSwitchedOn(busNode(busUsed));
     // A route switched on is kept in the same undo step, which takes it out again with its value; kept only by the
     // next poll, after the step, undo would leave its wire at 0 %.
     if (value(index) > 0.0 && isRouteParam(index))

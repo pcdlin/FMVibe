@@ -7986,8 +7986,9 @@ void sequencerChecks() {
 
 // The layout chunk's floats after the preset's info: the order of the places past the first 16 and their folds,
 // whether the SEQ view's roll bends notes, the names of the tuning's files (two empty texts, a float each), the
-// nodes hidden from the routing graph and the operators' plain waves.
-constexpr uint32_t kAfterInfo = kMaxSources - kFirstSources + 1 + 1 + 2 + 1 + kOps;
+// nodes hidden from the routing graph, the operators' plain waves, the buses' places, the bus the inspector shows and
+// the one the FX view shows.
+constexpr uint32_t kAfterInfo = kMaxSources - kFirstSources + 1 + 1 + 2 + 1 + kOps + 2 * kFxBuses + 1 + 1;
 
 // The layout chunk, the patch's last, cut short by its last `floats` floats: as saved before they came.
 void cutLayout(std::vector<unsigned char> &bytes, uint32_t floats) {

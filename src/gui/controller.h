@@ -20,6 +20,9 @@ namespace fmvibe::gui {
 
 // Nodes of the routing graph: the operators, then the filters, then the shapers.
 constexpr int kNodes = kOps + kFilters + kShapers;
+// The routing graph's nodes past the voices': OUT is kNodes, then the effects buses' (FX 1's, FX 2's, FX 3's).
+constexpr int kBusNode = kNodes + 1;
+constexpr int kGraphNodes = kBusNode + kFxBuses; // every node's number is below it, OUT's among them
 
 // What the routing panel shows: the graph, the matrix (both edit the same
 // routing), the effects chain, every modulation (MODS) or the sequencer (SEQ, whose tab comes before MODS). Saved by
@@ -216,8 +219,20 @@ struct UiLayout {
     // The wave each operator's source list goes back to on Wave, from Wavetable or Sample: the last plain wave it had
     // (Sine to begin with). Part of the patch, like the node places.
     std::array<int, kOps> plainWave{};
+    // The effects buses' nodes in the routing graph (see kBusNode), 0..1 within the graph area as the nodes are; below
+    // 0 one not placed yet, which the editor puts where it fits near kBusHome as it shows it (a layout from before
+    // the buses, FX 2 and FX 3 coming into use). Part of the patch, like the node places.
+    std::array<float, kFxBuses> busX{-1.0f, -1.0f, -1.0f};
+    std::array<float, kFxBuses> busY{-1.0f, -1.0f, -1.0f};
+    // The bus the inspector shows its page of in place of selectedNode's, -1 for none; and the bus the FX view shows.
+    int selectedBus = -1;
+    int fxBus = 0;
 };
 constexpr size_t kMaxTuningName = 64;
+// Where each bus's node goes in the graph area (see UiLayout::busX) until it is moved: FX 1 just left of OUT, FX 2
+// below it and FX 3 above.
+constexpr float kBusHomeX[kFxBuses] = {0.95f, 0.95f, 0.95f};
+constexpr float kBusHomeY[kFxBuses] = {0.5f, 0.87f, 0.13f};
 
 // What a preset or Init leaves as it is, taken from the layout before it: how big the editor is, whether the keyboard
 // strip is collapsed, the shape editor's grid, the operator page's tab and the scope's cycles, and the view shown (the routing

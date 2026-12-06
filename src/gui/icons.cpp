@@ -730,6 +730,15 @@ void binIcon(Canvas &c, Point m, Color color) {
         c.line({m.x + x, m.y - 1.0f}, {m.x + x * 0.8f, m.y + 4.5f}, color, 1.1f);
 }
 
+void jumpIcon(Canvas &c, Point m, Color color) {
+    const Point box[] = {{m.x - 0.5f, m.y - 5.0f}, {m.x - 5.0f, m.y - 5.0f}, {m.x - 5.0f, m.y + 5.0f},
+                         {m.x + 5.0f, m.y + 5.0f}, {m.x + 5.0f, m.y + 0.5f}};
+    c.polyline(box, 5, color, 1.3f);
+    c.line({m.x - 1.0f, m.y + 1.0f}, {m.x + 5.5f, m.y - 5.5f}, color, 1.3f);
+    const Point head[] = {{m.x + 1.5f, m.y - 5.5f}, {m.x + 5.5f, m.y - 5.5f}, {m.x + 5.5f, m.y - 1.5f}};
+    c.polyline(head, 3, color, 1.3f);
+}
+
 void fxModeIcon(Canvas &c, Point m, bool graph, Color color) {
     if (!graph) { // three cards in a row
         for (int i = -1; i <= 1; ++i)

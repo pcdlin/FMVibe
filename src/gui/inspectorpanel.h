@@ -1,16 +1,18 @@
 #pragma once
 
 // The inspector (see inspectorpanel.cpp): the lens floating over the routing panel's left end, which shows the node
-// picked (an operator, a filter or a shaper) on a page of its own: the nodes' tabs along its top, its title (the node's
-// letter, what it is and what it is routed to; an operator's source list, Wave, Wavetable or Sample, in its place)
-// beside its on/off switch, and its page. An operator's: its waves (the common ones as buttons, the rest in a list; a
+// picked (an operator, a filter or a shaper, or an effects bus) on a page of its own: the nodes' tabs along its top,
+// its title (the node's letter, what it is and what it is routed to; an operator's source list, Wave, Wavetable or
+// Sample, in its place) beside its on/off switch, and its page. An operator's: its waves (the common ones as buttons, the rest in a list; a
 // Wavetable's or a Sample's picker in their place, see opsource.cpp), its Ratio readout or, fixed, its Freq and Mult,
 // its knobs, and its tabs: UNISON (where the copies sit; a noise operator's spectrum), ENVELOPE, WARP (its warps over
 // its scope; a Wavetable's TABLE tab, its frames with its warp, or a Sample's SAMPLE tab, its waveform with its
 // handles, loop and mode, in its place), I/O (a row per route into and out of it) and KEYS (its keyboard level
 // scaling, its level across the keys with handles on it). A filter's: its type's and slope's lists, its response with
 // its handle, and its knobs. A shaper's: its curve's list and switches, its curve (drawn in place, see ShapeEditor),
-// and its knobs. A filter's and a shaper's page end with knobs for what feeds them. The View lists its widgets in the
+// and its knobs. A filter's and a shaper's page end with knobs for what feeds them. A bus's: FX 1 | FX 2 | FX 3 in
+// its title's place, the button that shows it in the FX view, its Level and Pan with its meter, and its I/O list with
+// its effects between its inputs and its outputs. The View lists its widgets in the
 // panels' row while it shows (see covered()), and its popups (the list of more waves, its pages' lists) with the
 // others'.
 //
@@ -57,6 +59,10 @@ public:
     // The operator whose page shows, or -1 (a filter's or a shaper's, or none while covered): the View paints the
     // widgets on it in its color (see AccentAs).
     int opPageShown() const;
+    // The node whose page shows: the bus picked (UiLayout::selectedBus) while it is in use, else the node picked. And
+    // the bus whose page shows, or -1 (none while covered).
+    int pageNode() const;
+    int busPageShown() const;
     // Whether `r` sits on the well of the page shown (an operator's tab's display, or a filter's or a shaper's I/O
     // list), where a dark flat theme's switches lift off it (see View::paintButtonFace()).
     bool onPageWell(Rect r) const;
@@ -169,22 +175,24 @@ private:
     void switchSource(int op, int source);
     bool opSynced(int op) const;
     std::vector<Point> opWavePoints(int op, Rect r, int cycles, bool plain) const;
-    // A row of a node's I/O list (an operator's on its I/O tab, a filter's or a shaper's under its display): a section's
-    // heading (INPUTS or OUTPUTS), its line saying it has no route, a route in from `node`, its feedback, a route out to
-    // `node` or its line to OUT; `at` its top, in px down the list.
+    // A row of a node's I/O list (an operator's on its I/O tab, a filter's or a shaper's under its display, a bus's on
+    // its page): a section's heading (INPUTS or OUTPUTS), its line saying it has no route, a route in from `node`, its
+    // feedback, a route out to `node`, its send into bus `node` (kFxBuses: its line to OUT); and on a bus's page the
+    // EFFECTS heading, an effect of its line (`node` its slot) and + Effect; `at` its top, in px down the list.
     struct IoRow {
-        enum class Kind { Heading, None, In, Feedback, Out, Bus };
+        enum class Kind { Heading, None, In, Feedback, Out, Bus, Effects, Effect, AddEffect };
         Kind kind;
         int node;
         bool outputs; // in the OUTPUTS section
         float at;
     };
-    // Its rows, the nodes that are on in the graph's order: the inputs, the feedback, then the outputs and OUT. How
+    // Its rows, the nodes that are on in the graph's order: the inputs, the feedback, then the outputs and OUT (a bus's:
+    // its inputs, its effects, then the later buses in use and OUT, wired or not). How
     // long they are, how far they scroll at most and where they are scrolled to, in rows of kInputsStep; where a row
     // is drawn, and the scrollbar's thumb.
     std::vector<IoRow> ioRows(int node) const;
     static float ioLength(const std::vector<IoRow> &rows);
-    static float ioTop(int node); // where its list starts (see kInputsTop, kBoxIoTop)
+    static float ioTop(int node); // where its list starts (see kInputsTop, kBoxIoTop, kBusIoTop)
     bool ioShown(int node) const; // its list shows: a filter's and a shaper's always, an operator's on its I/O tab
     float ioEnd(int node) const;
     float ioFirst(int node) const;
@@ -204,6 +212,7 @@ private:
     void paintScope(Canvas &c, Rect r, int op);
     void paintNoiseSlope(Canvas &c, Rect r, int op);
     void paintIo(Canvas &c, int node);
+    void paintBusPage(Canvas &c, int bus); // its meter and its I/O list's well
     // The KEYS tab: where a handle sits (0 the breakpoint, 1 and 2 the left and right depth, on the curve near its
     // ends), the depth a depth's handle dragged to `moved` dB on the display from `start` sets, the operator's level
     // across the keys, and a handle's readout over the display while it is under the mouse or held.

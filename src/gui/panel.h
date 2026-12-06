@@ -131,6 +131,9 @@ public:
     virtual Rect shapeHome(int shape) const = 0;
     // The row of cards that holds `card` (a source's, numbered as noteCard() numbers them) scrolls to show all of it.
     virtual void revealCard(int card) = 0;
+    // The FX view, showing effects bus `bus`: effect `slot` picked and scrolled into sight (-1 for none), and its list
+    // of effects open (`add`), as + EFFECT opens it.
+    virtual void showFxBus(int bus, int slot, bool add) = 0;
     // A param's value where modulation takes the newest voice right now, in its range (the macros' with no note), as
     // the effects play it: what their displays draw.
     virtual double liveValue(int param) const = 0;

@@ -13,15 +13,30 @@
 #include <cstdio>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace fmvibe::gui::detail {
 
-// --- Routing graph: operators are circles, filters and shapers boxes.
+// --- Routing graph: operators are circles, filters and shapers boxes, and after OUT (kNodes) the effects buses
+// hexagons, the nodes the others send into.
 
 const char *const kNodeNames[kNodes] = {"A", "B", "C", "D", "E", "F", "F1", "F2", "S1", "S2"};
 
+
+inline bool isBusNode(int node) {
+    return node >= kBusNode && node < kGraphNodes;
+}
+
+inline int busOfNode(int node) {
+    return node - kBusNode;
+}
+
+inline int busNode(int bus) {
+    return kBusNode + bus;
+}
+
 inline bool isBoxNode(int node) {
-    return node >= kOps;
+    return node >= kOps && node < kNodes;
 }
 
 inline bool isFilterNode(int node) {
@@ -29,7 +44,7 @@ inline bool isFilterNode(int node) {
 }
 
 inline bool isShaperNode(int node) {
-    return node >= kOps + kFilters;
+    return node >= kOps + kFilters && node < kNodes;
 }
 
 inline int shaperOfNode(int node) {
@@ -38,7 +53,10 @@ inline int shaperOfNode(int node) {
 
 // Operators in the accent color (or, in a theme that gives each its own, in that), filters and shapers each in theirs.
 inline Color nodeColor(int node) {
-    return isShaperNode(node) ? kShaperColor : isFilterNode(node) ? kFilterColor : opColor(node);
+    return isBusNode(node)      ? busColor(busOfNode(node))
+           : isShaperNode(node) ? kShaperColor
+           : isFilterNode(node) ? kFilterColor
+                                : opColor(node);
 }
 
 // A route takes the color of the node it comes from, as its line to OUT does.
@@ -51,6 +69,11 @@ inline Color routeColor(int from, int /*to*/) {
 inline float nodeExtent(int node, Point dir) {
     if (node == kNodes)
         return kOutCoreRadius + 2.0f;
+    if (isBusNode(node)) { // the hexagon's top or bottom, or a slanted side
+        const float ax = std::abs(dir.x), ay = std::abs(dir.y);
+        const float flat = ay > 1e-4f ? kBusHalfH / ay : 1e9f;
+        return std::min(flat, kBusHalfW / std::max(ax + ay * kBusCorner / kBusHalfH, 1e-4f));
+    }
     if (!isBoxNode(node))
         return kNodeRadius;
     const float tx = std::abs(dir.x) > 1e-4f ? kFilterHalfW / std::abs(dir.x) : 1e9f;
@@ -62,6 +85,10 @@ inline float nodeExtent(int node, Point dir) {
 // node to another, while one from further inside moves it.
 constexpr float kEdgeIn = 6.0f, kEdgeOut = 5.0f;
 inline bool onNodeEdge(int node, Point center, Point p) {
+    if (isBusNode(node)) {
+        const float out = busOutside(center, p);
+        return out >= -kEdgeIn && out <= kEdgeOut;
+    }
     if (isBoxNode(node)) {
         const float dx = std::abs(p.x - center.x), dy = std::abs(p.y - center.y);
         return dx <= kFilterHalfW + kEdgeOut && dy <= kFilterHalfH + kEdgeOut &&
@@ -84,8 +111,16 @@ inline Point loopCenter(int node, Point center) {
 }
 
 // The param that sets how much `from` feeds `to`: every node modulates operators and feeds filters and shapers,
-// itself too (feedback).
+// itself too (feedback), and sends into each bus; a bus into each later bus. -1 where there is no such route: OUT
+// (kNodes) or a bus feeding a node, a bus itself or an earlier one (see routeTo() for OUT).
+inline int busSendParam(int node, int bus);
 inline int routeParam(int from, int to) {
+    if (from < 0 || to < 0 || from >= kGraphNodes || to >= kGraphNodes || from == kNodes || to == kNodes)
+        return -1;
+    if (isBusNode(from))
+        return isBusNode(to) && busOfNode(to) > busOfNode(from) ? busSendIndex(busOfNode(from), busOfNode(to)) : -1;
+    if (isBusNode(to))
+        return busSendParam(from, busOfNode(to));
     if (from < kOps)
         return to < kOps            ? matrixIndex(from, to)
                : isFilterNode(to) ? sendIndex(from, to - kOps)
@@ -105,36 +140,55 @@ inline int routeModeParam(int from, int to) {
     return from >= 0 && from < kNodes && to >= 0 && to < kOps && from != to ? routeModeIndex(from, to) : -1;
 }
 
-// What a node puts straight out to the output.
-inline int outParam(int node) {
-    return isShaperNode(node)   ? paramIndex(shaperOfNode(node), ShaperParam::Out)
-           : isFilterNode(node) ? paramIndex(node - kOps, FilterParam::Out)
-                                : paramIndex(node, OpParam::Out);
-}
-// What a node sends into effects bus `bus` (0 FX 1, its Out, as outParam(); 1 FX 2, 2 FX 3), or with kFxBuses
-// straight out (Direct).
+// What a node (an operator, a filter or a shaper) sends into effects bus `bus` (0 FX 1, its Out; 1 FX 2, 2 FX 3), or
+// with kFxBuses straight out (Direct).
 inline int busSendParam(int node, int bus) {
     if (bus == 0)
-        return outParam(node);
+        return isShaperNode(node)   ? paramIndex(shaperOfNode(node), ShaperParam::Out)
+               : isFilterNode(node) ? paramIndex(node - kOps, FilterParam::Out)
+                                    : paramIndex(node, OpParam::Out);
     const int first = isShaperNode(node)   ? paramIndex(shaperOfNode(node), ShaperParam::BusSends)
                       : isFilterNode(node) ? paramIndex(node - kOps, FilterParam::BusSends)
                                            : paramIndex(node, OpParam::BusSends);
     return first + bus - 1;
 }
+// A node's line to OUT in the graph: an operator's, a filter's or a shaper's Direct send, past the effects, or a bus's
+// Out.
+inline int outParam(int node) {
+    return isBusNode(node) ? paramIndex(busOfNode(node), BusParam::Out) : busSendParam(node, kFxBuses);
+}
+// Whether `param` is one of a node's sends (into a bus or straight out) or a bus's into a later bus or out: the routes
+// that have neither a mode nor a bow of their own to begin with.
+inline bool isSendParam(int param) {
+    if (busOf(param) >= 0)
+        return busFieldOf(param) >= BusParam::Sends;
+    for (int node = 0; node < kNodes; ++node)
+        for (int bus = 0; bus <= kFxBuses; ++bus)
+            if (busSendParam(node, bus) == param)
+                return true;
+    return false;
+}
 
 // The nodes the routing graph shows in their places, by node: those that are on (`on`), and a node (an operator, a
-// filter or a shaper) that is off but still wired (`wired`: a route above 0 % or kept at 0 %) to OUT or to another node
-// shown, unless it was hidden (`hidden`, UiLayout::hiddenNodes), which shows dim. Two nodes off that are wired only to
-// each other show both. The others are docked under OUT as ghosts.
+// filter or a shaper) that is off but still wired (`wired`: a route above 0 % or kept at 0 %) into a bus, to OUT or to
+// another node shown, unless it was hidden (`hidden`, UiLayout::hiddenNodes), which shows dim. Two nodes off that are
+// wired only to each other show both. The others are docked under OUT as ghosts. (The buses' nodes show as they are
+// in use, see busShown().)
 template <class On, class Wired>
 std::array<bool, kNodes> graphNodes(On on, Wired wired, uint32_t hidden) {
     std::array<bool, kNodes> shown{};
     for (int node = 0; node < kNodes; ++node)
         shown[node] = on(node) || !((hidden >> node) & 1u);
+    auto sends = [&](int node) {
+        for (int bus = 0; bus <= kFxBuses; ++bus)
+            if (wired(busSendParam(node, bus)))
+                return true;
+        return false;
+    };
     for (bool changed = true; changed;) {
         changed = false;
         for (int node = 0; node < kNodes; ++node) {
-            if (!shown[node] || on(node) || wired(outParam(node)))
+            if (!shown[node] || on(node) || sends(node))
                 continue;
             bool joined = false;
             for (int other = 0; other < kNodes && !joined; ++other)
@@ -149,8 +203,17 @@ std::array<bool, kNodes> graphNodes(On on, Wired wired, uint32_t hidden) {
     return shown;
 }
 
-// The route from `from` into `to`, kNodes standing for the output.
+// Whether bus `bus`'s node shows in the graph: FX 1 always, FX 2 and FX 3 while in use (BusParam::Used); the others
+// are docked under OUT as ghosts.
+template <class Get>
+bool busShown(const Get &get, int bus) {
+    return fxBusUsed(get, bus);
+}
+
+// The route from `from` into `to`, kNodes standing for the output; -1 for none.
 inline int routeTo(int from, int to) {
+    if (from == kNodes || from < 0 || from >= kGraphNodes)
+        return -1;
     return to == kNodes ? outParam(from) : routeParam(from, to);
 }
 
@@ -161,13 +224,10 @@ inline bool onOutCore(Point p) {
 
 // Whether `param` is a route of the graph: one node into another, or a node into the output.
 inline bool isRouteParam(int param) {
-    for (int from = 0; from < kNodes; ++from) {
-        if (outParam(from) == param)
-            return true;
-        for (int to = 0; to < kNodes; ++to)
-            if (routeParam(from, to) == param)
+    for (int from = 0; from < kGraphNodes; ++from)
+        for (int to = 0; to < kGraphNodes; ++to)
+            if (param >= 0 && routeTo(from, to) == param)
                 return true;
-    }
     return false;
 }
 
@@ -180,15 +240,17 @@ inline int routeModeOfRoute(int param) {
     return -1;
 }
 
+// A node's power: a bus's On, which passes what goes in on as it is while off.
 inline int enabledParam(int node) {
-    return isShaperNode(node)   ? paramIndex(shaperOfNode(node), ShaperParam::Enabled)
+    return isBusNode(node)      ? paramIndex(busOfNode(node), BusParam::On)
+           : isShaperNode(node) ? paramIndex(shaperOfNode(node), ShaperParam::Enabled)
            : isFilterNode(node) ? paramIndex(node - kOps, FilterParam::Enabled)
                                 : paramIndex(node, OpParam::Enabled);
 }
 
 inline bool isPowerParam(int param) {
-    for (int node = 0; node < kNodes; ++node)
-        if (enabledParam(node) == param)
+    for (int node = 0; node < kGraphNodes; ++node)
+        if (node != kNodes && enabledParam(node) == param)
             return true;
     return false;
 }
@@ -199,12 +261,15 @@ inline std::optional<Point> lensLeaderStart(const RoutingModel &routing, int nod
     if (!graphShown || !routing.nodeShown(node))
         return std::nullopt;
     const Point center = routing.nodeCenter(node);
-    const float extent = (isBoxNode(node) ? kFilterHalfW : kNodeRadius) + kSelectedRing + 2.0f;
+    const float extent =
+        (isBusNode(node) ? kBusHalfW : isBoxNode(node) ? kFilterHalfW : kNodeRadius) + kSelectedRing + 2.0f;
     return Point{center.x - extent, center.y};
 }
 
 inline std::string nodeTitle(int node) {
-    return isShaperNode(node)   ? trf(Str::NodeShaper, {std::to_string(shaperOfNode(node) + 1)})
+    return isBusNode(node)      ? trf(Str::ParamBus, {std::to_string(busOfNode(node) + 1)})
+           : node == kNodes     ? std::string(tr(Str::BusOut))
+           : isShaperNode(node) ? trf(Str::NodeShaper, {std::to_string(shaperOfNode(node) + 1)})
            : isFilterNode(node) ? trf(Str::NodeFilter, {std::to_string(node - kOps + 1)})
                                 : trf(Str::NodeOperator, {kNodeNames[node]});
 }
@@ -224,10 +289,32 @@ inline std::string fixedHzText(double freq, double mult, bool compact) {
 
 constexpr float kHintX = kRouting.x + 330.0f; // the routing graph's hint, in its title row
 
-// Matrix cell: rows are nodes, columns the operators, the filters, the shapers, then the output. The diagonal is
-// each node's feedback.
-inline int gridParam(int row, int col) {
-    return col == kGridCols - 1 ? outParam(row) : routeParam(row, col);
+// The cell of the route from node `from` into `to` (a node, a bus's node or kNodes for OUT), wherever it sits.
+inline Rect matrixCell(int from, int to) {
+    const int dest = to == kNodes ? kFxBuses : isBusNode(to) ? busOfNode(to) : -1;
+    if (isBusNode(from))
+        return stairCell(busOfNode(from), dest);
+    return dest >= 0 ? outputCell(from, dest) : gridCell(from, to);
+}
+// The matrix's names, each over its column or before its row: the nodes', the outputs' (the buses', then OUT's), and
+// the staircase's rows' and columns'. `node` is what it names (kNodes for OUT, which names no node to show).
+struct MatrixName {
+    Rect rect;
+    int node;
+};
+inline std::vector<MatrixName> matrixNames() {
+    std::vector<MatrixName> names;
+    for (int node = 0; node < kNodes; ++node) {
+        names.push_back({matrixRowName(gridCell(node, 0)), node});
+        names.push_back({matrixColumnName(gridCell(0, node)), node});
+    }
+    for (int dest = 0; dest <= kFxBuses; ++dest)
+        names.push_back({matrixColumnName(outputCell(0, dest)), dest < kFxBuses ? busNode(dest) : kNodes});
+    for (int bus = 0; bus < kFxBuses; ++bus)
+        names.push_back({matrixRowName(stairCell(bus, bus + 1)), busNode(bus)});
+    for (int dest = 1; dest <= kFxBuses; ++dest)
+        names.push_back({matrixColumnName(stairCell(0, dest)), dest < kFxBuses ? busNode(dest) : kNodes});
+    return names;
 }
 
 // A wire bows to its left by `bend` of the distance it spans (kDefaultWireBend until it is dragged), so A -> B and
@@ -347,6 +434,15 @@ inline bool clearOfNode(int node, Point center, Point p) {
 
 // Whether `r`, a label's chip, comes within `gap` of a node's outline, the node centered at `center`.
 inline bool overNode(int node, Point center, Rect r, float gap) {
+    if (isBusNode(node)) { // the rectangle's nearest point to the hexagon's center, and its corners
+        const Point inner{std::clamp(center.x, r.x, r.right()), std::clamp(center.y, r.y, r.bottom())};
+        if (busOutside(center, inner) < gap)
+            return true;
+        for (const Point p : {Point{r.x, r.y}, Point{r.right(), r.y}, Point{r.x, r.bottom()}, Point{r.right(), r.bottom()}})
+            if (busOutside(center, p) < gap)
+                return true;
+        return false;
+    }
     if (isBoxNode(node))
         return r.x < center.x + kFilterHalfW + gap && r.right() > center.x - kFilterHalfW - gap &&
                r.y < center.y + kFilterHalfH + gap && r.bottom() > center.y - kFilterHalfH - gap;

@@ -2,6 +2,7 @@
 
 #include "algorithms.h"
 #include "arrange.h"
+#include "fxgraphmodel.h"
 #include "layout.h"
 #include "routing.h"
 
@@ -20,47 +21,110 @@ using namespace detail;
 
 void RoutingModel::connect(int from, int to) {
     const UndoScope step(controller_); // the output a filter or shaper takes over goes in the same step
-    const int param = routeParam(from, to);
-    if (value(param) > 0.0)
+    const int param = routeTo(from, to);
+    if (param < 0 || value(param) > 0.0)
         return;
-    if (isBoxNode(to) && from != to) {
-        // A node that already goes to the output is moved through the filter or shaper, which goes out in its place
-        // unless its sound gets there already.
-        const int out = outParam(from);
-        const double level = value(out);
+    if (isBusNode(to) || to == kNodes) {
+        // A send into a bus or out, or a bus's into a later bus or out, at its full level; a bus taken into use.
+        if (isBusNode(to))
+            useBus(busOfNode(to));
+        edit(param, 1.0);
+    } else if (isBoxNode(to) && from != to && !isBusNode(from)) {
+        // A node that already goes into a bus or out is moved through the filter or shaper, which sends there in its
+        // place unless its sound gets out already: each of its sends that is on goes, the route into the box as loud
+        // as the loudest of them.
+        std::vector<int> sends;
+        double level = 0.0;
+        for (int bus = 0; bus <= kFxBuses; ++bus)
+            if (const int send = busSendParam(from, bus); value(send) > 0.0) {
+                sends.push_back(send);
+                level = std::max(level, value(send));
+            }
+        const bool boxOut = boxGoesOut(to);
         edit(param, level > 0.0 ? level : 1.0);
-        if (level > 0.0) {
-            // The output's modulation goes along with it, as with a route moved by its arrowhead (see reroute()),
-            // unless its source modulates the send already.
-            const std::vector<Assignment> mods = modulation().assignments();
-            std::vector<std::pair<int, double>> moved;
-            for (const Assignment &m : mods)
-                if (m.target == out && std::none_of(mods.begin(), mods.end(), [&](const Assignment &o) {
-                        return o.source == m.source && o.target == param;
-                    }))
-                    moved.push_back({slotTargetIndex(m.source, m.slot), slotTargetValue(param)});
-            editMany(moved);
-            disconnect(out);
-            if (!boxGoesOut(to))
-                edit(outParam(to), 1.0);
+        // Their modulation goes along with them, as with a route moved by its arrowhead (see reroute()), unless its
+        // source modulates the route already.
+        const std::vector<Assignment> mods = modulation().assignments();
+        std::vector<std::pair<int, double>> moved;
+        for (const Assignment &m : mods)
+            if (std::find(sends.begin(), sends.end(), m.target) != sends.end() &&
+                std::none_of(mods.begin(), mods.end(), [&](const Assignment &o) {
+                    return o.source == m.source && o.target == param;
+                }) &&
+                std::none_of(moved.begin(), moved.end(), [&](const auto &done) {
+                    return done.first == slotTargetIndex(m.source, m.slot);
+                }))
+                moved.push_back({slotTargetIndex(m.source, m.slot), slotTargetValue(param)});
+        editMany(moved);
+        for (int bus = 0; bus <= kFxBuses; ++bus) {
+            const int send = busSendParam(from, bus);
+            if (std::find(sends.begin(), sends.end(), send) == sends.end())
+                continue;
+            disconnect(send);
+            if (!boxOut)
+                edit(busSendParam(to, bus), 1.0);
         }
-    } else {
+    } else if (!isBusNode(from)) {
         edit(param, from == to ? 0.25 : 0.3); // modulation and feedback start lower
     }
     keepRoutes();
 }
 
+// A bus goes into use as something is sent into it (or its ghost is clicked), out to OUT (as FX 1 does to begin
+// with) and on, in a place clear of the nodes shown.
+void RoutingModel::useBus(int bus) {
+    if (bus <= 0 || bus >= kFxBuses || value(paramIndex(bus, BusParam::Used)) >= 0.5)
+        return;
+    const UndoScope step(controller_);
+    edit(paramIndex(bus, BusParam::Used), 1.0); // placed as it shows (see PatchEdits::edit())
+    bool goesOn = false;
+    for (int to = bus + 1; to <= kFxBuses; ++to)
+        goesOn = goesOn || value(to == kFxBuses ? paramIndex(bus, BusParam::Out) : busSendIndex(bus, to)) > 0.0;
+    if (!goesOn)
+        edit(paramIndex(bus, BusParam::Out), 1.0);
+    if (value(paramIndex(bus, BusParam::On)) < 0.5)
+        edit(paramIndex(bus, BusParam::On), 1.0);
+}
+
+bool RoutingModel::busInUse(int bus) const {
+    return busShown([&](int index) { return value(index); }, bus);
+}
+
+bool RoutingModel::busFed(int bus) const {
+    for (int from = 0; from < kGraphNodes; ++from)
+        if (const int param = routeParam(from, busNode(bus)); param >= 0 && wired(param))
+            return true;
+    return false;
+}
+
+bool RoutingModel::busHoldsEffects(int bus) const {
+    return !FxGraphModel(controller_, messages_).line(bus).empty();
+}
+
+bool RoutingModel::sendsOut(int node) const {
+    if (isBusNode(node))
+        return true;
+    for (int bus = 0; bus <= kFxBuses; ++bus)
+        if (wired(busSendParam(node, bus)))
+            return true;
+    return false;
+}
+
 void RoutingModel::reroute(int from, int to, int into) {
     const int param = routeTo(from, to), next = routeTo(from, into);
-    if (next == param)
+    if (next == param || param < 0 || next < 0)
         return;
     if (wired(next)) {
-        say(trf(Str::MsgRouteExists, {nodeTitle(from), into == kNodes ? tr(Str::BusOut) : nodeTitle(into)}));
+        say(trf(Str::MsgRouteExists, {nodeTitle(from), nodeTitle(into)}));
         return;
     }
-    // A node's output moved into a filter or shaper goes out through it: the box goes out unless its sound gets
-    // there already.
-    moveRoute(param, next, to == kNodes && into < kNodes && isBoxNode(into) && !boxGoesOut(into) ? into : -1);
+    const UndoScope step(controller_); // with the bus it takes into use
+    if (isBusNode(into))
+        useBus(busOfNode(into));
+    // A node's send moved into a filter or shaper goes on through it: the box sends where it did unless its sound gets
+    // out already.
+    const bool send = to == kNodes || isBusNode(to);
+    moveRoute(param, next, send && isBoxNode(into) && !boxGoesOut(into) ? routeTo(into, to) : -1);
 }
 
 void RoutingModel::rerouteFrom(int from, int to, int source) {
@@ -68,13 +132,13 @@ void RoutingModel::rerouteFrom(int from, int to, int source) {
     if (next == param)
         return;
     if (wired(next)) {
-        say(trf(Str::MsgRouteExists, {nodeTitle(source), to == kNodes ? tr(Str::BusOut) : nodeTitle(to)}));
+        say(trf(Str::MsgRouteExists, {nodeTitle(source), nodeTitle(to)}));
         return;
     }
     moveRoute(param, next);
 }
 
-void RoutingModel::moveRoute(int param, int next, int goesOut) {
+void RoutingModel::moveRoute(int param, int next, int takeOver) {
     const UndoScope step(controller_); // with the routes it keeps
     const std::vector<int> shown = shownNodes();
     const ParamDef &def = table_[next];
@@ -90,15 +154,15 @@ void RoutingModel::moveRoute(int param, int next, int goesOut) {
     for (const Assignment &m : modulation().assignments())
         if (m.target == param)
             changes.push_back({slotTargetIndex(m.source, m.slot), slotTargetValue(next)});
-    if (goesOut >= 0)
-        changes.push_back({outParam(goesOut), 1.0});
+    if (takeOver >= 0)
+        changes.push_back({takeOver, 1.0});
     editMany(changes);
     std::vector<int> &kept = controller_.layout().keptRoutes;
     std::erase(kept, param);
     std::erase_if(controller_.layout().wireBends, [&](const auto &bend) { return bend.first == param; }); // a new wire
     kept.push_back(next); // shown even at 0 %, as the route was
-    if (goesOut >= 0 && std::find(kept.begin(), kept.end(), outParam(goesOut)) == kept.end())
-        kept.push_back(outParam(goesOut));
+    if (takeOver >= 0 && std::find(kept.begin(), kept.end(), takeOver) == kept.end())
+        kept.push_back(takeOver);
     hideUnwired(shown);
     controller_.layoutChanged();
 }
@@ -108,8 +172,12 @@ void RoutingModel::moveRoute(int param, int next, int goesOut) {
 void RoutingModel::hideUnwired(const std::vector<int> &before) {
     const std::vector<int> now = shownNodes();
     for (int node : before)
-        if (!nodeOn(node) && std::find(now.begin(), now.end(), node) == now.end())
+        if (node < kNodes && !nodeOn(node) && std::find(now.begin(), now.end(), node) == now.end())
             controller_.layout().hiddenNodes |= 1u << node;
+    // A bus that nothing goes into any more, holding no effects, docks again.
+    for (int bus = 1; bus < kFxBuses; ++bus)
+        if (busInUse(bus) && !busFed(bus) && !busHoldsEffects(bus))
+            edit(paramIndex(bus, BusParam::Used), 0.0);
 }
 
 // Filters and shapers can feed each other round in a loop, so each is looked at once.
@@ -119,8 +187,9 @@ bool RoutingModel::boxGoesOut(int node) const {
         if (seen[box])
             return false;
         seen[box] = true;
-        if (value(outParam(box)) > 0.0)
-            return true;
+        for (int bus = 0; bus <= kFxBuses; ++bus)
+            if (value(busSendParam(box, bus)) > 0.0)
+                return true;
         for (int to = kOps; to < kNodes; ++to)
             if (to != box && value(routeParam(box, to)) > 0.0 && nodeOn(to) && self(self, to))
                 return true;
@@ -135,6 +204,8 @@ bool RoutingModel::goesOut(int node) const {
 }
 
 bool RoutingModel::wired(int param) const {
+    if (param < 0)
+        return false;
     const std::vector<int> &kept = controller_.layout().keptRoutes;
     return value(param) > 0.0 || std::find(kept.begin(), kept.end(), param) != kept.end();
 }
@@ -145,11 +216,10 @@ void RoutingModel::keepRoutes() {
         if (value(param) > 0.0 && std::find(kept.begin(), kept.end(), param) == kept.end())
             kept.push_back(param);
     };
-    for (int from = 0; from < kNodes; ++from) {
-        keep(outParam(from));
-        for (int to = 0; to < kNodes; ++to)
-            keep(routeParam(from, to));
-    }
+    for (int from = 0; from < kGraphNodes; ++from)
+        for (int to = 0; to < kGraphNodes; ++to)
+            if (const int param = routeTo(from, to); param >= 0)
+                keep(param);
 }
 
 // Its modulation goes with it, or the route would still open and close unseen.
@@ -176,6 +246,8 @@ void RoutingModel::switchOnRoute(int from, int to) {
     for (int node : {from, to})
         if (node < kNodes && !nodeOn(node))
             edit(enabledParam(node), 1.0);
+        else if (isBusNode(node))
+            useBus(busOfNode(node));
 }
 
 std::vector<int> RoutingModel::enabledNodes() const {
@@ -194,10 +266,17 @@ std::vector<int> RoutingModel::shownNodes() const {
     for (int node = 0; node < kNodes; ++node)
         if (shown[node])
             nodes.push_back(node);
+    for (int bus = 0; bus < kFxBuses; ++bus)
+        if (busInUse(bus))
+            nodes.push_back(busNode(bus));
     return nodes;
 }
 
 bool RoutingModel::nodeShown(int node) const {
+    if (isBusNode(node))
+        return busInUse(busOfNode(node));
+    if (node < 0 || node >= kNodes)
+        return false;
     if (nodeOn(node))
         return true;
     const std::vector<int> nodes = shownNodes();
@@ -222,6 +301,14 @@ void RoutingModel::unhideOnNodes() {
             controller_.layout().hiddenNodes &= ~(1u << node);
 }
 
+// A bus in use that was never put anywhere goes where it would be put switched on (a patch from before the buses,
+// whose FX 1 shows near OUT, or one a host took into use): clear of the nodes shown, the layout left alone where it is.
+void RoutingModel::placeBuses() {
+    for (int bus = 0; bus < kFxBuses; ++bus)
+        if (busInUse(bus) && (controller_.layout().busX[bus] < 0.0f || controller_.layout().busY[bus] < 0.0f))
+            placeSwitchedOn(busNode(bus));
+}
+
 // Filters and shapers can feed each other round in a loop, so each is looked at once.
 bool RoutingModel::boxHasInput(int node) const {
     std::array<bool, kNodes> seen{};
@@ -239,6 +326,14 @@ bool RoutingModel::boxHasInput(int node) const {
 
 Point RoutingModel::nodeCenter(int node) const {
     const UiLayout &layout = controller_.layout();
+    if (node == kNodes)
+        return kOutCore;
+    if (isBusNode(node)) { // where it was put, or where it goes until then
+        const int bus = busOfNode(node);
+        const bool placed = layout.busX[bus] >= 0.0f && layout.busY[bus] >= 0.0f;
+        return {kGraph.x + (placed ? layout.busX[bus] : kBusHomeX[bus]) * kGraph.w,
+                kGraph.y + (placed ? layout.busY[bus] : kBusHomeY[bus]) * kGraph.h};
+    }
     if (isBoxNode(node))
         return {kGraph.x + layout.boxX[node - kOps] * kGraph.w, kGraph.y + layout.boxY[node - kOps] * kGraph.h};
     return {kGraph.x + layout.nodeX[node] * kGraph.w, kGraph.y + layout.nodeY[node] * kGraph.h};
@@ -252,8 +347,12 @@ Point RoutingModel::nodePlace(int node, Point want, bool *found) const {
     if (found)
         *found = true;
     constexpr float kNodeGap = 10.0f; // the edges' bands, kEdgeOut each, just meet
-    auto half = [](int n) { return isBoxNode(n) ? Point{kFilterHalfW, kFilterHalfH} : Point{0.0f, 0.0f}; };
-    auto radius = [](int n) { return isBoxNode(n) ? 0.0f : kNodeRadius; };
+    auto half = [](int n) {
+        return isBusNode(n)   ? Point{kBusHalfW, kBusHalfH}
+               : isBoxNode(n) ? Point{kFilterHalfW, kFilterHalfH}
+                              : Point{0.0f, 0.0f};
+    };
+    auto radius = [](int n) { return isBoxNode(n) || isBusNode(n) ? 0.0f : kNodeRadius; };
     // How far, and which way, `at` has to move to clear `other`.
     auto push = [&](Point at, int other) -> Point {
         const Point c = nodeCenter(other);
@@ -297,8 +396,11 @@ void RoutingModel::placeSwitchedOn(int node) {
     const Point was = nodeCenter(node);
     bool found = false;
     Point at = nodePlace(node, was, &found);
-    if (found && at.x == was.x && at.y == was.y)
-        return; // clear where it is: left exactly so
+    if (found && at.x == was.x && at.y == was.y) { // clear where it is: left exactly so
+        if (isBusNode(node)) // a bus at its home put there, to stay where a node moved onto it later
+            placeAt(node, at);
+        return;
+    }
     if (!found) {
         constexpr int kSteps = 16;
         std::vector<Point> spots;
@@ -315,10 +417,17 @@ void RoutingModel::placeSwitchedOn(int node) {
         if (!found)
             return;
     }
+    placeAt(node, at);
+}
+
+void RoutingModel::placeAt(int node, Point at) {
     UiLayout &layout = controller_.layout();
     const float x = std::clamp((at.x - kGraph.x) / kGraph.w, 0.0f, 1.0f);
     const float y = std::clamp((at.y - kGraph.y) / kGraph.h, 0.0f, 1.0f);
-    if (isBoxNode(node)) {
+    if (isBusNode(node)) {
+        layout.busX[busOfNode(node)] = x;
+        layout.busY[busOfNode(node)] = y;
+    } else if (isBoxNode(node)) {
         layout.boxX[node - kOps] = x;
         layout.boxY[node - kOps] = y;
     } else {
@@ -341,12 +450,9 @@ float RoutingModel::wireBend(int param) const {
     return defaultWireBend(param);
 }
 
-// A wire between nodes bows to begin with; a node's line to OUT runs straight.
+// A wire between nodes bows to begin with; a send into a bus or out, and a bus's on, runs straight.
 float RoutingModel::defaultWireBend(int param) {
-    for (int node = 0; node < kNodes; ++node)
-        if (outParam(node) == param)
-            return 0.0f;
-    return kDefaultWireBend;
+    return isSendParam(param) ? 0.0f : kDefaultWireBend;
 }
 
 void RoutingModel::setWireBend(int param, float bend) {
@@ -380,15 +486,16 @@ void RoutingModel::applyAlgorithm(int index) {
         }
     const double level = 1.0 / std::sqrt(static_cast<double>(std::popcount(a.carriers)));
     for (int op = 0; op < a.ops; ++op) {
-        const int out = outParam(op);
+        const int out = busSendParam(op, 0); // a carrier into FX 1
         if (a.carriers >> op & 1) {
-            if (value(out) <= 0.0 && !outThroughBox(op))
+            if (!sendsOut(op) && !outThroughBox(op))
                 edit(out, level);
         } else {
-            // A modulator isn't heard: neither straight out nor through a filter or shaper that goes out. What it
-            // sends into one that only modulates stays.
-            if (wired(out))
-                disconnect(out);
+            // A modulator isn't heard: sent into no bus, nor out, nor through a filter or shaper that goes out. What
+            // it sends into one that only modulates stays.
+            for (int bus = 0; bus <= kFxBuses; ++bus)
+                if (wired(busSendParam(op, bus)))
+                    disconnect(busSendParam(op, bus));
             for (int box = kOps; box < kNodes; ++box)
                 if (nodeOn(box) && wired(routeParam(op, box)) && boxGoesOut(box))
                     disconnect(routeParam(op, box));
@@ -399,7 +506,7 @@ void RoutingModel::applyAlgorithm(int index) {
     UiLayout &layout = controller_.layout();
     std::erase_if(layout.wireBends, [&](const auto &bend) {
         for (int from = 0; from < a.ops; ++from) {
-            if (bend.first == outParam(from))
+            if (bend.first == busSendParam(from, 0))
                 return true;
             for (int to = 0; to < a.ops; ++to)
                 if (bend.first == routeParam(from, to))
@@ -453,13 +560,13 @@ void RoutingModel::applyAlgorithm(int index) {
     // which way they are least.
     std::vector<int> outs;
     for (int op = 0; op < a.ops; ++op)
-        if ((a.carriers >> op & 1) && wired(outParam(op)))
+        if ((a.carriers >> op & 1) && wired(busSendParam(op, 0)))
             outs.push_back(op);
     if (outs.size() > 2) {
         std::sort(outs.begin(), outs.end(), [&](int x, int y) { return layout.nodeY[x] < layout.nodeY[y]; });
         auto fan = [&](float reach) {
             for (size_t i = 0; i < outs.size(); ++i)
-                bendTo(outParam(outs[i]), reach * (2.0f * i / (outs.size() - 1) - 1.0f), 0.0f);
+                bendTo(busSendParam(outs[i], 0), reach * (2.0f * i / (outs.size() - 1) - 1.0f), 0.0f);
         };
         float best = 0.0f;
         ArrangeScore least = arrangeScore(*values, layout);
@@ -473,7 +580,7 @@ void RoutingModel::applyAlgorithm(int index) {
         fan(best);
         for (int pass = 0; pass < 2; ++pass)
             for (int op : outs)
-                bowBest(outParam(op), {0.0f, 0.12f, -0.12f, 0.24f, -0.24f, 0.36f, -0.36f, 0.48f, -0.48f});
+                bowBest(busSendParam(op, 0), {0.0f, 0.12f, -0.12f, 0.24f, -0.24f, 0.36f, -0.36f, 0.48f, -0.48f});
     }
     controller_.layoutChanged();
 }
@@ -486,7 +593,7 @@ int RoutingModel::currentAlgorithm() const {
     for (int from = 0; from < kOps; ++from) {
         if (!(now.on >> from & 1))
             continue;
-        if (wired(outParam(from)) || outThroughBox(from))
+        if (sendsOut(from) || outThroughBox(from))
             now.out |= static_cast<uint8_t>(1 << from);
         for (int to = 0; to < kOps; ++to)
             if ((now.on >> to & 1) && wired(routeParam(from, to)))

@@ -118,6 +118,7 @@ enum class WidgetKind {
     FxGrip,       // a = effect slot, b = its position in the chain: drag to reorder
     FxPower,      // param = its switch, a = effect slot, b = position: the icon; a click switches it, a drag moves it
     FxMenuButton, // ADD EFFECT: opens the list of effect types
+    FxBusTab,     // a = bus: the tab showing that effects bus's line, taking it into use
     FxShadow,     // the dashed card after the effects: opens the list of effect types over itself
     FxInsert,     // a = lane, b = item·kFxGapStride + place (see FxSlotAt): an arrow before a card in the row (the
                   // first too, and along a container's band), which opens the list to add an effect there
@@ -303,6 +304,11 @@ enum class WidgetKind {
     SeqZoom,      // b = 0 zooms out across, 1 in across, 2 out up and down, 3 in up and down
     SeqScroll,    // the bar under the roll while it is zoomed in across: drag the thumb, or click the track there
     SeqScrollY,   // the bar at the roll's right, for its rows: drag the thumb, or click the track there
+    // A bus's page in the inspector (see InspectorPanel).
+    BusPick,      // a = bus: FX 1 | FX 2 | FX 3 on its title row, showing that bus's page (taking it into use)
+    BusShowFx,    // a = bus: the button that shows it in the FX view
+    BusEffect,    // a = slot, b = bus: an effect's row on its page, which shows the effect in the FX view
+    BusEffectAdd, // a = bus: + Effect after its effects, the FX view's list of effects for it
     // A Wavetable or Sample operator's, on the inspector's page (see inspectorpanel.cpp's source page).
     OpSourceList, // a = op: the list button on the page's title row that picks its source
     OpSourceMenu, // the open source list: a = 0 around it (a click closes it), 1 its panel

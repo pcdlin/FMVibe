@@ -73,6 +73,8 @@ struct Palette {
     Color fxTypes[static_cast<int>(FxType::Count)];
     // A split's bands, low, middle and high: from cool and darker to warm and lighter, so they part by lightness too.
     Color bands[3];
+    // The effects buses, FX 1 to FX 3: their nodes in the routing graph, their tabs and what is sent into them.
+    Color buses[kFxBuses];
     // How it draws beyond its colors. Left out, a theme draws as Midnight and Light do: outlined cards and controls,
     // the accent for every knob and operator, switches lit with a tint.
     // `flat` is Spectrum's and Porcelain's look: cards in the cards' plain color, outlined only under the mouse,
@@ -122,6 +124,7 @@ inline constexpr Palette kThemes[] = {
       Color::hex(0x3ED6C1), Color::hex(0xE8C27A), Color::hex(0xA8ABB8), Color::hex(0x9DB4FF),
       Color::hex(0xE39A8F)},
      {Color::hex(0x6E9BFF), Color::hex(0x7FD87F), Color::hex(0xFFB86B)},
+     {Color::hex(0xFFB86B), Color::hex(0xF08CE8), Color::hex(0x6EE0F0)},
      true,
      {Color::hex(0x7C8CFF), Color::hex(0xFF8A5C), Color::hex(0x3ED6C1), Color::hex(0xF5C04A), Color::hex(0xFF5C9A),
       Color::hex(0xA6E05A)},
@@ -152,6 +155,7 @@ inline constexpr Palette kThemes[] = {
       Color::hex(0x0F8F85), Color::hex(0xA07020), Color::hex(0x6A707C), Color::hex(0x4A6FD0),
       Color::hex(0xB0503F)},
      {Color::hex(0x2F67D0), Color::hex(0x3C9A4C), Color::hex(0xC27A1E)},
+     {Color::hex(0xC2670E), Color::hex(0xB0329F), Color::hex(0x0A8AA0)},
      true,
      {Color::hex(0x2F5BFF), Color::hex(0xD9541A), Color::hex(0x0A9488), Color::hex(0xB07A00), Color::hex(0xD0236E),
       Color::hex(0x4E8A0E)},
@@ -181,7 +185,8 @@ inline constexpr Palette kThemes[] = {
       Color::hex(0xA3E635), Color::hex(0x22D3EE), Color::hex(0xCBD5E1), Color::hex(0xE879F9),
       Color::hex(0x2DD4BF), Color::hex(0xE0B878), Color::hex(0xA8A8AD), Color::hex(0x93B4FD),
       Color::hex(0xF0A898)},
-     {Color::hex(0x6AA3F0), Color::hex(0x4CC9B0), Color::hex(0xEFB46F)}},
+     {Color::hex(0x6AA3F0), Color::hex(0x4CC9B0), Color::hex(0xEFB46F)},
+     {Color::hex(0xFFB86B), Color::hex(0xF08CE8), Color::hex(0x6EE0F0)}},
     {"Light", Str::ThemeLight, // crisp: white cards and knob caps on a cool gray, with deep, saturated colors
      Color::hex(0xD5DAE3), Color::hex(0xF3F5F8), Color::hex(0xE4E8EF), Color::hex(0xC3CAD6), Color::hex(0xCDD3DD),
      Color::hex(0xFFFFFF),
@@ -207,7 +212,8 @@ inline constexpr Palette kThemes[] = {
       Color::hex(0x4F8A0B), Color::hex(0x0780A0), Color::hex(0x3B6A8C), Color::hex(0xB01ECA),
       Color::hex(0x0B857A), Color::hex(0x9A6A1C), Color::hex(0x5F6066), Color::hex(0x3A5FC0),
       Color::hex(0xA23E2E)},
-     {Color::hex(0x2F67D0), Color::hex(0x0B8A75), Color::hex(0xB86E0E)}},
+     {Color::hex(0x2F67D0), Color::hex(0x0B8A75), Color::hex(0xB86E0E)},
+     {Color::hex(0xB85C06), Color::hex(0xA3268F), Color::hex(0x08788C)}},
 };
 constexpr int kThemeCount = static_cast<int>(std::size(kThemes));
 // A source left out of a theme's list would be drawn black.
@@ -251,6 +257,11 @@ inline const Color &kCardColor = look.card;
 inline const Color &kDisplayColor = look.display;
 Color fxTypeColor(FxType type);
 // An operator's own color in a flat theme, else the accent.
+// An effects bus's color: its node's, its tab's and what is sent into it.
+inline Color busColor(int bus) {
+    return look.buses[std::clamp(bus, 0, kFxBuses - 1)];
+}
+
 inline Color opColor(int op) {
     return look.flat && op >= 0 && op < kOps ? look.ops[op] : look.accent;
 }
