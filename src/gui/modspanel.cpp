@@ -413,17 +413,21 @@ ModsPanel::MenuNode ModsPanel::cascadeCategories() const {
     for (int from = 0; from < kNodes; ++from) {
         MenuNode node = category(kNodeNames[from]);
         std::vector<int> order;
-        for (int to = 0; to <= kNodes; ++to)
+        for (int to = 0; to < kNodes; ++to)
             if (to != from)
                 order.push_back(to);
+        for (int bus = 0; bus <= kFxBuses; ++bus) // into each effects bus, then straight out
+            order.push_back(kNodes + bus);
         order.push_back(from);
         for (int to : order) {
-            const int param = routeTo(from, to);
-            if (!isModTarget(param))
+            const int bus = to - kNodes;
+            const int param = bus >= 0 ? busSendParam(from, bus) : routeTo(from, to);
+            if (!isModTarget(param) || (bus > 0 && !fieldInUse(get, param) && param != target))
                 continue;
-            const std::string label = to == from    ? std::string(tr(Str::CascadeFeedback))
-                                      : to == kNodes ? "\xE2\x86\x92 " + std::string(tr(Str::BusOut))
-                                                     : "\xE2\x86\x92 " + std::string(kNodeNames[to]);
+            const std::string label = to == from          ? std::string(tr(Str::CascadeFeedback))
+                                      : bus == kFxBuses ? "\xE2\x86\x92 " + std::string(tr(Str::BusOut))
+                                      : bus >= 0        ? "\xE2\x86\x92 " + trf(Str::ParamBus, {std::to_string(bus + 1)})
+                                                        : "\xE2\x86\x92 " + std::string(kNodeNames[to]);
             node.children.push_back(targetPick(label, param, nodeColor(from)));
         }
         matrix.children.push_back(std::move(node));
@@ -490,6 +494,18 @@ ModsPanel::MenuNode ModsPanel::cascadeCategories() const {
         effects.children.push_back(std::move(join));
     }
     keep(std::move(effects));
+
+    // The effects buses in use: their level and pan, and where they go.
+    MenuNode buses = category(tr(Str::ModuleBuses));
+    for (int bus = 0; bus < kFxBuses; ++bus) {
+        const std::string name = trf(Str::ParamBus, {std::to_string(bus + 1)});
+        MenuNode node = category(name);
+        for (int f = static_cast<int>(BusParam::On) + 1; f < kBusParamCount; ++f)
+            add(node, paramIndex(bus, static_cast<BusParam>(f)), name);
+        if (!node.children.empty())
+            buses.children.push_back(std::move(node));
+    }
+    keep(std::move(buses));
 
     // The sources' own knobs, then the depths of their modulations (another source's modulation scaled by this one).
     MenuNode modulation = category(tr(Str::CascadeModulation));

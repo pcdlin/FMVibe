@@ -288,15 +288,18 @@ void buildTable(ParamTable &t) {
     // The input straight out to begin with, no other wire; one connected starts at full level.
     for (int node = 0; node < kFxNodes; ++node) {
         const std::string name = node == kFxOutNode       ? std::string(tr(Str::ParamFxOut))
+                                 : fxNodeBusOut(node) > 0 ? trf(Str::ParamBusOut, {std::to_string(fxNodeBusOut(node) + 1)})
                                  : node < kFxSlots        ? trf(Str::ParamFx, {std::to_string(node + 1)})
                                  : fxNodeSum(node) >= 0   ? trf(Str::ParamSum, {std::to_string(fxNodeSum(node) + 1)})
                                                           : trf(Str::ParamSplit, {std::to_string(node - kFxSlots + 1)});
         const std::string module = tr(Str::ModuleFx) + ("/" + name);
         for (int input = 0; input < fxInputCount(node); ++input) {
             const std::string wire = name + " " + trf(Str::ParamFxInput, {std::to_string(input + 1)}) + " ";
-            const bool straight = node == kFxOutNode && input == 0;
+            // A bus's line straight through, from its input to its end.
+            const int bus = fxNodeBusOut(node);
+            const bool straight = bus >= 0 && input == 0;
             add(fxInputIndex(node, input, FxInputField::From), wire + tr(Str::ParamFxInputFrom), module,
-                ParamKind::FxPort, 0.0, static_cast<double>(kFxPorts), straight ? fxPortValue(kFxPortIn) : 0.0);
+                ParamKind::FxPort, 0.0, static_cast<double>(kFxPorts), straight ? fxPortValue(fxBusInPort(bus)) : 0.0);
             // A join's first two inputs take its split's high and low bands, as the editor wires them.
             const bool band = fxNodeSum(node) >= 0 && input < 2;
             const std::string level =
@@ -307,6 +310,29 @@ void buildTable(ParamTable &t) {
             else
                 add(fxInputIndex(node, input, FxInputField::Level), level, module, ParamKind::Percent, 0.0, 1.0, 1.0);
         }
+    }
+    // The buses: FX 2 and FX 3 out of the graph until something goes into them, each going out whole, straight, and
+    // into no later bus.
+    for (int bus = 0; bus < kFxBuses; ++bus) {
+        const std::string name = trf(Str::ParamBus, {std::to_string(bus + 1)});
+        const std::string module = tr(Str::ModuleBuses) + ("/" + name);
+        // Used is the editor's, as a split's is: set as something goes into the bus or an effect onto its line.
+        add(paramIndex(bus, BusParam::Used), name + " " + tr(Str::ParamSplitUsed), module, ParamKind::Toggle, 0.0, 1.0,
+            0.0);
+        t[paramIndex(bus, BusParam::Used)].flags = CLAP_PARAM_IS_HIDDEN;
+        add(paramIndex(bus, BusParam::On), name + " " + tr(Str::ParamOn), module, ParamKind::Toggle, 0.0, 1.0, 1.0);
+        add(paramIndex(bus, BusParam::Level), name + " " + tr(Str::ParamLevel), module, ParamKind::Percent, 0.0, 1.0,
+            1.0);
+        add(paramIndex(bus, BusParam::Pan), name + " " + tr(Str::ParamPan), module, ParamKind::Pan, -1.0, 1.0, 0.0);
+        // A bus goes on into the later buses alone; its sends into itself and the buses before it do nothing.
+        for (int to = 0; to < kFxBuses; ++to) {
+            add(busSendIndex(bus, to), name + " " + trf(Str::ParamToBus, {std::to_string(to + 1)}), module,
+                ParamKind::Percent, 0.0, 1.0, 0.0);
+            if (to <= bus)
+                t[busSendIndex(bus, to)].flags = CLAP_PARAM_IS_HIDDEN;
+        }
+        add(paramIndex(bus, BusParam::Out), name + " " + tr(Str::ParamToOut), module, ParamKind::Percent, 0.0, 1.0,
+            1.0);
     }
     // The mod wheel moves its targets for every voice, like a macro: hosts modulate it globally too.
     add(paramIndex(GlobalParam::ModWheel), tr(Str::ParamModWheel), global, ParamKind::Percent, 0.0, 1.0, 0.0);
@@ -334,8 +360,13 @@ void buildTable(ParamTable &t) {
             normFromRatio(1.0));
         add(paramIndex(op, OpParam::Detune), name + " " + tr(Str::ParamDetune), module, ParamKind::Cents, -50.0, 50.0,
             0.0);
-        add(paramIndex(op, OpParam::Out), name + " " + tr(Str::ParamOut), module, ParamKind::Percent, 0.0, 1.0,
-            first ? 1.0 : 0.0);
+        add(paramIndex(op, OpParam::Out), name + " " + trf(Str::ParamToBus, {"1"}), module, ParamKind::Percent, 0.0,
+            1.0, first ? 1.0 : 0.0);
+        for (int bus = 1; bus < kFxBuses; ++bus)
+            add(paramIndex(op, OpParam::BusSends) + bus - 1, name + " " + trf(Str::ParamToBus, {std::to_string(bus + 1)}),
+                module, ParamKind::Percent, 0.0, 1.0, 0.0);
+        add(paramIndex(op, OpParam::Direct), name + " " + tr(Str::ParamToOut), module, ParamKind::Percent, 0.0, 1.0,
+            0.0);
         add(paramIndex(op, OpParam::Pan), name + " " + tr(Str::ParamPan), module, ParamKind::Pan, -1.0, 1.0, 0.0);
         add(paramIndex(op, OpParam::Attack), name + " " + tr(Str::ParamAttack), module, ParamKind::EnvTime,
             kMinEnvNorm, kMaxEnvNorm, 0.0);
@@ -544,7 +575,12 @@ void buildTable(ParamTable &t) {
             ParamKind::Percent, 0.0, 1.0, 0.0);
         add(paramIndex(filter, FilterParam::Drive), name + " " + tr(Str::ParamDrive), module, ParamKind::Percent, 0.0,
             1.0, 0.0);
-        add(paramIndex(filter, FilterParam::Out), name + " " + tr(Str::ParamOut), module, ParamKind::Percent, 0.0,
+        add(paramIndex(filter, FilterParam::Out), name + " " + trf(Str::ParamToBus, {"1"}), module, ParamKind::Percent,
+            0.0, 1.0, 0.0);
+        for (int bus = 1; bus < kFxBuses; ++bus)
+            add(paramIndex(filter, FilterParam::BusSends) + bus - 1,
+                name + " " + trf(Str::ParamToBus, {std::to_string(bus + 1)}), module, ParamKind::Percent, 0.0, 1.0, 0.0);
+        add(paramIndex(filter, FilterParam::Direct), name + " " + tr(Str::ParamToOut), module, ParamKind::Percent, 0.0,
             1.0, 0.0);
         add(paramIndex(filter, FilterParam::Slope), name + " " + tr(Str::ParamSlope), module, ParamKind::FilterSlope,
             0.0, kFilterSlopes - 1.0, d.slope);
@@ -595,7 +631,12 @@ void buildTable(ParamTable &t) {
         for (int to = 0; to < kOps; ++to)
             add(shaperModIndex(shaper, to), tag + " → " + letter(to), tr(Str::ModuleMatrix), ParamKind::Percent, 0.0,
                 1.0, 0.0);
-        add(paramIndex(shaper, ShaperParam::Out), name + " " + tr(Str::ParamToOut), module, ParamKind::Percent, 0.0,
+        add(paramIndex(shaper, ShaperParam::Out), name + " " + trf(Str::ParamToBus, {"1"}), module, ParamKind::Percent,
+            0.0, 1.0, 0.0);
+        for (int bus = 1; bus < kFxBuses; ++bus)
+            add(paramIndex(shaper, ShaperParam::BusSends) + bus - 1,
+                name + " " + trf(Str::ParamToBus, {std::to_string(bus + 1)}), module, ParamKind::Percent, 0.0, 1.0, 0.0);
+        add(paramIndex(shaper, ShaperParam::Direct), name + " " + tr(Str::ParamToOut), module, ParamKind::Percent, 0.0,
             1.0, 0.0);
         add(paramIndex(shaper, ShaperParam::Symmetric), name + " " + tr(Str::ParamSymmetric), module,
             ParamKind::Toggle, 0.0, 1.0, 0.0);

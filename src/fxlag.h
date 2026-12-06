@@ -97,30 +97,33 @@ FxLag fxSlotLag(const Get &get, int slot) {
 }
 
 // Each wire's pad, into `pads` when given (what the path into node n's input i is to be put through more), and how
-// late the output is. Along the wires as set from OUT, through the nodes `wanted` takes (as Effects::nodeWanted()):
-// a node's inputs meet as late as the latest of them, and an effect adds its own. A wire that closes a loop (which
-// reads the chunk before) is left out.
-using FxPads = std::array<std::array<FxLag, kFxSumInputs>, kFxNodes>;
+// late the output is. Along the wires as set from the output (see fxWireFrom(), a bus's line and its dry path both,
+// so switching it doesn't move how late it is), through the nodes `wanted` takes (as Effects::nodeWanted()): a node's
+// inputs meet as late as the latest of them, and an effect adds its own. What the voices put in is on time. A wire
+// that closes a loop (which reads the chunk before) is left out.
+using FxPads = std::array<std::array<FxLag, kFxMostWires>, kFxNodes>;
 
 template <class Get, class Wanted>
 FxLag fxGraphLags(const Get &get, const Wanted &wanted, FxPads *pads) {
-    static_assert(kFxSumInputs >= kFxInputs && kFxSumInputs >= kFxOutInputs);
     std::array<FxLag, kFxNodes> lag{};             // how late what comes out of each node is
     std::array<uint8_t, kFxNodes> state{};          // 0 not reached, 1 on the way, 2 done
-    std::array<std::array<int8_t, kFxSumInputs>, kFxNodes> from{}; // the port each input reads, -1 none, -2 a loop
+    std::array<std::array<int8_t, kFxMostWires>, kFxNodes> from{}; // the port each input reads, -1 none, -2 a loop
     std::array<std::pair<int, int>, kFxNodes> stack;
     if (pads)
         for (auto &node : *pads)
             node.fill(FxLag{});
-    auto portLag = [&](int port) { return port == kFxPortIn ? FxLag{} : lag[fxPortNode(port)]; };
+    auto portLag = [&](int port) {
+        const int node = fxPortNode(port);
+        return node < 0 ? FxLag{} : lag[node];
+    };
     int depth = 0;
-    stack[depth++] = {kFxOutNode, 0};
-    state[kFxOutNode] = 1;
+    stack[depth++] = {kFxMasterNode, 0};
+    state[kFxMasterNode] = 1;
     while (depth > 0) {
         auto &[node, input] = stack[depth - 1];
-        if (input < fxInputCount(node)) {
+        if (input < fxWireCount(node)) {
             const int i = input++;
-            int port = fxPortOf(get(fxInputIndex(node, i, FxInputField::From)));
+            int port = fxWireFrom(get, node, i, true);
             const int source = port >= 0 ? fxPortNode(port) : -1;
             if (source >= 0 && !wanted(source))
                 port = -1;
@@ -137,18 +140,18 @@ FxLag fxGraphLags(const Get &get, const Wanted &wanted, FxPads *pads) {
         }
         // Every input looked along: they meet as late as the latest.
         FxLag in;
-        for (int i = 0; i < fxInputCount(node); ++i)
+        for (int i = 0; i < fxWireCount(node); ++i)
             if (from[node][i] >= 0)
                 in = in.most(portLag(from[node][i]));
         if (pads)
-            for (int i = 0; i < fxInputCount(node); ++i)
+            for (int i = 0; i < fxWireCount(node); ++i)
                 if (from[node][i] >= 0)
                     (*pads)[node][i] = in.past(portLag(from[node][i]));
         lag[node] = node < kFxSlots ? in.plus(fxSlotLag(get, node)) : in;
         state[node] = 2;
         --depth;
     }
-    return lag[kFxOutNode];
+    return lag[kFxMasterNode];
 }
 
 // How late, in host samples, low frequencies come out of one path of each kind at `sampleRate`: up and down at each
@@ -170,24 +173,28 @@ inline double fxLagSamples(const FxLag &lag, const std::array<double, FxLag::kKi
     return samples;
 }
 
-// Whether a node is in the graph by its params alone: a slot holding an effect, a split or a sum in use, the output.
-// Effects::nodeWanted() also keeps an effect fading out.
+// Whether a node is in the graph by its params alone: a slot holding an effect, a split, a sum or a bus in use, FX 1
+// and the output. Effects::nodeWanted() also keeps an effect fading out.
 template <class Get>
 bool fxNodeSet(const Get &get, int node) {
-    if (node == kFxOutNode)
+    if (node == kFxMasterNode)
         return true;
     if (node < kFxSlots)
         return fxType(get(paramIndex(node, FxParam::Type))) != FxType::None;
+    if (fxNodeSplit(node))
+        return get(paramIndex(node - kFxSlots, SplitParam::Used)) >= 0.5;
     if (const int sum = fxNodeSum(node); sum >= 0)
         return get(paramIndex(sum, SumParam::Used)) >= 0.5;
-    return get(paramIndex(node - kFxSlots, SplitParam::Used)) >= 0.5;
+    const int bus = std::max(fxNodeBusOut(node), fxNodeBusIn(node));
+    return bus >= 0 && fxBusUsed(get, bus);
 }
 
 // Whether a param can make the output later or sooner: an effect's type, an amp's or a shaper's oversampling, a
-// flanger's through zero switch, the graph's wires, splits and joins.
+// flanger's through zero switch, the graph's wires, splits and joins, and a bus in use.
 constexpr bool fxLagParam(int index) {
     return isFxGraphParam(index) || fxFieldOf(index) == FxParam::Type || fxFieldOf(index) == FxParam::AmpOversampling ||
-           fxFieldOf(index) == FxParam::ShaperOversampling || fxFieldOf(index) == FxParam::FlangerThroughZero;
+           fxFieldOf(index) == FxParam::ShaperOversampling || fxFieldOf(index) == FxParam::FlangerThroughZero ||
+           busFieldOf(index) == BusParam::Used;
 }
 
 // How late the output is by the params, as fxGraphLags() works it out.

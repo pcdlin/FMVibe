@@ -52,9 +52,19 @@ public:
     void prepare(double sampleRate);
     void reset();
 
-    // In place. Reads the slot params and the graph's from `p`; synced delays and sweeps use `tempo` (BPM),
-    // and a filter's key tracking follows `pitch`, the newest voice's (semitones, 69 is A4).
-    void process(float *left, float *right, uint32_t frames, const ParamValues &p, double tempo, double pitch);
+    // In place: what the voices put into FX 1 in, the output out. Reads the slot params and the graph's from `p`;
+    // synced delays and sweeps use `tempo` (BPM), and a filter's key tracking follows `pitch`, the newest voice's
+    // (semitones, 69 is A4). `sends` holds what the voices put into FX 2, FX 3 and straight out (Direct), a side each
+    // (left, right, then the next), as long as `frames`; null for silence. Direct is in the graph only while it isn't
+    // null (silent until then, and while it is in: see directLive_).
+    void process(float *left, float *right, uint32_t frames, const ParamValues &p, double tempo, double pitch) {
+        process(left, right, nullptr, frames, p, tempo, pitch);
+    }
+    // That the next process() takes the params as the last one did: whether the graph rests (see idleChunk()) holds
+    // from then, rather than being worked out again.
+    void paramsKept() { paramsKept_ = true; }
+    void process(float *left, float *right, const float *const *sends, uint32_t frames, const ParamValues &p,
+                 double tempo, double pitch);
     // Filter FM on the filter effect in `slot`: how many octaves its cutoff moves each sample of the next process(),
     // which takes at most kChunk frames while one is set; null for none. The caller keeps them until then.
     void setCutoffFm(int slot, const float *octaves) { cutoffFm_[slot] = octaves; }
@@ -186,27 +196,30 @@ private:
         double wasFade = 0.0;  // 1 .. 0
         bool running = false;
     };
-    // Whether a node is in the graph by its params: a slot holding an effect (or fading one out), a split or a sum in
-    // use, the output.
+    // Whether a node is in the graph by its params: a slot holding an effect (or fading one out), a split, a sum or a
+    // bus in use, FX 1's end and the output.
     bool nodeWanted(int node, const ParamValues &p) const;
     void orderGraph(const ParamValues &p, bool asSet);
     // Whether the params orderGraph() reads (every wire's From, the slots' types, amps' and shapers' oversampling and
-    // flangers' through zero, which set how late each path is, the splits' and sums' Used) differ from the last call's,
-    // which it keeps.
+    // flangers' through zero, which set how late each path is, the splits', sums' and buses' Used, the buses' On) differ
+    // from the last call's, which it keeps.
     bool graphParamsChanged(const ParamValues &p);
-    // Whether a chunk of `n` samples of `io` can go by without running the graph: exact silence going in, nothing
-    // ringing, and every effect, wire and split where its params put it, with no fade under way.
-    bool idleChunk(const float *const *io, uint32_t n, const ParamValues &p) const;
+    // Whether a chunk of `n` samples of `io` can go by without running the graph: exact silence going in (and in the
+    // sends, sendIn_), nothing ringing, and every effect, wire, split and bus where its params put it, with no fade
+    // under way (graphRests()).
+    bool idleChunk(const float *const *io, uint32_t n, const ParamValues &p);
+    bool graphRests(const ParamValues &p) const;
     // The phasers' and flangers' sweeps going round through such a chunk, so a synced one keeps time with the host.
     void idleSweeps(uint32_t n, const ParamValues &p, double tempo);
     // While the editor is open, the analyzers taking in such a chunk's silence, as running the effects would give
     // them, so their spectra fall away as they would.
     void idleAnalyzers(uint32_t n);
     bool loopsAsSet(const ParamValues &p) const; // whether the wires as set make a loop
-    // Where a wire into `node` comes from as set: its From's port, or none (-1) while that port's node isn't in the
-    // graph, so a wire from an effect taken away (which a host or a state can leave) fades out with it.
+    // Where a wire into `node` comes from as set (see fxWireFrom()): its From's port, or none (-1) while that port's
+    // node isn't in the graph, so a wire from an effect taken away (which a host or a state can leave) fades out with
+    // it, or while it is Direct and Direct isn't.
     int wirePort(int node, int input, const ParamValues &p) const;
-    // A wire's gain as set: a sum's in dB and soloed as a join, every other's a share.
+    // A wire's gain as set (see fxWireGain()).
     double wireTarget(int node, int input, const ParamValues &p) const;
     // Every wire of `node` as its params set it, at its level and fully in.
     void setWires(int node, const ParamValues &p);
@@ -241,14 +254,26 @@ private:
     Analyzer analyzer_;
 
     std::array<std::array<float, kChunk>, 2> input_{}; // what came in, this chunk
+    // What the voices put into FX 2, FX 3 and Direct, this chunk, and whether each came (else they read silence).
+    std::array<std::array<std::array<float, kChunk>, 2>, kFxBuses> sendIn_{};
+    std::array<bool, kFxBuses> sendLive_{};
+    // Whether Direct is in the graph (see process()), and whether it came in this process(): a wire from it starts in
+    // at once, as it was silent before.
+    bool directLive_ = false, directFresh_ = false;
+    // What goes into FX 2 and FX 3, and each bus's output at its level and pan, with the gains of its sides as they
+    // stand (below 0, taking the next chunk's at once).
+    std::array<std::array<std::array<float, kChunk>, 2>, kFxBuses - 1> busIn_{};
+    std::array<std::array<std::array<float, kChunk>, 2>, kFxBuses> busOut_{};
+    std::array<std::array<double, 2>, kFxBuses> busGain_{};
+    void runBusOut(int bus, const float (*mix)[kChunk], uint32_t n, const ParamValues &p);
+    bool busGainsSettled(int bus, const ParamValues &p) const;
     std::array<std::array<std::array<float, kChunk>, 2>, kFxSlots> slotOut_{};
     std::array<std::array<std::array<std::array<float, kChunk>, 2>, kFxBands>, kFxSplits> bandOut_{};
     std::array<std::array<std::array<float, kChunk>, 2>, kFxSums> sumOut_{};
     std::array<float, kFxPorts> portLevel_{}; // see portLevel()
     // `silent`: a chunk that went by idle, whose ports all read 0.
     void measurePorts(uint32_t n, bool silent = false);
-    std::array<std::array<Wire, kFxSumInputs>, kFxNodes> wires_{}; // as many as a node takes at most
-    static_assert(kFxSumInputs >= kFxInputs && kFxSumInputs >= kFxOutInputs);
+    std::array<std::array<Wire, kFxMostWires>, kFxNodes> wires_{}; // as many as a node takes at most
     std::array<Split, kFxSplits> splits_{};
     std::array<int, kFxNodes> graphOrder_{};
     int graphOrderCount_ = 0;
@@ -257,9 +282,13 @@ private:
     // fade (a wire's, or a slot's, which keeps an effect taken away in the graph while it fades out), a node starting
     // or stopping, or the graph cleared. Else ordering it every chunk would only find it as it was.
     bool orderStale_ = true;
+    // Whether the graph rests where its params put it (see graphRests()): worked out as a chunk goes by idle, and held
+    // while the next go by idle too, which move nothing, with the params kept (paramsKept()); -1 until then.
+    int graphRests_ = -1;
+    bool paramsKept_ = false;
     static constexpr int kGraphParams = [] {
-        // The types, amps' and shapers' oversampling, flangers' through zero, Used switches.
-        int count = 4 * kFxSlots + kFxSplits + kFxSums;
+        // The types, amps' and shapers' oversampling, flangers' through zero, Used switches, the buses' On.
+        int count = 4 * kFxSlots + kFxSplits + kFxSums + 2 * kFxBuses;
         for (int node = 0; node < kFxNodes; ++node)
             count += fxInputCount(node);
         return count;

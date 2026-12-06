@@ -810,7 +810,7 @@ std::vector<int> fxChain(const FakeController &model) {
             return std::lround(model.value(paramIndex(node, FxParam::Type))) != 0;
         if (fxNodeSum(node) >= 0)
             return model.value(paramIndex(fxNodeSum(node), SumParam::Used)) >= 0.5;
-        return node != kFxOutNode && model.value(paramIndex(node - kFxSlots, SplitParam::Used)) >= 0.5;
+        return fxNodeSplit(node) && model.value(paramIndex(node - kFxSlots, SplitParam::Used)) >= 0.5;
     };
     auto into = [&](int port) { // the node in use, other than the output, that takes it
         for (int node = 0; node < kFxNodes; ++node)
@@ -10722,11 +10722,11 @@ void testMacroTargets(const std::filesystem::path &dir, Renderer &renderer) {
     model.ui.emptyMods = {{kMaxSources + 1, -1}};
     view.poll();
     click(view, {300.0f, 242.0f}); // the empty row's target, under the two rows
-    view.mouseMove({300.0f, 435.0f}, {}); // Macros, the last category
+    view.mouseMove({300.0f, 457.0f}, {}); // Macros, after FX Buses and Modulation
     const bool menuShot = renderer.save(view, dir / "26p-macro-target-menu.png");
-    click(view, {520.0f, 435.0f}); // Macro 1, beside it: would loop
+    click(view, {520.0f, 457.0f}); // Macro 1, beside it: would loop
     const bool loopRefused = model.ui.emptyMods.size() == 1 && slotTarget(model.value(slotTargetIndex(kMaxSources + 1, 0))) < 0;
-    click(view, {520.0f, 479.0f}); // Space, Macro 3, the menu still open
+    click(view, {520.0f, 501.0f}); // Space, Macro 3, the menu still open
     const bool picked = model.ui.emptyMods.empty() &&
                         slotTarget(model.value(slotTargetIndex(kMaxSources + 1, 0))) == paramIndex(2, MacroParam::Value);
     check(menuShot && loopRefused && picked,
@@ -13912,8 +13912,9 @@ void testModsSearch(const std::filesystem::path &dir, Renderer &renderer) {
 // The MODS view's target menu offers every param a modulation can take (isModTarget()) in the routing's sections, the
 // macros' knobs and the sequencer's, but for the played wheels: an operator's envelope fields as its mode plays them
 // (the AHDSR's, the drawn envelope's or the Rate/Level envelope's), a Wavetable's and a Sample's fields while it plays
-// that wave, a filter's Vowel and Morph while it is a Formant or a Morph (see fieldInUse()), and the row's own target
-// whatever the patch uses; over the passes, every one of them. The
+// that wave, a filter's Vowel and Morph while it is a Formant or a Morph, the sends into FX 2 and FX 3 and those
+// buses' fields while they are in use (see fieldInUse()), and the row's own target whatever the patch uses; over the
+// passes, every one of them. The
 // renders show an operator in each envelope mode, and a Formant and a Morph filter, under the menu's levels.
 void testModsTargets(const std::filesystem::path &dir, Renderer &renderer) {
     FakeController model;
@@ -13964,6 +13965,8 @@ void testModsTargets(const std::filesystem::path &dir, Renderer &renderer) {
         }
         for (int filter = 0; filter < kFilters; ++filter)
             model.set(paramIndex(filter, FilterParam::Type), static_cast<double>(types[pass][filter]));
+        for (int bus = 1; bus < kFxBuses; ++bus) // FX 2 and FX 3 in use in the second pass alone
+            model.set(paramIndex(bus, BusParam::Used), pass == 1 ? 1.0 : 0.0);
         view.poll();
         passes = offersRight(paramIndex(0, OpParam::Ratio)) && passes;
     }

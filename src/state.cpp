@@ -108,9 +108,13 @@ constexpr size_t kMaxPresetChunk = 65536;
 //    unisonDetuneCents()), and starts at 25 cents; it was stored in cents and started at 20. An earlier state's loads
 //    at the cents it held, one that leaves it out at 20, and a depth on it reaching as far from there as it did (see
 //    unisonDetuneOnCurve()).
+// 20: The effects run on three buses (see kFxBuses), the graph as it was FX 1, and the operators, filters and shapers
+//    send into each and straight out, their Out the send into FX 1. An earlier state sends into FX 1 alone, FX 1 going
+//    out whole, and loads as it was saved; the version's rise has an earlier build refuse a state whose buses and sends
+//    it would leave out.
 // One version a release at most: what changes between two tagged releases goes into a single step, so the version
 // rises once from one release to the next (see AGENTS.md, Plugin facts).
-constexpr uint32_t kStateVersion = 19;
+constexpr uint32_t kStateVersion = 20;
 
 bool writeAll(const clap_ostream_t *stream, const void *data, size_t size) {
     auto *bytes = static_cast<const uint8_t *>(data);

@@ -111,6 +111,16 @@ inline int outParam(int node) {
            : isFilterNode(node) ? paramIndex(node - kOps, FilterParam::Out)
                                 : paramIndex(node, OpParam::Out);
 }
+// What a node sends into effects bus `bus` (0 FX 1, its Out, as outParam(); 1 FX 2, 2 FX 3), or with kFxBuses
+// straight out (Direct).
+inline int busSendParam(int node, int bus) {
+    if (bus == 0)
+        return outParam(node);
+    const int first = isShaperNode(node)   ? paramIndex(shaperOfNode(node), ShaperParam::BusSends)
+                      : isFilterNode(node) ? paramIndex(node - kOps, FilterParam::BusSends)
+                                           : paramIndex(node, OpParam::BusSends);
+    return first + bus - 1;
+}
 
 // The nodes the routing graph shows in their places, by node: those that are on (`on`), and a node (an operator, a
 // filter or a shaper) that is off but still wired (`wired`: a route above 0 % or kept at 0 %) to OUT or to another node

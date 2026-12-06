@@ -251,6 +251,7 @@ STR(ModuleFilters, "Filters")
 STR(ModuleShapers, "Shapers")
 STR(ModuleMacros, "Macros")
 STR(ModuleFx, "FX")
+STR(ModuleBuses, "FX Buses")
 STR(ModuleModulation, "Modulation")
 STR(ModuleMatrix, "Matrix")
 STR(ModuleSequencer, "Sequencer")
@@ -284,6 +285,9 @@ STR(ParamSoloHigh, "Solo High") // a join's solo of its split's high band, after
 STR(ParamSoloLow, "Solo Low")
 STR(ParamSoloMid, "Solo Mid") // a join's solo of a three-band split's middle band
 STR(ParamFxOut, "FX Out") // the effects graph's output, as the node its wires go into
+STR(ParamBusOut, "FX {1} Out") // an effects bus's end, by number, as the node its wires go into
+STR(ParamBus, "FX {1}") // an effects bus, by number; its field's name follows
+STR(ParamToBus, "To FX {1}") // a send into an effects bus, by number, after its node's name
 STR(ParamFxInput, "Input {1}") // a wire into a node of the effects graph, by number; its field's name follows
 STR(ParamFxInputFrom, "From")
 STR(ParamFxInputLevel, "Level")

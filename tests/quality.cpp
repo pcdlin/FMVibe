@@ -5196,11 +5196,14 @@ void sampleChecks(const int (&factors)[4]) {
     }
 
     // The Wavetable and Sample fields come after the Rate/Level envelope's and the DX7 level's (83000 on), from 38000,
-    // 50 an operator (the static_asserts in params.h pin the ranges); past their eleven, 38011 on is free.
+    // 50 an operator (the static_asserts in params.h pin the ranges), then the sends into FX 2, FX 3 and Direct; past
+    // their fourteen, 38014 on is free.
     check(idOfIndex(paramIndex(0, OpParam::TablePos)) == 38000 &&
               idOfIndex(paramIndex(kOps - 1, OpParam::SampleMode)) == 38259 &&
-              indexOfId(38000) == paramIndex(0, OpParam::TablePos) && indexOfId(38011) == -1,
-          "the operators' new fields have their ids, and 38011 on is theirs to grow into");
+              indexOfId(38000) == paramIndex(0, OpParam::TablePos) &&
+              indexOfId(38011) == paramIndex(0, OpParam::BusSends) &&
+              indexOfId(38013) == paramIndex(0, OpParam::Direct) && indexOfId(38014) == -1,
+          "the operators' new fields have their ids, and 38014 on is theirs to grow into");
 }
 
 // --- Reading other plugins' files.
@@ -10381,8 +10384,278 @@ void tuningChecks() {
     }
 }
 
+// --- The effects buses: what the voices send into FX 2, FX 3 and straight out (Direct) heard there alone, FX 2 and
+// FX 3 heard only while in use, a bus off passing what goes into it on, a bus's level and pan, FX 1 into FX 2, the
+// paths meeting in step around an effect running oversampled, and a bus switched and a send stepped without a click.
+void busChecks() {
+    std::printf("effects buses:\n");
+    struct Stereo {
+        std::vector<float> l, r;
+    };
+    // An A4 (or `key`) on the default patch with `setup`'s changes, after half a second: both sides, rendered in
+    // pieces of `piece` frames.
+    auto play = [](const auto &setup, int key = 69, size_t frames = 9600, uint32_t piece = kBlock) {
+        Engine e(2);
+        setup(e.p);
+        e.noteOn(key);
+        e.render(24000);
+        Stereo out{std::vector<float>(frames), std::vector<float>(frames)};
+        for (size_t done = 0; done < frames; done += piece) {
+            const uint32_t n = static_cast<uint32_t>(std::min<size_t>(piece, frames - done));
+            e.synth().render(out.l.data() + done, out.r.data() + done, n, e.p);
+        }
+        return out;
+    };
+    auto peak = [](const std::vector<float> &x) {
+        double most = 0.0;
+        for (float v : x)
+            most = std::max(most, static_cast<double>(std::abs(v)));
+        return most;
+    };
+    auto op = [](OpParam f) { return paramIndex(0, f); };
+    const int intoFx2 = paramIndex(0, OpParam::BusSends), intoFx3 = intoFx2 + 1, direct = paramIndex(0, OpParam::Direct);
+    auto only = [&](int send) { // operator A into `send` alone
+        return [=](ParamValues &p) {
+            p[op(OpParam::Out)] = 0.0;
+            p[send] = 1.0;
+            p[paramIndex(1, BusParam::Used)] = 1.0;
+            p[paramIndex(2, BusParam::Used)] = 1.0;
+        };
+    };
+    // A low-pass filter effect at 100 Hz in `slot`, which takes an A4 far down.
+    auto lowPass = [](ParamValues &p, int slot) {
+        p[paramIndex(slot, FxParam::Type)] = static_cast<double>(FxType::Filter);
+        p[paramIndex(slot, FxParam::FilterType)] = static_cast<double>(FilterType::LowPass);
+        p[paramIndex(slot, FxParam::FilterCutoff)] = normFromCutoff(100.0);
+        p[paramIndex(slot, FxParam::FilterResonance)] = 0.0;
+    };
+    // Slot `slot` alone on bus `bus`'s line (FX 2 or FX 3).
+    auto onBus = [](ParamValues &p, int bus, int slot) {
+        p[fxInputIndex(slot, 0, FxInputField::From)] = fxPortValue(fxBusInPort(bus));
+        p[fxInputIndex(fxBusOutNode(bus), 0, FxInputField::From)] = fxPortValue(fxSlotPort(slot));
+    };
+    {
+        // Each send alone as loud as FX 1 is; FX 2 and FX 3 out of use heard not at all.
+        const double fx1 = peak(play([](ParamValues &) {}).l);
+        const double fx2 = peak(play(only(intoFx2)).l), fx3 = peak(play(only(intoFx3)).l);
+        const double out = peak(play(only(direct)).l);
+        const double unused = peak(play([&](ParamValues &p) {
+                                       p[op(OpParam::Out)] = 0.0;
+                                       p[intoFx2] = 1.0;
+                                       p[intoFx3] = 1.0;
+                                   }).l);
+        std::printf("      A4 peak into FX 1 %.4f, FX 2 %.4f, FX 3 %.4f, Direct %.4f; into FX 2 and 3 out of use %.4f\n",
+                    fx1, fx2, fx3, out, unused);
+        check(fx1 > 0.1 && std::abs(fx2 / fx1 - 1.0) < 0.01 && std::abs(fx3 / fx1 - 1.0) < 0.01 &&
+                  std::abs(out / fx1 - 1.0) < 0.01 && unused == 0.0,
+              "a send into FX 2, FX 3 or straight out is heard as FX 1 is, and FX 2 and FX 3 only while in use");
+    }
+    {
+        // A through a filter and a shaper: each one's send into FX 2 and straight out heard as its Out into FX 1 is,
+        // and as its Out and send swung by an operator at 3 kHz (its Out's sidebands then, as the send's).
+        struct Node {
+            const char *name;
+            int out, intoFx2, direct;
+            std::function<void(ParamValues &)> setup;
+        };
+        const Node nodes[] = {
+            {"a filter", paramIndex(0, FilterParam::Out), paramIndex(0, FilterParam::BusSends),
+             paramIndex(0, FilterParam::Direct),
+             [](ParamValues &p) {
+                 p[paramIndex(0, OpParam::Out)] = 0.0;
+                 p[sendIndex(0, 0)] = 1.0;
+                 p[paramIndex(0, FilterParam::Enabled)] = 1.0;
+                 p[paramIndex(0, FilterParam::Cutoff)] = normFromCutoff(2000.0);
+             }},
+            {"a shaper", paramIndex(0, ShaperParam::Out), paramIndex(0, ShaperParam::BusSends),
+             paramIndex(0, ShaperParam::Direct),
+             [](ParamValues &p) {
+                 p[paramIndex(0, OpParam::Out)] = 0.0;
+                 p[shaperSendIndex(0, 0)] = 1.0;
+                 p[paramIndex(0, ShaperParam::Enabled)] = 1.0;
+                 p[paramIndex(0, ShaperParam::Drive)] = 0.3;
+             }},
+        };
+        auto into = [&](const Node &n, int send, bool swung) {
+            return [&n, send, swung](ParamValues &p) {
+                n.setup(p);
+                p[paramIndex(1, BusParam::Used)] = 1.0;
+                p[n.out] = send == n.out ? 1.0 : 0.0;
+                p[send] = 1.0;
+                if (swung) { // B at 3 kHz on the send, as deep as from 0.5 either way
+                    const int b = 1, source = kOpSource + b;
+                    p[send] = 0.5;
+                    p[paramIndex(b, OpParam::Enabled)] = 1.0;
+                    p[paramIndex(b, OpParam::Fixed)] = 1.0;
+                    p[paramIndex(b, OpParam::FixedFreq)] = normFromFixedFreq(3000.0);
+                    p[paramIndex(b, OpParam::FixedMult)] = 3.0; // x1
+                    p[paramIndex(b, OpParam::Out)] = 0.0;
+                    p[slotTargetIndex(source, 0)] = slotTargetValue(send);
+                    p[slotAmountIndex(source, 0)] = 0.5;
+                }
+            };
+        };
+        bool alike = true, swungAlike = true;
+        for (const Node &n : nodes) {
+            const Stereo fx1 = play(into(n, n.out, false)), fx2 = play(into(n, n.intoFx2, false)),
+                         out = play(into(n, n.direct, false));
+            const Stereo swung1 = play(into(n, n.out, true)), swung2 = play(into(n, n.intoFx2, true)),
+                         swungOut = play(into(n, n.direct, true));
+            auto apart = [](const Stereo &a, const Stereo &b) {
+                double most = 0.0;
+                for (size_t i = 0; i < a.l.size(); ++i)
+                    most = std::max({most, static_cast<double>(std::abs(a.l[i] - b.l[i])),
+                                     static_cast<double>(std::abs(a.r[i] - b.r[i]))});
+                return most;
+            };
+            const double plain = peak(fx1.l), swing = peak(swung1.l);
+            const double fx2Apart = apart(fx1, fx2), outApart = apart(fx1, out);
+            const double swungFx2 = apart(swung1, swung2), swungDirect = apart(swung1, swungOut);
+            std::printf("      %s: into FX 1 %.4f, FX 2 and Direct off it by %.6f and %.6f; its send swung at 3 kHz "
+                        "%.4f, off it by %.6f and %.6f\n",
+                        n.name, plain, fx2Apart, outApart, swing, swungFx2, swungDirect);
+            alike = alike && plain > 0.05 && fx2Apart < 1e-3 * plain && outApart < 1e-3 * plain;
+            swungAlike = swungAlike && swing > 0.02 && swungFx2 < 1e-3 * swing && swungDirect < 1e-3 * swing;
+        }
+        check(alike, "a filter's and a shaper's send into FX 2 and straight out play as their Out into FX 1");
+        check(swungAlike, "a filter's and a shaper's sends swung by an operator at audio rate play as their Out does");
+    }
+    {
+        // An effect on FX 1 hears only what goes into FX 1: a low-pass takes the A4 down there, and Direct and FX 2
+        // go past it. On FX 2's line it takes FX 2's down, and switched off, FX 2 passes the A4 on whole.
+        const double fx1 = peak(play([&](ParamValues &p) {
+                                    lowPass(p, 0);
+                                    chain(p, {0});
+                                }).l);
+        const double out = peak(play([&](ParamValues &p) {
+                                    lowPass(p, 0);
+                                    chain(p, {0});
+                                    only(direct)(p);
+                                }).l);
+        const double fx2 = peak(play([&](ParamValues &p) {
+                                    lowPass(p, 0);
+                                    chain(p, {0});
+                                    only(intoFx2)(p);
+                                }).l);
+        const double onFx2 = peak(play([&](ParamValues &p) {
+                                      lowPass(p, 0);
+                                      only(intoFx2)(p);
+                                      onBus(p, 1, 0);
+                                  }).l);
+        const double offFx2 = peak(play([&](ParamValues &p) {
+                                       lowPass(p, 0);
+                                       only(intoFx2)(p);
+                                       onBus(p, 1, 0);
+                                       p[paramIndex(1, BusParam::On)] = 0.0;
+                                   }).l);
+        const double plain = peak(play([](ParamValues &) {}).l);
+        std::printf("      a low-pass on FX 1: FX 1 %.4f, Direct %.4f, FX 2 %.4f; on FX 2's line %.4f, FX 2 off %.4f "
+                    "(plain %.4f)\n",
+                    fx1, out, fx2, onFx2, offFx2, plain);
+        check(fx1 < 0.1 * plain && std::abs(out / plain - 1.0) < 0.01 && std::abs(fx2 / plain - 1.0) < 0.01 &&
+                  onFx2 < 0.1 * plain && std::abs(offFx2 / plain - 1.0) < 0.01,
+              "a bus's effects hear only what goes into the bus, and a bus switched off passes it on");
+    }
+    {
+        // FX 2 at half its level, then panned fully right (the left side silent, the right whole), and FX 1 going into
+        // FX 2 rather than out, heard through it (at FX 2's level).
+        const double plain = peak(play([](ParamValues &) {}).l);
+        const double half = peak(play([&](ParamValues &p) {
+                                     only(intoFx2)(p);
+                                     p[paramIndex(1, BusParam::Level)] = 0.5;
+                                 }).l);
+        const Stereo right = play([&](ParamValues &p) {
+            only(intoFx2)(p);
+            p[paramIndex(1, BusParam::Pan)] = 1.0;
+        });
+        const double series = peak(play([&](ParamValues &p) {
+                                       p[paramIndex(1, BusParam::Used)] = 1.0;
+                                       p[paramIndex(0, BusParam::Out)] = 0.0;
+                                       p[busSendIndex(0, 1)] = 1.0;
+                                       p[paramIndex(1, BusParam::Level)] = 0.5;
+                                   }).l);
+        std::printf("      FX 2 at half %.4f, panned right %.4f | %.4f, FX 1 into FX 2 at half %.4f (plain %.4f)\n", half,
+                    peak(right.l), peak(right.r), series, plain);
+        check(std::abs(half / plain - 0.5) < 0.01 && peak(right.l) == 0.0 && std::abs(peak(right.r) / plain - 1.0) < 0.01 &&
+                  std::abs(series / plain - 0.5) < 0.01,
+              "a bus's Level and Pan set how it goes out, and FX 1 goes on into FX 2");
+    }
+    {
+        // Paths meeting in step: a C8 half into FX 1 through a filter at Mix 0 (twice the rate, a few samples late) and
+        // half straight out, or into FX 2 with nothing on it, adds up to the note whole, as both halves into FX 1 do.
+        auto halves = [&](int other) {
+            return peak(play(
+                [&](ParamValues &p) {
+                    p[paramIndex(0, FxParam::Type)] = static_cast<double>(FxType::Filter);
+                    p[paramIndex(0, FxParam::FilterMix)] = 0.0;
+                    chain(p, {0});
+                    p[paramIndex(1, BusParam::Used)] = 1.0;
+                    p[op(OpParam::Out)] = 0.5;
+                    p[other] = 0.5;
+                },
+                108).l);
+        };
+        const double whole = peak(play([](ParamValues &) {}, 108).l);
+        const double withDirect = halves(direct), withFx2 = halves(intoFx2);
+        std::printf("      a C8 half through a filter at Mix 0, half past it: with Direct %.4f, with FX 2 %.4f (whole "
+                    "%.4f)\n",
+                    withDirect, withFx2, whole);
+        check(std::abs(withDirect / whole - 1.0) < 0.01 && std::abs(withFx2 / whole - 1.0) < 0.01,
+              "Direct and the buses meet FX 1 in step around an effect running oversampled");
+    }
+    {
+        // In single frames under a C3: a send into FX 2 and Direct stepped from nothing to full and back gliding as Out
+        // does, and FX 2 switched off and on with a low-pass on its line crossfading as the low-pass switched off and on
+        // in FX 1 does: no rougher than those where it changes.
+        auto switched = [&](const auto &setup, const auto &flip, const auto &back) {
+            Engine e(2);
+            setup(e.p);
+            e.noteOn(48);
+            e.render(4800);
+            const std::vector<float> before = e.render(4800, 1);
+            flip(e.p);
+            const std::vector<float> on = e.render(4800, 1);
+            back(e.p);
+            const std::vector<float> all = joined(joined(before, on), e.render(4800, 1));
+            const size_t gone = before.size() + on.size();
+            return std::max(roughness(all, before.size() - 2, before.size() + 960), roughness(all, gone - 2, gone + 960));
+        };
+        auto set = [](int index, double value) { return [=](ParamValues &p) { p[index] = value; }; };
+        auto silent = [&](ParamValues &p) {
+            p[op(OpParam::Out)] = 0.0;
+            p[paramIndex(1, BusParam::Used)] = 1.0;
+        };
+        const double out = switched(silent, set(op(OpParam::Out), 1.0), set(op(OpParam::Out), 0.0));
+        const double send = switched(silent, set(intoFx2, 1.0), set(intoFx2, 0.0));
+        const double straight = switched(silent, set(direct, 1.0), set(direct, 0.0));
+        auto withLowPass = [&](ParamValues &p) {
+            lowPass(p, 0);
+            p[paramIndex(0, FxParam::FilterCutoff)] = normFromCutoff(400.0);
+        };
+        const double effect = switched(
+            [&](ParamValues &p) {
+                withLowPass(p);
+                chain(p, {0});
+            },
+            set(paramIndex(0, FxParam::Enabled), 0.0), set(paramIndex(0, FxParam::Enabled), 1.0));
+        const double bus = switched(
+            [&](ParamValues &p) {
+                withLowPass(p);
+                only(intoFx2)(p);
+                onBus(p, 1, 0);
+            },
+            set(paramIndex(1, BusParam::On), 0.0), set(paramIndex(1, BusParam::On), 1.0));
+        std::printf("      most second difference stepped: Out %.5f, into FX 2 %.5f, Direct %.5f; switched: the low-pass "
+                    "%.5f, FX 2 %.5f\n",
+                    out, send, straight, effect, bus);
+        check(send <= 1.05 * out && straight <= 1.05 * out && bus <= 1.5 * effect,
+              "a send stepped glides as Out does, and a bus switched off and on crossfades as an effect does");
+    }
+}
+
 int main() {
     const int factors[] = {1, 2, 4, 8};
+    busChecks();
     tuningChecks();
     dcChecks();
     sequencerChecks();

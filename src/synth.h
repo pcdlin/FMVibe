@@ -358,7 +358,10 @@ public:
     // Effects still sounding after the voices ended (delay echoes), or the DC blocker's tail still going into them.
     bool effectsRinging() const {
         return effects_->ringing() ||
-               (effects_->hearsEffect() && (!dcBlockers_[0].rungOut() || !dcBlockers_[1].rungOut()));
+               (effects_->hearsEffect() &&
+                (!dcBlockers_[0].rungOut() || !dcBlockers_[1].rungOut() ||
+                 std::any_of(busDcBlockers_.begin(), busDcBlockers_.end(),
+                             [](const DcBlocker &dc) { return !dc.rungOut(); })));
     }
     // Whether the voice filters, parametric EQs and filter effects measure their output for the editor, as do the effects
     // graph's ports, and the output scope captures the output (see kOutScopeBins). Switched off, the scope forgets what it took.
@@ -555,6 +558,39 @@ private:
         std::array<double, kShapers> shaperMix{};
         std::array<double, kOps> phase{}; // how far its Phase has moved its wave this block, in cycles
     };
+    static constexpr int kLevelCount = sizeof(Levels) / sizeof(double);
+    // What a voice sends into FX 2, FX 3 and straight out (Direct), by those three: from each operator, as Levels'
+    // `out` (into FX 1) does, each filter and each shaper. Ramped as Levels are, but apart and only while a voice sends
+    // something there or did (see planBuses()), as most patches send nothing there. Audio-rate modulation numbers its
+    // fields after Levels' (see findAudioTargets()).
+    struct BusLevels {
+        std::array<std::array<double, kOps>, kFxBuses> op{};
+        std::array<std::array<double, kFilters>, kFxBuses> filter{};
+        std::array<std::array<double, kShapers>, kFxBuses> shaper{};
+    };
+    static constexpr int kBusLevelCount = sizeof(BusLevels) / sizeof(double);
+    // A voice's block of sends into the buses (see planBuses()): the levels it ramps to and their steps, what the
+    // routes are checked against (with how far the operators take the levels at audio rate), the levels that move
+    // and where each bus's sum goes.
+    struct BusPlan {
+        BusLevels target, step;
+        BusLevels audioTo, audioBy;
+        const BusLevels *routeTo = nullptr, *routeBy = nullptr;
+        std::array<int, kBusLevelCount> moving{};
+        int movingCount = 0;
+        bool ramping = false;
+        std::array<std::array<double *, 2>, kFxBuses> sum{};
+        // The nodes that go into a bus (see startBuses()).
+        uint32_t nodes = 0;
+        // For the filters' and shapers' sends, worked out after the loop (see sendRecorded()): the levels as the block
+        // starts, the voice's gains and fade then and the fade's step, and with audio-rate modulation on them, the levels
+        // at each sample (kRecordedLevels a sample, as audioSample() leaves them).
+        BusLevels start;
+        double gainL = 0.0, gainR = 0.0, fade = 0.0, fadeStep = 0.0;
+        double *levelRec = nullptr;
+        bool audio = false; // the operators move a send at audio rate
+    };
+    static constexpr int kRecordedLevels = kFxBuses * (kFilters + kShapers);
 
     struct Voice {
         bool active = false;
@@ -687,6 +723,10 @@ private:
         std::array<Memo<OpTune, 6>, kOps> opTune{};
         std::array<Memo<PanTurn, 1>, kOps> opPan{};
         Memo<PanTurn, 1> pan{};
+        // What it sends into FX 2, FX 3 and Direct (see BusLevels), and whether any of it isn't 0. Last, past what the
+        // loop reads for every patch.
+        BusLevels busLevels{};
+        bool busLive = false;
     };
 
     struct HeldNote {
@@ -1184,6 +1224,19 @@ private:
     };
     bool startAudioMods(Voice &v, const double *p, double pitch, const Levels &target, const AudioBlock &block);
     const Levels &audioSteps(const Levels &step);
+    // Plans voice `v`'s sends into the buses for this block (see BusPlan), its levels' ramp started.
+    void planBuses(Voice &v, const double *p, bool starting, double ramp, bool audioOn,
+                   const std::array<bool, kOps> &opOn, const std::array<bool, kShapers> &shaperEnabled);
+    // The nodes that go into a bus this block (a bit each, by their route number: the operators, the filters, the
+    // shapers), and the sums they go into taken (busMix()).
+    uint32_t startBuses(Voice &v, const std::array<bool, kOps> &opOn, const std::array<bool, kFilters> &filterOn,
+                        const std::array<bool, kShapers> &shaperOn);
+    // A Level's field, Levels' or past them BusLevels' (see findAudioTargets()).
+    static double &levelField(Voice &v, int field);
+    // Adds what the filters and shapers that go into a bus sent there over a voice's block, from what they put out as
+    // its loop ran (nodeRec_): a test a sample in the loop for them cost every patch more. A filter's ringing keeps its
+    // voice on as it does (filterHeard), as does an operator's sound for a shaper.
+    void sendRecorded(const Voice &v, uint32_t frames);
     void audioSample(Voice &v, uint32_t sample);
     void audioRestore();
     std::vector<double> voiceBase_ = std::vector<double>(kVoiceParamCount, 0.0);
@@ -1248,9 +1301,16 @@ private:
                 ++i;
         }
     }
-    // The voices' sum at their rate, one control block long, and what brings it down to the host rate.
+    // The voices' sum at their rate, one control block long, and what brings it down to the host rate: into FX 1 (the
+    // others' are busMix_ and busDecimators_).
     std::array<std::vector<double>, 2> mix_;
     std::array<Decimator, 2> decimators_;
+    // Brings the voices' sends into FX 2, FX 3 and Direct down to the host rate, `n` samples of them, into busHost_,
+    // with their DC taken out, and points `sends` at what goes on (null for one that went silent, see
+    // Effects::process()). `dcHeard` as for FX 1.
+    void runBusSends(uint32_t n, bool dcHeard, const float **sends);
+    // Where a voice's sends into bus `dest` (0 for FX 2) add up this block, cleared as the first voice sends into it.
+    double *busMix(int dest, int side);
     // Comb delay lines per voice, filter and channel, kept out of Voice so voices stay small.
     ZeroBuffer combs_; // a voice's line is cleared before a comb first reads it, so most are never written
     int combSize_ = 0;
@@ -1434,6 +1494,27 @@ private:
     // The patch's own tuning, key by key, worked out again as its params change (see render()). Last too, so as not to
     // move the fields the voices read.
     TuningTable patchTuning_;
+    // Whether fxParams_ moved since the effects last ran, which they work out again then (see Effects::paramsKept()).
+    bool fxParamsMoved_ = true;
+    // The sends into the buses: the block's plan for the voice rendering (see planBuses()), and how far audio-rate
+    // modulation takes them (as audioReach_), whether it takes any.
+    BusPlan busPlan_{};
+    BusLevels audioBusReach_{};
+    bool audioBuses_ = false;
+    // As mix_, decimators_ and dcBlockers_ (FX 1's), the voices' sums into FX 2, FX 3 and straight out (Direct), a
+    // stereo pair each, cleared only as a voice first sends into them in a block (busSent_), and coming down only while
+    // one does and a little after (busHold_); and what they get at the host rate, for a control block (see
+    // runBusSends()). Last, as only some patches send there.
+    std::array<std::vector<double>, 2 * kFxBuses> busMix_;
+    std::array<Decimator, 2 * kFxBuses> busDecimators_;
+    std::array<DcBlocker, 2 * kFxBuses> busDcBlockers_{};
+    uint32_t busSent_ = 0;
+    std::array<int, kFxBuses> busHold_{};
+    std::array<std::vector<float>, 2 * kFxBuses> busHost_;
+    // What each filter and shaper put out over a block, a sample at a time (left, right), whether or not it goes into
+    // a bus, and with audio-rate modulation the levels of their sends (see BusPlan).
+    std::array<std::vector<double>, kFilters + kShapers> nodeRec_;
+    std::vector<double> busLevelRec_;
 };
 
 } // namespace fmvibe

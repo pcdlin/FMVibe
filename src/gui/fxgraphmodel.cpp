@@ -31,7 +31,9 @@ bool FxGraphModel::nodeShown(int node) const {
         return slotType(node) != FxType::None;
     if (const int sum = fxNodeSum(node); sum >= 0)
         return value(paramIndex(sum, SumParam::Used)) >= 0.5;
-    return value(paramIndex(node - kFxSlots, SplitParam::Used)) >= 0.5;
+    if (fxNodeSplit(node))
+        return value(paramIndex(node - kFxSlots, SplitParam::Used)) >= 0.5;
+    return false; // FX 2's and FX 3's ends, and what joins the buses up
 }
 
 std::vector<FxWireRef> FxGraphModel::wires() const {
@@ -128,7 +130,7 @@ void FxGraphModel::writeLine(const FxLine &line) {
     // modulation: the grid shows no other wire's level.
     std::vector<int> reset;
     for (int node = 0; node < kFxNodes; ++node)
-        for (int input = 0; input < fxInputCount(node); ++input) {
+        for (int input = 0; input < fxInputCount(node) && fxNodeBusOut(node) <= 0; ++input) {
             want[fxInputIndex(node, input, FxInputField::From)] = 0.0;
             const int sum = fxNodeSum(node);
             if (sum >= 0 && joined[sum] && input < (three[sum] ? 3 : 2))

@@ -287,11 +287,33 @@ std::span<double> values(Levels &levels) {
     return {reinterpret_cast<double *>(&levels), sizeof(Levels) / sizeof(double)};
 }
 
+// Whether any node's send into FX 2, FX 3 or Direct is set.
+bool sendsIntoBuses(const double *p) {
+    bool any = false;
+    for (int d = 0; d < kFxBuses; ++d) {
+        for (int i = 0; i < kOps; ++i)
+            any = any || p[paramIndex(i, OpParam::BusSends) + d] != 0.0;
+        for (int f = 0; f < kFilters; ++f)
+            any = any || p[paramIndex(f, FilterParam::BusSends) + d] != 0.0;
+        for (int sh = 0; sh < kShapers; ++sh)
+            any = any || p[paramIndex(sh, ShaperParam::BusSends) + d] != 0.0;
+    }
+    return any;
+}
+
 } // namespace
+
+double &Synth::levelField(Voice &v, int field) {
+    return field < kLevelCount ? values(v.levels)[field] : values(v.busLevels)[field - kLevelCount];
+}
 
 void Synth::findAudioTargets() {
     Levels probe;
     auto field = [&probe](const double &f) { return static_cast<int16_t>(&f - values(probe).data()); };
+    BusLevels busProbe; // its fields numbered after Levels' (see levelField())
+    auto busField = [&busProbe](const double &f) {
+        return static_cast<int16_t>(kLevelCount + (&f - values(busProbe).data()));
+    };
     auto put = [this](int index, AudioKind kind, int a, int b = -1, int16_t at = -1, AudioGate gate = AudioGate::None) {
         if (index >= 0 && index < kVoiceParamCount)
             audioTargets_[index] = {kind, gate, static_cast<int8_t>(a), static_cast<int8_t>(b), at};
@@ -318,6 +340,8 @@ void Synth::findAudioTargets() {
                 AudioGate::OpShaper);
         for (int to = 0; to < kOps; ++to)
             put(matrixIndex(i, to), AudioKind::Route, i, to, field(probe.index[i][to]));
+        for (int d = 0; d < kFxBuses; ++d)
+            put(paramIndex(i, OpParam::BusSends) + d, AudioKind::Level, i, -1, busField(busProbe.op[d][i]), AudioGate::Op);
     }
     for (int f = 0; f < kFilters; ++f) {
         for (int to = 0; to < kOps; ++to)
@@ -328,6 +352,8 @@ void Synth::findAudioTargets() {
             put(filterShaperIndex(f, sh), AudioKind::Level, f, sh, field(probe.filterShaper[f][sh]),
                 AudioGate::FilterShaper);
         put(paramIndex(f, FilterParam::Out), AudioKind::Level, f, -1, field(probe.filterOut[f]));
+        for (int d = 0; d < kFxBuses; ++d)
+            put(paramIndex(f, FilterParam::BusSends) + d, AudioKind::Level, f, -1, busField(busProbe.filter[d][f]));
         put(paramIndex(f, FilterParam::Mix), AudioKind::Level, f, -1, field(probe.filterMix[f]));
         put(paramIndex(f, FilterParam::Cutoff), AudioKind::Filter, f, 0);
         put(paramIndex(f, FilterParam::KeyTrack), AudioKind::Filter, f, 1);
@@ -347,6 +373,9 @@ void Synth::findAudioTargets() {
                 AudioGate::ShaperFilter);
         put(paramIndex(sh, ShaperParam::Out), AudioKind::Level, sh, -1, field(probe.shaperDirect[sh]),
             AudioGate::Shaper);
+        for (int d = 0; d < kFxBuses; ++d)
+            put(paramIndex(sh, ShaperParam::BusSends) + d, AudioKind::Level, sh, -1, busField(busProbe.shaper[d][sh]),
+                AudioGate::Shaper);
         const ShaperParams fields = shaperParams(kFxSlots + sh);
         put(fields.drive, AudioKind::Shaper, sh, 0);
         put(fields.output, AudioKind::Shaper, sh, 1);
@@ -399,7 +428,18 @@ void Synth::prepare(double sampleRate, int capacity, int oversampling) {
     combs_.assign(voices_.size() * kFilters * 2 * combSize_, 0.0f);
     for (std::vector<double> &mix : mix_)
         mix.assign(static_cast<size_t>(kControlBlock) * oversampling_, 0.0);
+    for (std::vector<double> &mix : busMix_)
+        mix.assign(static_cast<size_t>(kControlBlock) * oversampling_, 0.0);
+    for (std::vector<float> &bus : busHost_)
+        bus.assign(kControlBlock, 0.0f);
+    for (std::vector<double> &rec : nodeRec_)
+        rec.assign(2 * static_cast<size_t>(kControlBlock) * oversampling_, 0.0);
+    busLevelRec_.assign(static_cast<size_t>(kRecordedLevels) * kControlBlock * oversampling_, 0.0);
+    busSent_ = 0;
+    busHold_.fill(0);
     for (Decimator &d : decimators_)
+        d.prepare(sampleRate, oversampling_);
+    for (Decimator &d : busDecimators_)
         d.prepare(sampleRate, oversampling_);
     for (int f = 0; f < kFilters; ++f) {
         filterTaps_[f].assign(static_cast<size_t>(kControlBlock) * oversampling_, 0.0);
@@ -457,6 +497,9 @@ void Synth::reset() {
     channelPedals_ = {};
     for (Decimator &d : decimators_)
         d.reset();
+    for (Decimator &d : busDecimators_)
+        d.reset();
+    busHold_.fill(0);
     for (int f = 0; f < kFilters; ++f) {
         filterDecimators_[f].reset();
         filterAnalyzed_[f].clear();
@@ -473,6 +516,7 @@ void Synth::reset() {
     fxLast_ = nullptr;
     volumeGain_ = -1.0; // set at once, the first time round
     dcBlockers_ = {};
+    busDcBlockers_ = {};
     outPeak_ = {};
     clipHold_ = 0.0;
     outScope_ = {};
@@ -1240,8 +1284,9 @@ void Synth::renderSpan(float *left, float *right, uint32_t frames, const ParamVa
         // before the effects. With no voice sounding, the way down starts from
         // silence again: voices end only once they are quiet, or when choked,
         // which should be silent at once.
-        for (std::vector<double> &mix : mix_)
+        for (std::vector<double> &mix : mix_) // the buses' as a voice first sends into them (see busMix())
             std::fill_n(mix.begin(), n * oversampling_, 0.0);
+        busSent_ = 0;
         if (analyzing_)
             for (std::vector<double> &tap : filterTaps_)
                 std::fill_n(tap.begin(), n * oversampling_, 0.0);
@@ -1267,7 +1312,14 @@ void Synth::renderSpan(float *left, float *right, uint32_t frames, const ParamVa
         }
         bool sounding = false;
         forEachActive([&](Voice &v) { // in their order, as they always summed; one may end as it renders
+            // None of another voice's plan for the buses (one sending nothing plans none): cleared here, as is all
+            // the voice's work for them, out of renderBlock(), whose loop MSVC builds slower for any more code there.
+            busPlan_.movingCount = 0;
+            busPlan_.nodes = 0;
+            busPlan_.levelRec = nullptr;
             renderBlock(v, mix_[0].data(), mix_[1].data(), n, params);
+            if (busPlan_.nodes >> kOps != 0) // the filters' and shapers' sends, from what they put out
+                sendRecorded(v, n * static_cast<uint32_t>(oversampling_));
             sounding = true;
         });
         const bool dcHeard = effects_->hearsEffect();
@@ -1292,6 +1344,10 @@ void Synth::renderSpan(float *left, float *right, uint32_t frames, const ParamVa
                     out[s] = dc.run(out[s], dcCoefs_);
             }
         }
+        const float *sends[2 * kFxBuses] = {};
+        if (busSent_ != 0 || std::any_of(busHold_.begin(), busHold_.end(), [](int hold) { return hold > 0; }) ||
+            std::any_of(busDcBlockers_.begin(), busDcBlockers_.end(), [](const DcBlocker &dc) { return !dc.rungOut(); }))
+            runBusSends(n, dcHeard, sends);
         if (analyzing_)
             analyzeFilters(n, sounding, params);
 
@@ -1322,6 +1378,7 @@ void Synth::renderSpan(float *left, float *right, uint32_t frames, const ParamVa
         // The params the last block's slots moved go back as they were; then each param the slots move takes their
         // offsets in their order, and its range.
         auto inRange = [this](int i, double value) { return std::clamp(value, paramMin_[i], paramMax_[i]); };
+        fxParamsMoved_ = fxParamsMoved_ || fxMovedCount_ > 0;
         for (int k = 0; k < fxMovedCount_; ++k)
             fxParams_[fxMoved_[k]] = inRange(fxMoved_[k], fxBase_[fxMoved_[k] - kFxBase]);
         fxMovedCount_ = 0;
@@ -1337,12 +1394,16 @@ void Synth::renderSpan(float *left, float *right, uint32_t frames, const ParamVa
                 fxParams_[fxMods[m].index] += fxMods[m].offset;
         for (int k = 0; k < fxMovedCount_; ++k)
             fxParams_[fxMoved_[k]] = inRange(fxMoved_[k], fxParams_[fxMoved_[k]]);
+        fxParamsMoved_ = fxParamsMoved_ || fxMovedCount_ > 0;
 
         // So are the free and anchored LFOs' clocks, which run even while no voice listens.
         runSharedLfos(params, newest, n, done + n);
         if (fxFmWanted_ || fxFmLive_)
             runFxCutoffFm(n);
-        effects_->process(left + done, right + done, n, fxParams_, tempo_, fxPitch_);
+        if (!fxParamsMoved_)
+            effects_->paramsKept();
+        fxParamsMoved_ = false;
+        effects_->process(left + done, right + done, sends, n, fxParams_, tempo_, fxPitch_);
         // The tail's modulation stops once the effects have been silent for a while: the params then go back to
         // their knobs where nothing is heard, and the effects can rest.
         if (fxTail_.on) {
@@ -1384,6 +1445,190 @@ void Synth::renderSpan(float *left, float *right, uint32_t frames, const ParamVa
     registry_.renderDone();
 }
 
+double *Synth::busMix(int dest, int side) {
+    if (!(busSent_ >> dest & 1u)) {
+        busSent_ |= 1u << dest;
+        for (int c = 0; c < 2; ++c)
+            std::fill_n(busMix_[2 * dest + c].begin(), static_cast<size_t>(kControlBlock) * oversampling_, 0.0);
+    }
+    return busMix_[2 * dest + side].data();
+}
+
+FMVIBE_NOINLINE void Synth::runBusSends(uint32_t n, bool dcHeard, const float **sends) {
+    for (int d = 0; d < kFxBuses; ++d) {
+        double *const mix[2] = {busMix_[2 * d].data(), busMix_[2 * d + 1].data()};
+        // Coming down while a voice sends into it, and for a little after, so the way down's own tail is heard out.
+        bool down = true;
+        if (busSent_ >> d & 1u) {
+            busHold_[d] = 2;
+        } else if (busHold_[d] > 0) {
+            --busHold_[d];
+            for (double *side : mix)
+                std::fill_n(side, n * oversampling_, 0.0);
+        } else {
+            down = false;
+        }
+        // Direct goes out as it is: no effect hears its DC's step (see DcBlocker).
+        const bool heard = d < kFxBuses - 1 && dcHeard;
+        std::array<bool, 2> written{};
+        for (int c = 0; c < 2; ++c) {
+            float *out = busHost_[2 * d + c].data();
+            DcBlocker &dc = busDcBlockers_[2 * d + c];
+            if (down) {
+                std::fill_n(out, n, 0.0f); // which the decimator adds to
+                busDecimators_[2 * d + c].process(mix[c], out, static_cast<int>(n));
+            } else
+                busDecimators_[2 * d + c].reset();
+            if (!down || std::all_of(out, out + n, [](float x) { return x == 0.0f; })) {
+                // Silence clears it, at once with no effect to hear the step, else once its tail has drained.
+                if (!heard || dc.rungOut()) {
+                    dc = {};
+                    written[c] = down;
+                } else {
+                    for (uint32_t s = 0; s < n; ++s)
+                        out[s] = dc.drainRun(dcCoefs_, dcDrains_);
+                    written[c] = true;
+                }
+            } else {
+                dc.drain = 0.0;
+                for (uint32_t s = 0; s < n; ++s)
+                    out[s] = dc.run(out[s], dcCoefs_);
+                written[c] = true;
+            }
+        }
+        if (!written[0] && !written[1])
+            continue;
+        for (int c = 0; c < 2; ++c)
+            if (!written[c])
+                std::fill_n(busHost_[2 * d + c].data(), n, 0.0f);
+        sends[2 * d] = busHost_[2 * d].data();
+        sends[2 * d + 1] = busHost_[2 * d + 1].data();
+    }
+}
+
+FMVIBE_NOINLINE void Synth::planBuses(Voice &v, const double *p, bool starting, double ramp, bool audioOn,
+                                      const std::array<bool, kOps> &opOn,
+                                      const std::array<bool, kShapers> &shaperEnabled) {
+    BusPlan &plan = busPlan_;
+    BusLevels &target = plan.target;
+    for (int d = 0; d < kFxBuses; ++d) {
+        for (int i = 0; i < kOps; ++i) {
+            target.op[d][i] = opOn[i] ? p[paramIndex(i, OpParam::BusSends) + d] : 0.0;
+            if (!opOn[i]) // off at once, as its other levels are
+                v.busLevels.op[d][i] = 0.0;
+        }
+        for (int f = 0; f < kFilters; ++f)
+            target.filter[d][f] = p[paramIndex(f, FilterParam::BusSends) + d];
+        for (int sh = 0; sh < kShapers; ++sh)
+            target.shaper[d][sh] = shaperEnabled[sh] ? p[paramIndex(sh, ShaperParam::BusSends) + d] : 0.0;
+    }
+    // Ramped as renderBlock() ramps Levels.
+    if (starting)
+        v.busLevels = target;
+    plan.ramping = false;
+    plan.movingCount = 0;
+    const std::span<double> now = values(v.busLevels), to = values(target), by = values(plan.step);
+    for (size_t k = 0; k < now.size(); ++k) {
+        if (std::abs(to[k] - now[k]) < 1e-9)
+            now[k] = to[k];
+        else
+            plan.ramping = true;
+        by[k] = (to[k] - now[k]) * ramp;
+    }
+    if (plan.ramping)
+        for (size_t k = 0; k < now.size(); ++k) {
+            if (by[k] != 0.0 || std::signbit(by[k]))
+                plan.moving[plan.movingCount++] = static_cast<int>(k);
+            else
+                now[k] += by[k];
+        }
+    plan.routeTo = &plan.target;
+    plan.routeBy = &plan.step;
+    if (audioOn && audioBuses_) { // as audioTo_ and audioSteps() take Levels
+        plan.audioTo = target;
+        plan.audioBy = plan.step;
+        const std::span<double> reach = values(audioBusReach_), audioTo = values(plan.audioTo),
+                                audioBy = values(plan.audioBy);
+        for (size_t k = 0; k < reach.size(); ++k) {
+            audioTo[k] = std::max(audioTo[k], reach[k]);
+            if (reach[k] > 0.0 && audioBy[k] == 0.0)
+                audioBy[k] = reach[k];
+        }
+        plan.routeTo = &plan.audioTo;
+        plan.routeBy = &plan.audioBy;
+    }
+    // Where the block starts, for sendRecorded().
+    plan.start = v.busLevels;
+    plan.gainL = v.gainL;
+    plan.gainR = v.gainR;
+    plan.fade = v.fade;
+    // As renderBlock() fades the voice (the gains' steps are worked out from where its loop leaves them).
+    plan.fadeStep = v.fading ? -1.0 / (kStealFade * rate_) : v.fade < 1.0 ? 1.0 / (kJoinFade * rate_) : 0.0;
+    plan.audio = audioOn && audioBuses_;
+    plan.levelRec = nullptr;
+}
+
+FMVIBE_NOINLINE uint32_t Synth::startBuses(Voice &v, const std::array<bool, kOps> &opOn,
+                                           const std::array<bool, kFilters> &filterOn,
+                                           const std::array<bool, kShapers> &shaperOn) {
+    BusPlan &plan = busPlan_;
+    const BusLevels &now = v.busLevels, &by = *plan.routeBy;
+    // A send counts while it is set or still ramping, from a node that runs, as renderBlock()'s routes do.
+    uint32_t nodes = 0, buses = 0;
+    auto take = [&](int d, int node, bool on, double level, double step) {
+        if (on && (level != 0.0 || step != 0.0)) {
+            nodes |= 1u << node;
+            buses |= 1u << d;
+        }
+    };
+    for (int d = 0; d < kFxBuses; ++d) {
+        for (int i = 0; i < kOps; ++i)
+            take(d, i, opOn[i], now.op[d][i], by.op[d][i]);
+        for (int f = 0; f < kFilters; ++f)
+            take(d, kOps + f, filterOn[f], now.filter[d][f], by.filter[d][f]);
+        for (int sh = 0; sh < kShapers; ++sh)
+            take(d, kOps + kFilters + sh, shaperOn[sh], now.shaper[d][sh], by.shaper[d][sh]);
+    }
+    plan.nodes = nodes;
+    // The levels a filter's or shaper's sends are at sample by sample, kept while the operators move them.
+    plan.levelRec = nodes >> kOps != 0 && plan.audio ? busLevelRec_.data() : nullptr;
+    for (int d = 0; d < kFxBuses; ++d)
+        plan.sum[d] = buses >> d & 1u ? std::array<double *, 2>{busMix(d, 0), busMix(d, 1)} : std::array<double *, 2>{};
+    return nodes;
+}
+
+FMVIBE_NOINLINE void Synth::sendRecorded(const Voice &v, uint32_t frames) {
+    const BusPlan &plan = busPlan_;
+    // The levels and gains stepped as the loop stepped them, so they come out as they were there: the gains' steps
+    // from where they ended (a ramp's last step, its rounding aside).
+    BusLevels levels = plan.start;
+    const std::span<double> now = values(levels), by = values(busPlan_.step);
+    double gainL = plan.gainL, gainR = plan.gainR, fade = plan.fade;
+    const double gainLStep = (v.gainL - gainL) / frames, gainRStep = (v.gainR - gainR) / frames;
+    for (uint32_t s = 0; s < frames; ++s) {
+        gainL += gainLStep;
+        gainR += gainRStep;
+        fade = std::clamp(fade + plan.fadeStep, 0.0, 1.0);
+        for (int m = 0; m < plan.movingCount; ++m)
+            now[plan.moving[m]] += by[plan.moving[m]];
+        const double *rec = plan.levelRec ? plan.levelRec + static_cast<size_t>(s) * kRecordedLevels : nullptr;
+        for (int d = 0; d < kFxBuses; ++d) {
+            double *const *sum = plan.sum[d].data();
+            if (!sum[0])
+                continue;
+            for (int k = 0; k < kFilters + kShapers; ++k) {
+                if (!(plan.nodes >> (kOps + k) & 1u))
+                    continue;
+                const double level = rec                ? rec[d * (kFilters + kShapers) + k]
+                                     : k < kFilters ? levels.filter[d][k]
+                                                    : levels.shaper[d][k - kFilters];
+                sum[0][s] += nodeRec_[k][2 * s] * level * gainL * fade;
+                sum[1][s] += nodeRec_[k][2 * s + 1] * level * gainR * fade;
+            }
+        }
+    }
+}
+
 void Synth::shareAll(const ParamValues &params) {
     sharedStale_ = false;
     applyMacros(params);
@@ -1411,6 +1656,7 @@ void Synth::shareAll(const ParamValues &params) {
         fxParams_[i] = std::clamp(fxBase_[i - kFxBase], paramMin_[i], paramMax_[i]);
     }
     fxMovedCount_ = 0;
+    fxParamsMoved_ = true;
     std::copy(params.begin() + kClipCurveBase, params.begin() + kSlotBypassBase,
               fxParams_.begin() + kClipCurveBase);
     sharedSlotsReady_ = false;
@@ -1461,6 +1707,7 @@ void Synth::shareChanged(const ParamValues &params) {
         if (i >= kFxBase) {
             fxBase_[i - kFxBase] = base;
             fxParams_[i] = std::clamp(base, paramMin_[i], paramMax_[i]); // a param a slot moves takes it each block
+            fxParamsMoved_ = true;
         } else if (voiceBaseReady_) { // else summed with the rest when a voice needs them
             voiceBase_[i] = base;
             voiceClamped_[i] = std::clamp(base + 0.0, paramMin_[i], paramMax_[i]);
@@ -2380,8 +2627,16 @@ FMVIBE_NOINLINE bool Synth::startAudioMods(Voice &v, const double *p, double pit
     run.pitchFilters = run.fmFilters = 0;
     run.savedCount = 0;
     audioReach_ = {};
+    audioBusReach_ = {};
+    audioBuses_ = false;
     audioFmReach_ = 0.0;
-    const std::span<double> reach = values(audioReach_);
+    const std::span<double> reach = values(audioReach_), busReach = values(audioBusReach_);
+    auto reachOf = [&](int field) -> double & { // a Level's, Levels' or BusLevels' (see levelField())
+        if (field < kLevelCount)
+            return reach[field];
+        audioBuses_ = true;
+        return busReach[field - kLevelCount];
+    };
     for (int i = 0; i < kOps; ++i) {
         run.fixed[i] = p[paramIndex(i, OpParam::Fixed)] >= 0.5;
         run.modes[i] = unisonModesOf(p, i, v.order);
@@ -2456,7 +2711,7 @@ FMVIBE_NOINLINE bool Synth::startAudioMods(Voice &v, const double *p, double pit
                 break;
             }
             if (live)
-                reach[at.field] = std::max(std::abs(low), std::abs(high));
+                reachOf(at.field) = std::max(std::abs(low), std::abs(high));
             break;
         }
         case AudioKind::Route: {
@@ -2602,6 +2857,8 @@ FMVIBE_NOINLINE bool Synth::startAudioMods(Voice &v, const double *p, double pit
         if (!wide)
             continue;
         double heard = std::max(target.out[i], audioReach_.out[i]);
+        for (int d = 0; d < kFxBuses; ++d)
+            heard = std::max({heard, p[paramIndex(i, OpParam::BusSends) + d], audioBusReach_.op[d][i]});
         for (int f = 0; f < kFilters; ++f)
             heard = std::max({heard, target.send[i][f], audioReach_.send[i][f]});
         for (int sh = 0; sh < kShapers; ++sh)
@@ -2662,9 +2919,11 @@ FMVIBE_NOINLINE void Synth::audioSample(Voice &v, uint32_t sample) {
         const uint32_t bit = 1u << std::max(a, 0);
         switch (lane.at.kind) {
         case AudioKind::Level:
-        case AudioKind::OpPhase:
-            save(level[lane.at.field], level[lane.at.field] + (value - lane.set));
+        case AudioKind::OpPhase: {
+            double &at = levelField(v, lane.at.field);
+            save(at, at + (value - lane.set));
             break;
+        }
         case AudioKind::Route: {
             const double to = routeLevel(routeModes_[a][lane.at.b], value, a == lane.at.b ? kMaxFeedback : kMaxIndex);
             save(level[lane.at.field], level[lane.at.field] + (to - lane.from));
@@ -2828,6 +3087,16 @@ FMVIBE_NOINLINE void Synth::audioSample(Voice &v, uint32_t sample) {
         save(v.levels.shaperDrive[sh], v.levels.shaperDrive[sh] + (now.drive - set.drive));
         save(v.levels.shaperOutput[sh], v.levels.shaperOutput[sh] + (now.output - set.output));
         save(v.levels.shaperMix[sh], v.levels.shaperMix[sh] + (now.mix - set.mix));
+    }
+    // The levels the filters and shapers send into the buses at, for sendRecorded().
+    if (double *rec = busPlan_.levelRec) {
+        rec += static_cast<size_t>(sample) * kRecordedLevels;
+        for (int d = 0; d < kFxBuses; ++d) {
+            for (int f = 0; f < kFilters; ++f)
+                *rec++ = v.busLevels.filter[d][f];
+            for (int sh = 0; sh < kShapers; ++sh)
+                *rec++ = v.busLevels.shaper[d][sh];
+        }
     }
 }
 
@@ -3817,6 +4086,8 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
     std::array<bool, kShapers> shaperEnabled;
     for (int sh = 0; sh < kShapers; ++sh)
         shaperEnabled[sh] = p[paramIndex(sh, ShaperParam::Enabled)] >= 0.5;
+    // Whether the voice sends into FX 2, FX 3 or Direct, or did: else none of their work is done (see planBuses()).
+    const bool busSent = v.busLive || sendsIntoBuses(p);
     bool stereo = false;
     for (int i = 0; i < kOps; ++i) {
         Operator &op = v.ops[i];
@@ -3896,6 +4167,9 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
         target.panL[i] = std::numbers::sqrt2 * opTurn.cos;
         target.panR[i] = std::numbers::sqrt2 * opTurn.sin;
         double heard = target.out[i];
+        if (busSent)
+            for (int d = 0; d < kFxBuses; ++d)
+                heard = std::max(heard, p[paramIndex(i, OpParam::BusSends) + d]);
         for (int f = 0; f < kFilters; ++f) {
             target.send[i][f] = filterEnabled[f] ? p[sendIndex(i, f)] : 0.0;
             heard = std::max(heard, target.send[i][f]);
@@ -4118,6 +4392,11 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             }
     }
     const Levels &routeBy = audioOn ? audioSteps(step) : step; // and the steps, likewise
+    // The sends into the buses, planned only while the voice sends there or did, or an operator may make it.
+    const bool busOn = busSent || (audioOn && audioBuses_);
+    if (busOn) // else none: renderSpan() clears another voice's plan
+        planBuses(v, p, starting, ramp, audioOn, opOn, shaperEnabled);
+    ramping = ramping || busPlan_.movingCount > 0; // which the loop steps along with Levels'
     // Keyboard level scaling ramps as the levels do; only the operators it scales (or one ramping back to 1) multiply
     // their envelope by it, so a patch without it plays exactly as before and pays for no multiply.
     uint32_t keyed = 0;
@@ -4156,6 +4435,10 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             shaperUsed[sh] = shaperUsed[sh] || routed(routeTo.shaperIndex[sh][to], current.shaperIndex[sh][to]);
         for (int f = 0; f < kFilters; ++f)
             shaperUsed[sh] = shaperUsed[sh] || routed(routeTo.shaperLink[sh][f], current.shaperLink[sh][f]);
+        if (busOn)
+            for (int d = 0; d < kFxBuses; ++d)
+                shaperUsed[sh] =
+                    shaperUsed[sh] || routed(busPlan_.routeTo->shaper[d][sh], v.busLevels.shaper[d][sh]);
         shaperUsed[sh] =
             shaperEnabled[sh] && (shaperUsed[sh] || routed(routeTo.shaperDirect[sh], current.shaperDirect[sh]));
     }
@@ -4331,11 +4614,14 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
         std::array<int, kFilters> sends;      // the filters it feeds
         std::array<int, kShapers> shaperSends; // the shapers it feeds
         int opCount = 0, filterCount = 0, shaperCount = 0, sendCount = 0, shaperSendCount = 0;
-        bool out = false;      // whether it goes straight to the output
+        bool out = false;      // whether it goes into FX 1
+        bool sides = false;    // whether it is heard (into a bus, straight out, a filter or a shaper): its sides summed
         bool phaseOnly = true; // every route into it adds to its phase, as all did before the other modes came
         bool pitched = false;  // some route into it moves its frequency (Linear or Exp FM)
     };
     std::array<OpRoutes, kOps> routes{};
+    // The nodes that go into FX 2, FX 3 or Direct, a bit each by their route number (see startBuses()).
+    const uint32_t busNodes = busOn ? startBuses(v, opOn, filterOn, shaperOn) : 0u;
     {
         auto inUse = [](double now, double by) { return now != 0.0 || by != 0.0; };
         for (int i = 0; i < kOps; ++i) {
@@ -4368,6 +4654,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
                 if (shaperOn[sh] && inUse(current.shaperSend[i][sh], routeBy.shaperSend[i][sh]))
                     r.shaperSends[r.shaperSendCount++] = sh;
             r.out = inUse(current.out[i], routeBy.out[i]);
+            r.sides = r.out || (busNodes >> i & 1u) != 0 || r.sendCount > 0 || r.shaperSendCount > 0;
         }
     }
 
@@ -4412,7 +4699,8 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
         if (dx7Feedback_[i] && opOn[i])
             dx7Fed |= 1u << i;
     const double dx7Step = kDx7Rate / rate_;
-    const uint32_t extras = keyed | dx7Fed; // the operators with either (see the loop below)
+    const uint32_t busOps = busNodes & ((1u << kOps) - 1u);
+    const uint32_t extras = keyed | dx7Fed | busOps; // the operators with any of them (see the loop below)
     double blockPeak = 0.0;
     std::array<double, kFilters> filterPeak{};
     const int scopeOp = &v == scopeVoice_ ? scope_.op : -1;
@@ -4443,6 +4731,11 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             const std::span<double> now = values(level), by = values(step);
             for (int m = 0; m < movingCount; ++m)
                 now[moving[m]] += by[moving[m]];
+            if (busPlan_.movingCount > 0) { // the sends into the buses (see planBuses())
+                const std::span<double> busNow = values(v.busLevels), busBy = values(busPlan_.step);
+                for (int m = 0; m < busPlan_.movingCount; ++m)
+                    busNow[busPlan_.moving[m]] += busBy[busPlan_.moving[m]];
+            }
         }
         if (audioOn)
             audioSample(v, s);
@@ -4517,8 +4810,7 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
                 const OpSample out = specialSample(
                     op, v.plays[i], i, wave[i], warped[i], tableOp[i], sampleOp[i],
                     sampleOp[i] ? offset : offset + level.phase[i], factor, copies[i], copyGains[i],
-                    v.copyWeights[i].data(), route.out || route.sendCount > 0 || route.shaperSendCount > 0, syncIncStep[i],
-                    warpStep[i]);
+                    v.copyWeights[i].data(), route.sides, syncIncStep[i], warpStep[i]);
                 mono = out.mono;
                 l = out.l;
                 r = out.r;
@@ -4541,10 +4833,10 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
                         op.phases[k] -= 1.0;
                 }
             } else {
-                // Each copy read and moved on; only an operator heard (out, or into a filter or shaper) sums its
+                // Each copy read and moved on; only an operator heard (into a bus, a filter or a shaper) sums its
                 // copies' sides, one that only modulates others needing its mono sum alone. Plain loops with a branch
                 // the predictor learns: a templated lambda per case measured a tenth slower here with one copy.
-                const bool sides = route.out || route.sendCount > 0 || route.shaperSendCount > 0;
+                const bool sides = route.sides;
                 if (factor == 1.0) {
                     for (int k = 0; k < copies[i]; ++k) {
                         const double x = WaveTables::read(wave[i], op.phases[k] + offset);
@@ -4587,8 +4879,8 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             }
             op.prevOut = op.out;
             op.out = mono * monoGain[i] * envLevel;
-            // Keyboard scaling and DX7 feedback, for the operators that have them, behind a single test, as two cost
-            // every patch more than their work.
+            // Keyboard scaling, DX7 feedback and sends into the buses, for the operators that have them, behind a
+            // single test, as more cost every patch more than their work.
             if (extras >> i & 1u) {
                 if (keyed >> i & 1u) { // keyboard scaling's level on all it puts out
                     v.keyNow[i] += v.keyStep[i];
@@ -4607,6 +4899,18 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
                         fed.last = op.out;
                     }
                     op.prevOut = 2.0 * fed.held - op.out;
+                }
+                // Into FX 2, FX 3 and Direct, as into FX 1 below, straight into their sums: there is no test a sample
+                // left for them to go there after (see busMix()).
+                if (busOps >> i & 1u) {
+                    const double sideL = l * (envLevel * level.panL[i]), sideR = r * (envLevel * level.panR[i]);
+                    for (int d = 0; d < kFxBuses; ++d)
+                        if (double *const *sum = busPlan_.sum[d].data(); sum[0]) {
+                            const double sentL = sideL * v.busLevels.op[d][i], sentR = sideR * v.busLevels.op[d][i];
+                            blockPeak = std::max({blockPeak, std::abs(sentL), std::abs(sentR)});
+                            sum[0][s] += sentL * v.gainL * v.fade;
+                            sum[1][s] += sentR * v.gainR * v.fade;
+                        }
                 }
             }
             if (tapped >> i & 1u) {
@@ -4660,6 +4964,8 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
                 for (int f = 0; f < kFilters; ++f)
                     toFilter[f][c] += y[c] * level.shaperLink[sh][f];
             }
+            nodeRec_[kFilters + sh][2 * s] = y[0]; // for its sends into the buses (see sendRecorded())
+            nodeRec_[kFilters + sh][2 * s + 1] = y[1];
         }
 
         for (int f = 0; f < kFilters; ++f) {
@@ -4713,6 +5019,8 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
                 for (int to = f + 1; to < kFilters; ++to)
                     toFilter[to][c] += y[c] * level.link[f][to];
             }
+            nodeRec_[f][2 * s] = y[0]; // for its sends into the buses (see sendRecorded())
+            nodeRec_[f][2 * s + 1] = y[1];
         }
         blockPeak = std::max({blockPeak, std::abs(mix[0]), std::abs(mix[1])});
         left[s] += mix[0] * v.gainL * v.fade;
@@ -4720,6 +5028,10 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
     }
     if (audioOn)
         audioRestore();
+    if (busOn) {
+        const std::span<double> levels = values(v.busLevels);
+        v.busLive = std::any_of(levels.begin(), levels.end(), [](double x) { return x != 0.0; });
+    }
     for (int i = 0; i < kOps; ++i) {
         if (opOn[i] && !noise[i])
             for (int k = 0; k < copies[i]; ++k)
@@ -4741,7 +5053,11 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
             v.filterRing[f] = filterPeak[f] > kFilterRingFloor
                                   ? combSize_
                                   : std::max(0, v.filterRing[f] - static_cast<int>(frames));
-            v.filterHeard[f] = filterPeak[f] * level.filterOut[f] >= kVoiceQuietFloor
+            double out = level.filterOut[f];
+            if (busOn)
+                for (int d = 0; d < kFxBuses; ++d)
+                    out = std::max(out, v.busLevels.filter[d][f]);
+            v.filterHeard[f] = filterPeak[f] * out >= kVoiceQuietFloor
                                    ? combSize_
                                    : std::max(0, v.filterHeard[f] - static_cast<int>(frames));
             filtersHeard = filtersHeard || v.filterHeard[f] > 0;
@@ -4761,6 +5077,9 @@ void Synth::renderBlock(Voice &v, double *left, double *right, uint32_t hostFram
     bool anyHeard = false, allFinished = true;
     for (int i = 0; i < kOps; ++i) {
         double heard = routeTo.out[i];
+        if (busOn)
+            for (int d = 0; d < kFxBuses; ++d)
+                heard = std::max(heard, busPlan_.routeTo->op[d][i]);
         for (int f = 0; f < kFilters; ++f)
             heard = std::max(heard, routeTo.send[i][f]);
         for (int sh = 0; sh < kShapers; ++sh)

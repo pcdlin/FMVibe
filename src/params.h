@@ -53,6 +53,11 @@ constexpr int kFxOutInputs = 8;
 // And kFxSums sums, each adding up to kFxSumInputs wires into one output, for the paths it joins to go on together.
 constexpr int kFxSums = 4;
 constexpr int kFxSumInputs = 8;
+// Three effects buses: each a line of the graph from its own input to its own end, going out (and on into the buses
+// after it) at its level and pan (see BusParam). FX 1 is the graph as it was, the voices' Out going into it; FX 2 and
+// FX 3 take what the voices send them (each node's BusSends) and what the buses before them send on. A node's Direct
+// goes straight out, past every effect.
+constexpr int kFxBuses = 3;
 constexpr int kMaxShapePoints = 64; // per freeform LFO or shaper curve, enough for a step a column on a grid of 32
 constexpr int kMaxNotePoints = 16;  // on the note source's curve
 
@@ -189,6 +194,9 @@ enum class OpParam {
     LoopFade,
     SampleMode,
     SampleReverse,
+    // Into FX 2 and FX 3 (its Out goes into FX 1), and straight to the output past every effect: 0..1, as Out.
+    BusSends,
+    Direct = BusSends + kFxBuses - 1,
     Count
 };
 // What an operator's envelope is (OpParam::EnvMode): its AHDSR, a drawn curve (DrawnEnvelope) or a Rate/Level envelope
@@ -220,6 +228,8 @@ enum class FilterParam {
     Vowel,     // the Formant type's vowel, 0..1 from A through E, I and O to U (see formantVowel())
     Morph,     // the Morph type's place, 0..1 from low-pass to high-pass (see morphWeights())
     MorphMode, // one of MorphMode, by number: what the Morph type passes through on the way
+    BusSends,  // into FX 2 and FX 3 (its Out goes into FX 1), and straight to the output, as an operator's
+    Direct = BusSends + kFxBuses - 1,
     Count
 };
 // A shaper in each voice: the shaper effect's curves (see ClipMode), drive, output, mix and link,
@@ -244,6 +254,8 @@ enum class ShaperParam {
     Symmetric,
     Shapers,
     Stack = Shapers + kShapers,
+    BusSends, // into FX 2 and FX 3 (its Out goes into FX 1), and straight to the output, as an operator's
+    Direct = BusSends + kFxBuses - 1,
     Count
 };
 // Modulation sources: LFOs and mod envelopes. Like the effect slots, each of
@@ -1033,6 +1045,12 @@ inline double sumLevelGain(double db) {
 // high band and the low band, and SoloMid its third, a three-band split's middle band (see sumSoloGain()). Stored in
 // projects by number: only append.
 enum class SumParam { Used, SoloHigh, SoloLow, SoloMid, Count };
+// An effects bus (see kFxBuses). Used puts FX 2 or FX 3 in the graph, as a split's does (FX 1 is always there): the
+// editor sets it as something goes into the bus. Off (On), it passes what goes in on as it is, as late as its effects
+// would make it. Level and Pan (a balance, both sides whole at the middle) set what it puts out, which goes into each
+// later bus by its Sends (one per bus, those into itself and earlier ones doing nothing) and out by Out. Stored in
+// projects by number: only append.
+enum class BusParam { Used, On, Level, Pan, Sends, Out = Sends + kFxBuses, Count };
 // The shaper's output level in dB, from its Output and Drive, linked or not. Linked, it comes down by as much as
 // keeps a sine at -6 dBFS as loud (in RMS) as it went in: dB for dB with the drive while the driven sine stays
 // under the ceiling, then less and less as the clipping squares it off, about 9 dB at the full 36 dB of drive.
@@ -1159,7 +1177,11 @@ constexpr int kFxOutInputBase = kFxInputBase + kFxInputNodes * kFxInputs * kFxIn
 constexpr int kSumParamCount = static_cast<int>(SumParam::Count);
 constexpr int kFxSumBase = kFxOutInputBase + kFxOutInputs * kFxInputFields;
 constexpr int kFxSumInputBase = kFxSumBase + kFxSums * kSumParamCount;
-constexpr int kShapeBase = kFxSumInputBase + kFxSums * kFxSumInputs * kFxInputFields; // the effect params run up to here
+// The wires into the ends of the buses after the first (FX 1's is the output's, above), then the buses' own params.
+constexpr int kFxBusOutInputBase = kFxSumInputBase + kFxSums * kFxSumInputs * kFxInputFields;
+constexpr int kBusParamCount = static_cast<int>(BusParam::Count);
+constexpr int kFxBusBase = kFxBusOutInputBase + (kFxBuses - 1) * kFxOutInputs * kFxInputFields;
+constexpr int kShapeBase = kFxBusBase + kFxBuses * kBusParamCount; // the effect params run up to here
 constexpr int kClipCurveBase = kShapeBase + kMaxSources * kShapeParamCount;
 // Each source's slots can be bypassed one by one: the slot stops modulating but keeps its target and depth.
 constexpr int kSlotBypassBase = kClipCurveBase + kFxSlots * kShapeParamCount;
@@ -1301,32 +1323,77 @@ double sumSoloGain(int sum, int input, Get &&get) {
         return 1.0;
     return (input == 0 ? high : input == 1 ? low : mid) ? 1.0 : 0.0;
 }
-// The effects graph's nodes that take wires in: a slot (0..kFxSlots - 1), a split (kFxSlots + split), the output, then
-// a sum (fxSumNode()), kFxNodes in all.
-constexpr int kFxOutNode = kFxInputNodes;
-constexpr int kFxNodes = kFxOutNode + 1 + kFxSums;
+// The effects graph's nodes: a slot (0..kFxSlots - 1), a split (kFxSlots + split), FX 1's end (the output, as it
+// was before the buses), a sum (fxSumNode()), the ends of FX 2 and FX 3, then the nodes that join the buses up, whose
+// wires the buses' params set (see fxWireFrom()): the inputs of FX 2 and FX 3, and the output.
+constexpr int kFxOutNode = kFxInputNodes; // FX 1's end
+constexpr int kFxBusOutNodes = kFxOutNode + 1 + kFxSums; // FX 2's end, then FX 3's
+constexpr int kFxBusInNodes = kFxBusOutNodes + kFxBuses - 1; // FX 2's input, then FX 3's
+constexpr int kFxMasterNode = kFxBusInNodes + kFxBuses - 1;
+constexpr int kFxNodes = kFxMasterNode + 1;
 constexpr int fxSplitNode(int split) { return kFxSlots + split; }
 constexpr int fxSumNode(int sum) { return kFxOutNode + 1 + sum; }
-constexpr int fxNodeSum(int node) { return node > kFxOutNode && node < kFxNodes ? node - kFxOutNode - 1 : -1; }
+constexpr int fxNodeSum(int node) { return node > kFxOutNode && node < kFxBusOutNodes ? node - kFxOutNode - 1 : -1; }
 constexpr bool fxNodeSplit(int node) { return node >= kFxSlots && node < kFxInputNodes; }
-constexpr int fxInputCount(int node) {
-    return node == kFxOutNode ? kFxOutInputs : fxNodeSum(node) >= 0 ? kFxSumInputs : kFxInputs;
+// A bus's end, which its line comes to and which goes out at its level and pan; and the bus whose end a node is (-1
+// for any other node).
+constexpr int fxBusOutNode(int bus) { return bus == 0 ? kFxOutNode : kFxBusOutNodes + bus - 1; }
+constexpr int fxNodeBusOut(int node) {
+    return node == kFxOutNode ? 0 : node >= kFxBusOutNodes && node < kFxBusInNodes ? node - kFxBusOutNodes + 1 : -1;
 }
+// The node summing what goes into FX 2 or FX 3 (bus 1 or 2): the voices' sends and the earlier buses'. And back.
+constexpr int fxBusInNode(int bus) { return kFxBusInNodes + bus - 1; }
+constexpr int fxNodeBusIn(int node) {
+    return node >= kFxBusInNodes && node < kFxMasterNode ? node - kFxBusInNodes + 1 : -1;
+}
+// The wires into a node that its params set: none into a bus's input or the output, which the buses' params wire.
+constexpr int fxInputCount(int node) {
+    return fxNodeBusOut(node) >= 0 ? kFxOutInputs
+           : fxNodeSum(node) >= 0  ? kFxSumInputs
+           : node < kFxInputNodes  ? kFxInputs
+                                   : 0;
+}
+// Every wire into a node: its params' (fxInputCount()), then those the buses' params set (see fxWireFrom()): into a
+// bus's end its dry path, from its input, which it plays while off; into a bus's input the voices' sends and each
+// earlier bus; into the output the voices' Direct and each bus.
+constexpr int fxWireCount(int node) {
+    return fxNodeBusOut(node) >= 0 ? kFxOutInputs + 1
+           : fxNodeBusIn(node) >= 0 ? 1 + fxNodeBusIn(node)
+           : node == kFxMasterNode  ? 1 + kFxBuses
+                                    : fxInputCount(node);
+}
+constexpr int kFxMostWires = std::max({kFxInputs, kFxSumInputs, kFxOutInputs + 1, 1 + kFxBuses});
 constexpr int fxInputIndex(int node, int input, FxInputField f) {
     return node == kFxOutNode ? kFxOutInputBase + input * kFxInputFields + static_cast<int>(f)
+           : fxNodeBusOut(node) > 0
+               ? kFxBusOutInputBase + ((fxNodeBusOut(node) - 1) * kFxOutInputs + input) * kFxInputFields +
+                     static_cast<int>(f)
            : fxNodeSum(node) >= 0
                ? kFxSumInputBase + (fxNodeSum(node) * kFxSumInputs + input) * kFxInputFields + static_cast<int>(f)
                : kFxInputBase + (node * kFxInputs + input) * kFxInputFields + static_cast<int>(f);
 }
-// Ports, what wires come from: the effects' input (the voices), each slot's output, each split's bands, then each sum's
-// output.
+// Ports, what wires come from: FX 1's input (the voices' Out), each slot's output, each split's bands, each sum's
+// output; then what the voices send into FX 2 and FX 3 and straight out (Direct), the inputs of FX 2 and FX 3 (where
+// their lines start), and each bus's output, at its level and pan.
 constexpr int kFxPortIn = 0;
 constexpr int kFxBandPorts = 1 + kFxSlots; // the first split's first band
 constexpr int kFxSumPorts = kFxBandPorts + kFxSplits * kFxBands;
-constexpr int kFxPorts = kFxSumPorts + kFxSums;
+constexpr int kFxVoicePorts = kFxSumPorts + kFxSums; // the voices' into FX 2, into FX 3, then Direct
+constexpr int kFxBusInPorts = kFxVoicePorts + kFxBuses;
+constexpr int kFxBusOutPorts = kFxBusInPorts + kFxBuses - 1;
+constexpr int kFxPorts = kFxBusOutPorts + kFxBuses;
 constexpr int fxSlotPort(int slot) { return 1 + slot; }
 constexpr int fxBandPort(int split, int band) { return kFxBandPorts + split * kFxBands + band; }
 constexpr int fxSumPort(int sum) { return kFxSumPorts + sum; }
+// What the voices put into bus `dest` (kFxBuses for Direct, straight out); FX 1's is kFxPortIn. And back: -1 for a
+// port that isn't one.
+constexpr int fxVoicePort(int dest) { return dest == 0 ? kFxPortIn : kFxVoicePorts + dest - 1; }
+constexpr int fxPortVoice(int port) {
+    return port == kFxPortIn ? 0 : port >= kFxVoicePorts && port < kFxBusInPorts ? port - kFxVoicePorts + 1 : -1;
+}
+// Where a bus's line starts: FX 1's at the voices' Out, the others' at their input node.
+constexpr int fxBusInPort(int bus) { return bus == 0 ? kFxPortIn : kFxBusInPorts + bus - 1; }
+constexpr int fxBusOutPort(int bus) { return kFxBusOutPorts + bus; }
 constexpr int fxPortSlot(int port) { return port >= 1 && port <= kFxSlots ? port - 1 : -1; }
 constexpr int fxPortSplit(int port) {
     return port >= kFxBandPorts && port < kFxSumPorts ? (port - kFxBandPorts) / kFxBands : -1;
@@ -1334,13 +1401,15 @@ constexpr int fxPortSplit(int port) {
 constexpr int fxPortBand(int port) {
     return port >= kFxBandPorts && port < kFxSumPorts ? (port - kFxBandPorts) % kFxBands : -1;
 }
-constexpr int fxPortSum(int port) { return port >= kFxSumPorts && port < kFxPorts ? port - kFxSumPorts : -1; }
-// The node a port comes out of: -1 for the effects' input.
+constexpr int fxPortSum(int port) { return port >= kFxSumPorts && port < kFxVoicePorts ? port - kFxSumPorts : -1; }
+// The node a port comes out of: -1 for what the voices put in.
 constexpr int fxPortNode(int port) {
-    return port == kFxPortIn          ? -1
-           : fxPortSlot(port) >= 0    ? fxPortSlot(port)
-           : fxPortSplit(port) >= 0   ? fxSplitNode(fxPortSplit(port))
-                                      : fxSumNode(fxPortSum(port));
+    return fxPortVoice(port) >= 0        ? -1
+           : fxPortSlot(port) >= 0       ? fxPortSlot(port)
+           : fxPortSplit(port) >= 0      ? fxSplitNode(fxPortSplit(port))
+           : fxPortSum(port) >= 0        ? fxSumNode(fxPortSum(port))
+           : port >= kFxBusOutPorts      ? fxBusOutNode(port - kFxBusOutPorts)
+                                         : fxBusInNode(port - kFxBusInPorts + 1);
 }
 // A From param's value for a port (-1 for none), and back: -1 for none or anything that isn't a port.
 constexpr double fxPortValue(int port) { return port < 0 ? 0.0 : port + 1.0; }
@@ -1360,7 +1429,7 @@ constexpr bool isJoinSolo(int index) {
 // The join (a sum) whose band's level `index` is, the Level of one of its first three inputs (the high, the low and a
 // three-band split's middle band); -1 for any other param.
 constexpr int fxSumOfLevel(int index) {
-    if (index < kFxSumInputBase || index >= kShapeBase)
+    if (index < kFxSumInputBase || index >= kFxBusOutInputBase)
         return -1;
     const int within = index - kFxSumInputBase;
     const int input = (within / kFxInputFields) % kFxSumInputs;
@@ -1370,7 +1439,61 @@ constexpr int fxSumOfLevel(int index) {
 }
 // Whether a param belongs to the effects graph: a split's field, a join's or a wire's.
 constexpr bool isFxGraphParam(int index) {
-    return index >= kFxSplitBase && index < kShapeBase;
+    return index >= kFxSplitBase && index < kFxBusBase;
+}
+constexpr int paramIndex(int bus, BusParam p) { return kFxBusBase + bus * kBusParamCount + static_cast<int>(p); }
+// How much of bus `from` goes into the later bus `to`.
+constexpr int busSendIndex(int from, int to) { return paramIndex(from, BusParam::Sends) + to; }
+// The bus a param belongs to, and which of its fields it is; -1 / Count for other params.
+constexpr int busOf(int index) {
+    return index >= kFxBusBase && index < kShapeBase ? (index - kFxBusBase) / kBusParamCount : -1;
+}
+constexpr BusParam busFieldOf(int index) {
+    return busOf(index) >= 0 ? static_cast<BusParam>((index - kFxBusBase) % kBusParamCount) : BusParam::Count;
+}
+// A bus's Pan (-1..1) as its sides' gains: a balance, both sides whole at the middle, the other side down to nothing
+// at either end.
+inline std::array<double, 2> busPanGains(double pan) {
+    const double p = std::isfinite(pan) ? std::clamp(pan, -1.0, 1.0) : 0.0;
+    return {p > 0.0 ? 1.0 - p : 1.0, p < 0.0 ? 1.0 + p : 1.0};
+}
+// Whether bus `bus` is in the graph: FX 1 always, FX 2 and FX 3 while Used.
+template <class Get>
+bool fxBusUsed(const Get &get, int bus) {
+    return bus == 0 || get(paramIndex(bus, BusParam::Used)) >= 0.5;
+}
+// Where wire `input` into `node` comes from as set (a port, -1 for none): by its params, or for the wires the buses'
+// params set (see fxWireCount()), by those. A bus off plays its dry path, its line out. `lagging` takes both the line
+// and the dry path, as fxGraphLags() counts them, so switching a bus off doesn't move how late it is.
+template <class Get>
+int fxWireFrom(const Get &get, int node, int input, bool lagging = false) {
+    const int out = fxNodeBusOut(node);
+    const bool on = out < 0 || get(paramIndex(out, BusParam::On)) >= 0.5;
+    if (input < fxInputCount(node))
+        return lagging || on ? fxPortOf(get(fxInputIndex(node, input, FxInputField::From))) : -1;
+    if (out >= 0) // its dry path
+        return lagging || !on ? fxBusInPort(out) : -1;
+    if (const int bus = fxNodeBusIn(node); bus >= 0)
+        return input == 0 ? fxVoicePort(bus) : fxBusOutPort(input - 1);
+    if (node == kFxMasterNode)
+        return input == 0 ? fxVoicePort(kFxBuses) : fxBusOutPort(input - 1);
+    return -1;
+}
+// A wire's gain as set: a sum's in dB and soloed as a join, a bus's into a later bus its Send and out its Out, the
+// voices' and a bus's dry path whole, every other's a share; 0 for one that isn't a number.
+template <class Get>
+double fxWireGain(const Get &get, int node, int input) {
+    double gain = 1.0;
+    if (input < fxInputCount(node)) {
+        const double set = get(fxInputIndex(node, input, FxInputField::Level));
+        const int sum = fxNodeSum(node);
+        gain = sum >= 0 ? sumLevelGain(set) * sumSoloGain(sum, input, get) : set;
+    } else if (const int bus = fxNodeBusIn(node); bus >= 0 && input > 0) {
+        gain = get(busSendIndex(input - 1, bus));
+    } else if (node == kFxMasterNode && input > 0) {
+        gain = get(paramIndex(input - 1, BusParam::Out));
+    }
+    return std::isfinite(gain) ? std::clamp(gain, 0.0, 1.0) : 0.0;
 }
 
 constexpr int paramIndex(int shaper, ShaperParam p) {
@@ -1943,6 +2066,9 @@ constexpr Section kSections[] = {
     // Its sums, then the wires into them.
     {kFxSumBase, kFxSums, kSumParamCount, 35100, 20},
     {kFxSumInputBase, kFxSums, kFxSumInputs * kFxInputFields, 35200, 20},
+    // The wires into the ends of FX 2 and FX 3, then the buses.
+    {kFxBusOutInputBase, kFxBuses - 1, kFxOutInputs * kFxInputFields, 35300, 100},
+    {kFxBusBase, kFxBuses, kBusParamCount, 37100, 20},
     // The sequencer: its settings, its patterns' lengths and loops, then their notes, pattern by pattern.
     {kSeqBase, 1, kSeqParamCount, 40000, 100},
     {kSeqPatternBase, kSeqPatterns, kSeqPatternParamCount, 40100, 10},
@@ -2172,6 +2298,24 @@ static_assert(fxPortValue(kFxPortIn) == 1.0 && fxPortValue(fxSlotPort(kFxSlots -
                   fxPortValue(fxBandPort(0, 0)) == 34.0 && fxPortValue(fxBandPort(kFxSplits - 1, kFxBands - 1)) == 45.0 &&
                   fxPortValue(fxSumPort(0)) == 46.0 && fxPortValue(fxSumPort(kFxSums - 1)) == 49.0,
               "the effects graph's port numbers moved");
+static_assert(fxPortValue(fxVoicePort(1)) == 50.0 && fxPortValue(fxVoicePort(kFxBuses)) == 52.0 &&
+                  fxPortValue(fxBusInPort(1)) == 53.0 && fxPortValue(fxBusInPort(kFxBuses - 1)) == 54.0 &&
+                  fxPortValue(fxBusOutPort(0)) == 55.0 && fxPortValue(fxBusOutPort(kFxBuses - 1)) == 57.0 &&
+                  kFxPorts == 57,
+              "the buses' port numbers moved");
+static_assert(idOfIndex(fxInputIndex(fxBusOutNode(1), 0, FxInputField::From)) == 35300 &&
+                  idOfIndex(fxInputIndex(fxBusOutNode(kFxBuses - 1), kFxOutInputs - 1, FxInputField::Level)) == 35415 &&
+                  idOfIndex(paramIndex(0, BusParam::Used)) == 37100 &&
+                  idOfIndex(paramIndex(kFxBuses - 1, BusParam::Out)) == 37147 && kBusParamCount == 8 &&
+                  kFxBuses == 3,
+              "the buses' param ids moved");
+static_assert(idOfIndex(paramIndex(0, OpParam::BusSends)) == 38011 &&
+                  idOfIndex(paramIndex(kOps - 1, OpParam::Direct)) == 38263 &&
+                  idOfIndex(paramIndex(0, FilterParam::BusSends)) == 814 &&
+                  idOfIndex(paramIndex(kFilters - 1, FilterParam::Direct)) == 836 &&
+                  idOfIndex(paramIndex(0, ShaperParam::BusSends)) == 619 &&
+                  idOfIndex(paramIndex(kShapers - 1, ShaperParam::Direct)) == 671,
+              "the sends into the buses moved");
 static_assert(idOfIndex(paramIndex(0, OpParam::RetiredCoarse)) == 100 && idOfIndex(paramIndex(0, OpParam::Transpose)) == 120 &&
                   idOfIndex(sendIndex(0, 0)) == 121 && idOfIndex(shaperSendIndex(0, 0)) == 123 &&
                   idOfIndex(shaperSendIndex(kOps - 1, kShapers - 1)) == 374 &&
@@ -2801,12 +2945,13 @@ inline FxOrder fxOrderStarting(std::initializer_list<int> first) {
     return order;
 }
 
-// The effects graph's wires (their From params) that run `slots` one after another from the input to the output, every
-// other wire taken away: a chain, as the graph has it. With none, the input goes straight out.
+// The effects graph's wires (their From params) that run `slots` one after another from FX 1's input to its end, every
+// other wire but FX 2's and FX 3's ends taken away: a chain, as the graph has it. With none, FX 1's input goes straight
+// to its end.
 inline std::vector<std::pair<int, double>> fxChainWires(const std::vector<int> &slots) {
     std::vector<std::pair<int, double>> changes;
     for (int node = 0; node < kFxNodes; ++node)
-        for (int input = 0; input < fxInputCount(node); ++input)
+        for (int input = 0; input < fxInputCount(node) && fxNodeBusOut(node) <= 0; ++input)
             changes.push_back({fxInputIndex(node, input, FxInputField::From), 0.0});
     auto wire = [&changes](int node, int port) {
         for (auto &change : changes)
@@ -3496,12 +3641,18 @@ inline OpWave opWave(double value) {
 // likewise; an operator's envelope fields only while its envelope mode plays them
 // (the AHDSR's, the drawn envelope's or the Rate/Level envelope's, its Output
 // Level and Amp Mod with it), a Wavetable's and a Sample's fields while it plays that wave, and a voice filter's
-// Vowel and Morph while it is of their type. The MODS view's target menu leaves the others out. `get(index)` returns a param value.
+// Vowel and Morph while it is of their type; a send into FX 2 or FX 3, and the bus's own fields, while the bus is in
+// use, a bus's send only into a later one. The MODS view's target menu leaves the others out. `get(index)` returns a
+// param value.
 template <class Get>
 bool fieldInUse(const Get &get, int index) {
+    // Sends into FX 2 and FX 3 (as `first` + 0 and 1, a node's BusSends), and Direct after them.
+    auto sendInUse = [&](int first) { return index - first >= kFxBuses - 1 || fxBusUsed(get, index - first + 1); };
     if (index >= kOpBase && index < kMatrixBase) {
         const int op = (index - kOpBase) / kOpParamCount;
         const auto field = static_cast<OpParam>((index - kOpBase) % kOpParamCount);
+        if (field >= OpParam::BusSends && field <= OpParam::Direct)
+            return sendInUse(paramIndex(op, OpParam::BusSends));
         const OpEnvMode mode = opEnvMode(get(paramIndex(op, OpParam::EnvMode)));
         switch (field) {
         case OpParam::Attack:
@@ -3546,6 +3697,25 @@ bool fieldInUse(const Get &get, int index) {
             return type == FilterType::Formant;
         if (field == FilterParam::Morph)
             return type == FilterType::Morph;
+        if (field >= FilterParam::BusSends && field <= FilterParam::Direct)
+            return sendInUse(paramIndex(filter, FilterParam::BusSends));
+        return true;
+    }
+    if (index >= kShaperBase && index < kShaperBase + kShapers * kShaperParamCount) {
+        const int shaper = (index - kShaperBase) / kShaperParamCount;
+        const auto field = static_cast<ShaperParam>((index - kShaperBase) % kShaperParamCount);
+        if (field >= ShaperParam::BusSends && field <= ShaperParam::Direct)
+            return sendInUse(paramIndex(shaper, ShaperParam::BusSends));
+        return true;
+    }
+    if (const int bus = busOf(index); bus >= 0) {
+        const BusParam field = busFieldOf(index);
+        if (!fxBusUsed(get, bus))
+            return false;
+        if (field >= BusParam::Sends && field < BusParam::Out) {
+            const int to = static_cast<int>(field) - static_cast<int>(BusParam::Sends);
+            return to > bus && fxBusUsed(get, to);
+        }
         return true;
     }
     if (const int slot = fxSlotOf(index); slot >= 0) {

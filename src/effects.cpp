@@ -101,6 +101,8 @@ void Effects::reset() {
     graphOrderCount_ = 0; // the first chunk's nodes start with their wires as set, at once (see orderGraph())
     looped_ = rewiring_ = false;
     duck_ = 1.0;
+    directLive_ = directFresh_ = false;
+    sendLive_.fill(false);
 }
 
 void Effects::start(int slot, const fx::Context &ctx) {
@@ -167,7 +169,20 @@ void Effects::start(int slot, const fx::Context &ctx) {
     }
 }
 
-void Effects::process(float *left, float *right, uint32_t frames, const ParamValues &p, double tempo, double pitch) {
+void Effects::process(float *left, float *right, const float *const *sends, uint32_t frames, const ParamValues &p,
+                      double tempo, double pitch) {
+    if (!paramsKept_) // whether the graph rests, worked out again (see idleChunk())
+        graphRests_ = -1;
+    paramsKept_ = false;
+    // Direct comes into the graph as the voices send to it, and leaves it as they stop (silent then: see Synth).
+    const int direct = kFxBuses - 1;
+    const bool directNow = sends && sends[2 * direct];
+    directFresh_ = directNow && !directLive_;
+    if (directNow != directLive_) {
+        directLive_ = directNow;
+        orderStale_ = true;
+        graphRests_ = -1;
+    }
     // Effects moved along the line crossfade their wires, which for a moment would make a loop (two effects swapped
     // each read the other) reading a chunk late, as rough as a comb. Instead the graph plays on as it was while the
     // output ducks out over 3 ms, every wire takes its place at once, and the output comes back in over 3 ms.
@@ -192,14 +207,29 @@ void Effects::process(float *left, float *right, uint32_t frames, const ParamVal
             for (uint32_t s = 0; s < n; ++s)
                 if (!(std::abs(io[c][s]) < kBrokenLevel))
                     io[c][s] = 0.0f;
+        bool sendsSilent = true; // what the voices send into FX 2, FX 3 and Direct, likewise
+        for (int d = 0; d < kFxBuses; ++d) {
+            sendLive_[d] = sends && sends[2 * d];
+            if (!sendLive_[d])
+                continue;
+            for (int c = 0; c < 2; ++c) {
+                const float *from = sends[2 * d + c] + done;
+                float *to = sendIn_[d][c].data();
+                for (uint32_t s = 0; s < n; ++s) {
+                    to[s] = std::abs(from[s]) < kBrokenLevel ? from[s] : 0.0f;
+                    sendsSilent = sendsSilent && to[s] == 0.0f;
+                }
+            }
+        }
         // Silence, with nothing left ringing and nothing on its way: it would come out as silence, so it does without
         // the effects' work (a host that keeps processing a quiet instance, as VST3 hosts do, pays nothing for them).
-        if (idleChunk(io, n, p)) {
+        if (sendsSilent && idleChunk(io, n, p)) {
             idleSweeps(n, p, tempo);
             idleAnalyzers(n);
             measurePorts(n, true);
             continue;
         }
+        graphRests_ = -1; // what runs may move it
 #ifdef __EMSCRIPTEN__
         // WebAssembly can't flush denormals to zero as the plugin's process() does, and tails decaying into them
         // cost many times the CPU. A signal far below hearing (-300 dB) keeps every state above them: a pulse every
@@ -213,6 +243,10 @@ void Effects::process(float *left, float *right, uint32_t frames, const ParamVal
         for (uint32_t s = 0; s < n && keep == 0; ++s)
             if (std::abs(io[0][s]) > 1e-6f || std::abs(io[1][s]) > 1e-6f)
                 keep = static_cast<int64_t>(0.05 * sampleRate_); // filter and DC blocker tails
+        for (int d = 0; d < kFxBuses && keep == 0 && !sendsSilent; ++d)
+            for (uint32_t s = 0; s < n && sendLive_[d] && keep == 0; ++s)
+                if (std::abs(sendIn_[d][0][s]) > 1e-6f || std::abs(sendIn_[d][1][s]) > 1e-6f)
+                    keep = static_cast<int64_t>(0.05 * sampleRate_);
 
         processGraph(io, n, p, tempo, pitch, keep);
         measurePorts(n);
@@ -256,6 +290,7 @@ void Effects::process(float *left, float *right, uint32_t frames, const ParamVal
             clearGraph();
         }
     }
+    directFresh_ = false;
 }
 
 bool Effects::hearsEffect() const {
@@ -265,14 +300,20 @@ bool Effects::hearsEffect() const {
     return false;
 }
 
-bool Effects::idleChunk(const float *const *io, uint32_t n, const ParamValues &p) const {
+bool Effects::idleChunk(const float *const *io, uint32_t n, const ParamValues &p) {
     if (tail_ > 0 || flushing_ || rewiring_ || duck_ < 1.0)
         return false;
     for (uint32_t s = 0; s < n; ++s)
         if (io[0][s] != 0.0f || io[1][s] != 0.0f)
             return false;
+    if (graphRests_ < 0)
+        graphRests_ = graphRests(p) ? 1 : 0;
+    return graphRests_ == 1;
+}
+
+bool Effects::graphRests(const ParamValues &p) const {
     auto wiresSettled = [&](int node) {
-        for (int input = 0; input < fxInputCount(node); ++input) {
+        for (int input = 0; input < fxWireCount(node); ++input) {
             const Wire &w = wires_[node][input];
             const int set = wirePort(node, input, p);
             if (w.now.port != set || w.was.port >= 0 || (set >= 0 && w.now.pad != pads_[node][input]) ||
@@ -285,14 +326,17 @@ bool Effects::idleChunk(const float *const *io, uint32_t n, const ParamValues &p
         const int node = graphOrder_[i];
         if (frozen_[node] || !wiresSettled(node))
             return false;
-        if (node < kFxSlots) { // fully in while on, fully out while off, as runSlot() takes it
+        if (const int bus = fxNodeBusOut(node); bus >= 0) {
+            if (!busGainsSettled(bus, p))
+                return false;
+        } else if (node < kFxSlots) { // fully in while on, fully out while off, as runSlot() takes it
             const Slot &fx = slots_[node];
             const FxType type = fxType(p[paramIndex(node, FxParam::Type)]);
             const FxType running = fx.running != type && fx.fade <= 0.0 ? type : fx.running;
             const bool on = running == type && type != FxType::None && p[paramIndex(node, FxParam::Enabled)] >= 0.5;
             if (on ? fx.fade < 1.0 : fx.fade > 0.0)
                 return false;
-        } else if (fxNodeSum(node) < 0) { // a split at its slope
+        } else if (fxNodeSplit(node)) { // a split at its slope
             const int split = node - kFxSlots;
             const Split &sp = splits_[split];
             const bool three = std::lround(p[paramIndex(split, SplitParam::Bands)]) >= kFxBands;
@@ -302,7 +346,7 @@ bool Effects::idleChunk(const float *const *io, uint32_t n, const ParamValues &p
                 return false;
         }
     }
-    return wiresSettled(kFxOutNode);
+    return wiresSettled(kFxMasterNode);
 }
 
 void Effects::idleSweeps(uint32_t n, const ParamValues &p, double tempo) {
@@ -454,34 +498,26 @@ void Effects::runSlot(int slot, float *const *io, uint32_t n, const ParamValues 
 }
 
 bool Effects::nodeWanted(int node, const ParamValues &p) const {
-    if (node == kFxOutNode)
-        return true;
     if (node < kFxSlots) // an effect fading out still runs
         return fxType(p[paramIndex(node, FxParam::Type)]) != FxType::None || slots_[node].fade > 0.0;
-    if (const int sum = fxNodeSum(node); sum >= 0)
-        return p[paramIndex(sum, SumParam::Used)] >= 0.5;
-    return p[paramIndex(node - kFxSlots, SplitParam::Used)] >= 0.5;
+    return fxNodeSet([&p](int i) { return p[i]; }, node);
 }
 
 int Effects::wirePort(int node, int input, const ParamValues &p) const {
-    const int port = fxPortOf(p[fxInputIndex(node, input, FxInputField::From)]);
-    if (port < 0)
+    const int port = fxWireFrom([&p](int i) { return p[i]; }, node, input);
+    if (port < 0 || (port == fxVoicePort(kFxBuses) && !directLive_))
         return -1;
-    const int from = fxPortNode(port); // none for the input, which is always there
+    const int from = fxPortNode(port); // none for what the voices put in, which is always there
     return from < 0 || nodeWanted(from, p) ? port : -1;
 }
 
 double Effects::wireTarget(int node, int input, const ParamValues &p) const {
-    const double set = p[fxInputIndex(node, input, FxInputField::Level)];
-    const int sum = fxNodeSum(node);
-    const double gain = sum >= 0 ? sumLevelGain(set) * sumSoloGain(sum, input, [&p](int i) { return p[i]; })
-                                 : set; // a sum's in dB, and soloed as a join
-    return std::isfinite(gain) ? std::clamp(gain, 0.0, 1.0) : 0.0;
+    return fxWireGain([&p](int i) { return p[i]; }, node, input);
 }
 
 void Effects::setWires(int node, const ParamValues &p) {
     orderStale_ = true;
-    for (int input = 0; input < fxInputCount(node); ++input) {
+    for (int input = 0; input < fxWireCount(node); ++input) {
         const int port = wirePort(node, input, p);
         Wire &w = wires_[node][input];
         dropEnd(w.was);
@@ -657,6 +693,10 @@ bool Effects::graphParamsChanged(const ParamValues &p) {
         take(p[paramIndex(split, SplitParam::Used)]);
     for (int sum = 0; sum < kFxSums; ++sum)
         take(p[paramIndex(sum, SumParam::Used)]);
+    for (int bus = 0; bus < kFxBuses; ++bus) {
+        take(p[paramIndex(bus, BusParam::Used)]);
+        take(p[paramIndex(bus, BusParam::On)]);
+    }
     return changed;
 }
 
@@ -672,12 +712,12 @@ bool Effects::loopsAsSet(const ParamValues &p) const {
         state[start] = 1;
         while (depth > 0) {
             auto &[node, input] = stack[depth - 1];
-            if (input >= fxInputCount(node)) {
+            if (input >= fxWireCount(node)) {
                 state[node] = 2;
                 --depth;
                 continue;
             }
-            const int port = fxPortOf(p[fxInputIndex(node, input++, FxInputField::From)]);
+            const int port = fxWireFrom([&p](int i) { return p[i]; }, node, input++);
             const int from = port >= 0 ? fxPortNode(port) : -1;
             if (from < 0 || !nodeWanted(from, p))
                 continue;
@@ -693,6 +733,7 @@ bool Effects::loopsAsSet(const ParamValues &p) const {
 }
 
 void Effects::orderGraph(const ParamValues &p, bool asSet) {
+    graphRests_ = -1;
     // Back from OUT along the wires into each node, as set or still fading, depth first: each node runs after what
     // goes into it, but where a wire closes a loop, which reads the chunk before. A wire as set comes from a node only
     // while that node is in the graph (see nodeWanted()); one still fading out keeps the node it fades out of running,
@@ -709,16 +750,16 @@ void Effects::orderGraph(const ParamValues &p, bool asSet) {
     std::array<uint8_t, kFxNodes> state{}; // 0 not reached, 1 on the way, 2 done
     looped_ = false;
     std::array<bool, kFxNodes> readAsSet{};
-    readAsSet[kFxOutNode] = true;
+    readAsSet[kFxMasterNode] = true;
     graphOrderCount_ = 0;
     // A node, and the next of its wires' ends to look along: input * 3, then the end as set, now and was.
     std::array<std::pair<int, int>, kFxNodes> stack;
     int depth = 0;
-    stack[depth++] = {kFxOutNode, 0};
-    state[kFxOutNode] = 1;
+    stack[depth++] = {kFxMasterNode, 0};
+    state[kFxMasterNode] = 1;
     while (depth > 0) {
         auto &[node, next] = stack[depth - 1];
-        const int ends = fxInputCount(node) * 3;
+        const int ends = fxWireCount(node) * 3;
         int deeper = -1;
         while (next < ends && deeper < 0) {
             const int input = next / 3, end = next % 3;
@@ -728,7 +769,7 @@ void Effects::orderGraph(const ParamValues &p, bool asSet) {
             const bool fading = end > 0;
             if (!fading) {
                 if (asSet && wants(node))
-                    port = fxPortOf(p[fxInputIndex(node, input, FxInputField::From)]);
+                    port = fxWireFrom([&p](int i) { return p[i]; }, node, input);
             } else if (const WireEnd &e = end == 1 ? w.now : w.was; e.fade > 0.0) {
                 port = e.port;
             }
@@ -748,7 +789,7 @@ void Effects::orderGraph(const ParamValues &p, bool asSet) {
             continue;
         }
         state[node] = 2;
-        if (node != kFxOutNode)
+        if (node != kFxMasterNode)
             graphOrder_[graphOrderCount_++] = node;
         --depth;
     }
@@ -779,6 +820,8 @@ void Effects::orderGraph(const ParamValues &p, bool asSet) {
                 idleSlot(node);
             else if (fxNodeSplit(node))
                 splits_[node - kFxSlots].running = false;
+            else if (fxNodeBusOut(node) >= 0) // its gains taken up at once as it comes back
+                busGain_[fxNodeBusOut(node)].fill(-1.0);
         }
         ranBefore_[node] = runs;
     }
@@ -788,14 +831,22 @@ bool Effects::portOut(int port, const float *(&out)[2]) const {
     const std::array<std::array<float, kChunk>, 2> *from = nullptr;
     if (port == kFxPortIn) {
         from = &input_;
+    } else if (const int dest = fxPortVoice(port); dest > 0) {
+        if (!sendLive_[dest - 1])
+            return false;
+        from = &sendIn_[dest - 1];
     } else if (const int node = port >= 0 ? fxPortNode(port) : -1; node < 0 || !running_[node]) {
         return false;
     } else if (const int slot = fxPortSlot(port); slot >= 0) {
         from = &slotOut_[slot];
     } else if (const int sum = fxPortSum(port); sum >= 0) {
         from = &sumOut_[sum];
+    } else if (const int split = fxPortSplit(port); split >= 0) {
+        from = &bandOut_[split][fxPortBand(port)];
+    } else if (const int bus = fxNodeBusOut(node); bus >= 0) {
+        from = &busOut_[bus];
     } else {
-        from = &bandOut_[fxPortSplit(port)][fxPortBand(port)];
+        from = &busIn_[fxNodeBusIn(node) - 1];
     }
     out[0] = (*from)[0].data();
     out[1] = (*from)[1].data();
@@ -807,6 +858,8 @@ void Effects::mixInputs(int node, float (*mix)[kChunk], uint32_t n, const ParamV
         std::fill_n(mix[c], n, 0.0f);
     const double fadeStep = 1.0 / (0.005 * sampleRate_);
     float padded[2][kChunk]; // what an end with a pad reads, through it
+    // The output's first wire heard, whole, goes out as it comes (FX 1 alone, as the output was before the buses).
+    bool untouched = node == kFxMasterNode;
     // One end of a wire into the mix, its level gliding to `target` across the chunk (or, in a chunk shorter than the
     // shortest ramp, that far toward it) as it fades toward `fadeTo` along a raised cosine over 5 ms, as a
     // parametric EQ band switched does.
@@ -836,7 +889,10 @@ void Effects::mixInputs(int node, float (*mix)[kChunk], uint32_t n, const ParamV
         const double step = rampStep(e.level, target, n, rampShortest_);
         const double end = rampEnds(e.level, target, n, rampShortest_) ? target : e.level + step * n;
         double level = e.level, fade = e.fade;
-        if (fade >= 1.0 && fadeTo >= 1.0) { // in: only its level moves
+        if (fade >= 1.0 && fadeTo >= 1.0 && heard && untouched && level == 1.0 && step == 0.0) {
+            std::copy_n(from[0], n, mix[0]);
+            std::copy_n(from[1], n, mix[1]);
+        } else if (fade >= 1.0 && fadeTo >= 1.0) { // in: only its level moves
             for (uint32_t s = 0; s < n && heard; ++s) {
                 level += step;
                 mix[0][s] += static_cast<float>(from[0][s] * level);
@@ -853,11 +909,12 @@ void Effects::mixInputs(int node, float (*mix)[kChunk], uint32_t n, const ParamV
                 mix[1][s] += static_cast<float>(from[1][s] * gain);
             }
         }
+        untouched = untouched && !heard;
         e.level = end;
         orderStale_ = orderStale_ || fade != e.fade; // a fading end keeps what it comes from running
         e.fade = fade;
     };
-    for (int input = 0; input < fxInputCount(node); ++input) {
+    for (int input = 0; input < fxWireCount(node); ++input) {
         Wire &w = wires_[node][input];
         if (frozen) { // as it was, until what reads it has faded out
             add(w.now, std::max(w.now.level, 0.0), w.now.fade);
@@ -875,7 +932,9 @@ void Effects::mixInputs(int node, float (*mix)[kChunk], uint32_t n, const ParamV
         if (set != w.now.port || pad != w.now.pad || unpadded) {
             orderStale_ = true;
             if (w.now.fade <= 0.0) {
-                setEnd(w.now, set, -1.0, 0.0, pad);
+                // Direct coming in was silent: in at once, as the voices' first send is heard whole.
+                const bool fresh = directFresh_ && set == fxVoicePort(kFxBuses);
+                setEnd(w.now, set, -1.0, fresh ? 1.0 : 0.0, pad);
             } else if (w.was.fade <= 0.0) {
                 dropEnd(w.was);
                 w.was = w.now;
@@ -1024,13 +1083,54 @@ void Effects::processGraph(float *const *io, uint32_t n, const ParamValues &p, d
         } else if (const int sum = fxNodeSum(node); sum >= 0) { // what goes in, as it is
             std::copy_n(mix[0], n, sumOut_[sum][0].data());
             std::copy_n(mix[1], n, sumOut_[sum][1].data());
-        } else {
+        } else if (fxNodeSplit(node)) {
             runSplit(node - kFxSlots, n, p, mix);
+        } else if (const int bus = fxNodeBusOut(node); bus >= 0) {
+            runBusOut(bus, mix, n, p);
+        } else { // what goes into FX 2 or FX 3, as it is
+            const int into = fxNodeBusIn(node) - 1;
+            std::copy_n(mix[0], n, busIn_[into][0].data());
+            std::copy_n(mix[1], n, busIn_[into][1].data());
         }
     }
-    mixInputs(kFxOutNode, mix, n, p, rewiring_); // as it was, while it ducks out to rewire
+    mixInputs(kFxMasterNode, mix, n, p, rewiring_); // as it was, while it ducks out to rewire
     std::copy_n(mix[0], n, io[0]);
     std::copy_n(mix[1], n, io[1]);
+}
+
+void Effects::runBusOut(int bus, const float (*mix)[kChunk], uint32_t n, const ParamValues &p) {
+    // At its level and pan, each side's gain gliding to where they put it across the chunk, as a wire's does. Whole
+    // at both (as FX 1 is to begin with), it goes out as it came.
+    const double level = p[paramIndex(bus, BusParam::Level)];
+    const std::array<double, 2> pan = busPanGains(p[paramIndex(bus, BusParam::Pan)]);
+    for (int c = 0; c < 2; ++c) {
+        const double target = (std::isfinite(level) ? std::clamp(level, 0.0, 1.0) : 0.0) * pan[c];
+        double &gain = busGain_[bus][c];
+        if (gain < 0.0)
+            gain = target;
+        float *out = busOut_[bus][c].data();
+        if (gain == 1.0 && target == 1.0) {
+            std::copy_n(mix[c], n, out);
+            continue;
+        }
+        const double step = rampStep(gain, target, n, rampShortest_);
+        const double end = rampEnds(gain, target, n, rampShortest_) ? target : gain + step * n;
+        double g = gain;
+        for (uint32_t s = 0; s < n; ++s) {
+            g += step;
+            out[s] = static_cast<float>(mix[c][s] * g);
+        }
+        gain = end;
+    }
+}
+
+bool Effects::busGainsSettled(int bus, const ParamValues &p) const {
+    const double level = p[paramIndex(bus, BusParam::Level)];
+    const std::array<double, 2> pan = busPanGains(p[paramIndex(bus, BusParam::Pan)]);
+    for (int c = 0; c < 2; ++c)
+        if (busGain_[bus][c] >= 0.0 && busGain_[bus][c] != (std::isfinite(level) ? std::clamp(level, 0.0, 1.0) : 0.0) * pan[c])
+            return false;
+    return true;
 }
 
 void Effects::measurePorts(uint32_t n, bool silent) {
@@ -1049,18 +1149,27 @@ void Effects::measurePorts(uint32_t n, bool silent) {
                 most = std::max(most, std::abs(side[s]));
         return most;
     };
-    if (!silent)
+    if (!silent) {
         peak[kFxPortIn] = peakOf(input_);
+        for (int d = 1; d <= kFxBuses; ++d)
+            if (sendLive_[d - 1])
+                peak[fxVoicePort(d)] = peakOf(sendIn_[d - 1]);
+    }
     for (int i = 0; i < graphOrderCount_ && !silent; ++i) {
         const int node = graphOrder_[i];
         if (node < kFxSlots) {
             peak[fxSlotPort(node)] = peakOf(slotOut_[node]);
         } else if (const int sum = fxNodeSum(node); sum >= 0) {
             peak[fxSumPort(sum)] = peakOf(sumOut_[sum]);
-        } else {
+        } else if (fxNodeSplit(node)) {
             const int split = node - kFxSlots;
             for (int band = 0; band < kFxBands; ++band)
                 peak[fxBandPort(split, band)] = peakOf(bandOut_[split][band]);
+        } else if (const int bus = fxNodeBusOut(node); bus >= 0) {
+            peak[fxBusOutPort(bus)] = peakOf(busOut_[bus]);
+        } else {
+            const int into = fxNodeBusIn(node);
+            peak[fxBusInPort(into)] = peakOf(busIn_[into - 1]);
         }
     }
     const float fall = static_cast<float>(std::pow(10.0, -kPortFallDb * n / sampleRate_ / 20.0));
@@ -1069,10 +1178,19 @@ void Effects::measurePorts(uint32_t n, bool silent) {
 }
 
 void Effects::clearGraph() {
+    graphRests_ = -1;
     orderStale_ = true;
     for (auto &out : sumOut_)
         for (auto &side : out)
             side.fill(0.0f);
+    for (auto &out : busIn_)
+        for (auto &side : out)
+            side.fill(0.0f);
+    for (auto &out : busOut_)
+        for (auto &side : out)
+            side.fill(0.0f);
+    for (auto &gains : busGain_)
+        gains.fill(-1.0);
     for (auto &out : slotOut_)
         for (auto &side : out)
             side.fill(0.0f);
