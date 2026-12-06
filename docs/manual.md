@@ -78,26 +78,32 @@ Each note you play gets a **voice**. Inside a voice:
          │                     │                     │
          └─────────────────────┼─────────────────────┘
                                ▼
-                              OUT
+              Sends into FX 1, FX 2, FX 3 or Direct
                                │
   All voices summed ───────────┘
                                ▼
-                 Effects (up to 32, with splits)
-                               ▼
-                       Volume ──► output
+      FX 1 ───► FX 2 ───► FX 3          Direct
+        │         │         │             │
+        └─────────┴────┬────┴─────────────┘
+                       ▼
+                      OUT
+                       ▼
+               Volume ──► output
 ```
 
-- **Operators** are the oscillators. An operator that is sent to the output is a *carrier*; one that only
-  modulates another operator is a *modulator*. Any operator can be both.
+- **Operators** are the oscillators. An operator that is sent out (into an effects bus or straight to the output)
+  is a *carrier*; one that only modulates another operator is a *modulator*. Any operator can be both.
 - **Routes** connect the nodes of a voice: an operator into another operator (FM), into a filter or a shaper, and
-  any of these to **OUT**. Filters and shapers can also modulate operators and feed each other.
-- **OUT** collects what every node sends to the output. All voices are then summed and pass through the
-  **effects**, which are shared by all voices, and finally the **Volume** control.
+  any of these into an effects bus or straight to **OUT**. Filters and shapers can also modulate operators and feed
+  each other.
+- **Effects buses**: the sends of all voices are summed into three buses, **FX 1**, **FX 2** and **FX 3**, which
+  are shared by all voices. Each bus runs its own effects (up to 32 in all) and goes to OUT, into a later bus, or
+  both. **Direct** sends skip the effects. Finally, everything passes through the **Volume** control.
 
 ### What a new instance contains
 
-A new instance starts with a simple patch: only operator A is switched on, playing a sine at the note's pitch,
-straight to the output. The other operators are off, both filters and both shapers are off, there are no modulation
+A new instance starts with a simple patch: only operator A is switched on, playing a sine at the note's pitch into
+FX 1, which has no effects yet and goes to the output. The other operators are off, both filters and both shapers are off, there are no modulation
 sources and no effects. Building a patch means switching nodes on, connecting them and adding sources and effects.
 
 ### Modulation in brief
@@ -403,8 +409,9 @@ The operator's feedback comes last. Its two buttons set the [feedback mode](#fee
 Classic.
 
 **Outputs** has one row for every node the operator is routed into, set the same way. A route into a filter or a
-shaper has no mode, so its row shows the node's name instead of the buttons. The last row is the operator's line to
-**OUT**: its depth is how loud the operator goes out.
+shaper has no mode, so its row shows the node's name instead of the buttons. The last rows are the operator's sends
+into the effects buses and its line to **OUT**: their depths are how loud the operator goes into each bus and
+straight out.
 
 While you drag a modulation source's handle, hold it over one of these tabs for half a second to open it and drop
 the handle on its controls.
@@ -529,6 +536,9 @@ that are on, or as a grid, which lists every node.
 - Each node is outlined in its own color: fully while it reaches the output, faintly while it doesn't.
 - **OUT** is the disc at the right. It glows with the level of what the nodes send to the output. Sounding nodes
   glow too, as brightly as they sound.
+- The **effects buses** are hexagons, each in its own color, showing the icons of their first effects. **FX 1** sits
+  left of OUT. **FX 2** and **FX 3** appear once something is sent into them; until then they wait as dashed ghosts
+  below OUT, and a click on one brings it in.
 - A switched-off node that is still connected stays in its place, dimmed, with its connections. Right-click it
   and choose **Switch on**, or **Hide** to move it below OUT with the other switched-off nodes. Removing its last
   connection hides it too.
@@ -538,10 +548,15 @@ that are on, or as a grid, which lists every node.
 
 - an operator, to modulate it;
 - a filter or shaper, to send into it;
-- **OUT**, to send it to the output;
+- an effects bus, to send it through that bus's effects;
+- **OUT**, to send it straight to the output, past the effects (**Direct**);
 - the node itself, for feedback.
 
-Dragging from inside a node moves it; a click selects it.
+A bus connects the same way: drag from its edge onto a later bus (FX 1 into FX 2 or FX 3, FX 2 into FX 3) or onto
+OUT. Each bus goes to OUT at 100 % when it comes into use.
+
+Dragging from inside a node moves it; a click selects it. A click on a bus shows its page in the inspector; a
+double-click shows its effects in the FX view.
 
 **Moving connections**:
 
@@ -571,7 +586,8 @@ together with its modulation.
   its original curve. Lines to OUT can be bent the same way.
 
 **Switching nodes on and off**: use the inspector's tabs, the power button at a node's upper right (visible under
-the mouse; it also switches a dimmed node back on), or the node's right-click menu.
+the mouse; it also switches a dimmed node back on), or the node's right-click menu. A switched-off bus passes its
+input on unchanged, as if it had no effects.
 
 A modulated wire swells and thins with its modulation while notes play.
 
@@ -602,17 +618,22 @@ use the buttons on the feedback's row in the operator's I/O tab:
 
 ### The matrix
 
-The **Matrix** view is a grid: each row is a source (operator, filter or shaper) and each column a destination (the
-six operators, F1, F2, S1, S2 and OUT). The diagonal is each node's feedback.
+The **Matrix** view is a grid: each row is a source (operator, filter or shaper) and each column a destination. It
+has three parts:
+
+- the **node grid**: the six operators, F1, F2, S1 and S2. The diagonal is each node's feedback;
+- the **outputs**, after a thin line: FX 1, FX 2, FX 3 and OUT, each row's sends into the effects buses and straight
+  out, in the color of where they go;
+- the **buses**, at the right: the routes from each bus into a later bus and to OUT.
 
 - Drag a cell up or down to set its amount.
 - Double-click a cell to switch the route on or off (feedback starts at 25 %).
 - Ctrl+click a cell to type an amount.
 - Right-click a cell for its route mode.
 
-Rows and columns of switched-off nodes are greyed out; editing a cell switches on the nodes it joins. Clicking a
-row's or column's name shows that node in the inspector, switching it on if needed (a node shown dimmed in the
-graph stays off).
+Rows and columns of switched-off nodes, and of buses not in use, are greyed out; editing a cell switches on the
+nodes it joins and brings in a bus it sends into. Clicking a row's or column's name shows that node in the
+inspector, switching it on if needed (a node shown dimmed in the graph stays off); a bus's name shows its page.
 
 ### Algorithms
 
@@ -632,7 +653,8 @@ Clicking an algorithm, as one undo step:
 - switches on the operators it uses and switches the others off (their settings are kept);
 - keeps routes that it shares with your patch, adds its other routes at 50 % (feedback at 25 %) and removes routes
   among its operators that it doesn't use;
-- sends its carriers to the output (new carriers at a balanced level) and takes the modulators off it;
+- sends its carriers out (new carriers into FX 1, at a balanced level) and takes the modulators off the buses and
+  the output;
 - lays out the operators in the graph.
 
 Filters, shapers, their routes and every operator's own sound (wave, ratio, envelope, unison) stay as they are.
@@ -650,7 +672,8 @@ route something into it, and route it to OUT.
 - Filters can feed the shapers.
 - A filter's output can **modulate operators**, just like an operator. Noise through a band-pass into a carrier,
   for example, adds a narrow band of grit.
-- A filter that only modulates doesn't need to be routed to OUT.
+- A filter is heard once it is sent into an effects bus or straight to OUT, as an operator is. A filter that only
+  modulates doesn't need to be routed out.
 
 ### Filter types
 
@@ -717,7 +740,7 @@ effect.
 - Any operator, filter or shaper can feed a shaper, and a shaper can feed itself.
 - A shaper can feed the filters, to distort a sound before or after a filter.
 - A shaper can **modulate operators**, so a modulator can be folded or squared off before it reaches its carrier.
-- Its **To Out** level, set by the label on its line to OUT, sends it to the output (0 by default).
+- It is heard once it is sent into an effects bus or straight to OUT, as an operator is (each send 0 by default).
 
 ### Shaper controls
 
@@ -1074,12 +1097,35 @@ curves, the Note and Velocity curves and the sequencer's curve lanes. A pasted s
 
 ## 11. Effects
 
-Everything the voices send to the output runs through the effects: up to 32 of them, in a chain that can be split
-into frequency bands. Effects are shared by all voices. A new instance has none.
+Everything the voices send into the effects buses runs through the effects: up to 32 of them in all, each bus a chain
+that can be split into frequency bands. Effects are shared by all voices. A new instance has none.
+
+### Effects buses
+
+There are three buses, **FX 1**, **FX 2** and **FX 3**. Each has its own chain of effects. Use them to give parts of
+a sound different effects: for example, a pad into FX 1's chorus, its pluck into FX 2's delay, and FX 2 on into
+FX 3's reverb.
+
+- **Sends**: every operator, filter and shaper has a send into each bus and a **Direct** send that skips the
+  effects. Set them in the routing graph, the matrix or the operator's I/O tab.
+- **Bus outputs**: each bus goes to OUT, into a later bus, or both, each at its own level.
+- **FX 2 and FX 3** come into use when you send something into them, click their ghost in the routing graph or
+  their tab in the FX view. A bus with nothing going in and no effects goes out of use again.
+- **Bus page**: click a bus in the routing graph to show its page in the inspector:
+  - **FX 1 | FX 2 | FX 3** at the top picks the bus;
+  - the button next to the power switch shows the bus in the FX view;
+  - the power switch turns the bus off: it then passes its input on unchanged;
+  - **Level** and **Pan** set its output, next to a meter;
+  - below them are what goes into the bus, its **effects** (click one to show it in the FX view, or use its power
+    switch), **+ Effect**, and where the bus goes.
+
+Patches made before the buses existed use FX 1 alone and sound as they did.
 
 ### The FX view
 
-The **FX** tab shows the effects as a **row of cards**, left to right in processing order.
+The **FX** tab shows one bus's effects as a **row of cards**, left to right in processing order. The **FX 1 | FX 2 |
+FX 3** tabs on its title row pick the bus. Each tab shows a dot in the bus's color (hollow while the bus is not in
+use) and how many effects it holds. Adding, moving and removing effects work on the bus shown.
 
 ![FX chain](fx-chain.png)
 
@@ -1087,7 +1133,7 @@ The **FX** tab shows the effects as a **row of cards**, left to right in process
 
 - **+ Effect** at the top left opens the list of effect types, grouped as DRIVE, EQ & FILTER, DYNAMICS, SPACE,
   MODULATION, STEREO & PHASE and SPLIT. The new effect goes at the end. A count shows how many of the 32 effects
-  are used.
+  are used, on all buses together.
 - The dashed **Add Effect** card after the last effect opens the same list.
 - The **arrow** before each card turns into a **+** under the mouse; click it to insert an effect there.
 
@@ -1102,7 +1148,7 @@ touchscreen, always). The display reflects modulation as it happens.
 - **Right-click** the title for Duplicate, Reset, Remove, and effect-specific items (OTT for the 3-band dynamics,
   Oversampling for the amp, Move to Low/Mid/High for an effect on a split's band).
 
-The **bin** at the top right removes every effect, after asking.
+The **bin** at the top right removes every effect of the bus shown, after asking.
 
 ### Splits
 
@@ -1134,7 +1180,7 @@ Both views show the same chain.
 
 ![FX graph](fx-graph.png)
 
-- The chain runs from **IN** on the left to **OUT** on the right. Effects are boxes in their colors; splits and
+- The bus's chain runs from **IN** on the left to **OUT** on the right. Effects are boxes in their colors; splits and
   joins are boxes split into their bands' colors, with the high band above the main chain, the low band below and a
   middle band on it.
 - Click a node to show its card. A split's and a join's node both show the split's controls.
@@ -1884,7 +1930,8 @@ In hosts that show CLAP remote control pages (such as Bitwig Studio), FMVibe off
 
 | Section | Pages |
 | --- | --- |
-| Mix | Macros (shown first), Global, Play, Outputs |
+| Mix | Macros (shown first), Global, Play, Outputs (the sends into FX 1); after the Matrix pages, Into FX 2 and Into FX 3 (while each bus is in use) and Into OUT |
+| FX Buses | FX 1, and FX 2 and FX 3 while in use: power, level, pan and where the bus goes |
 | Operators | Op A … Op F: wave, ratio (a wavetable's Position, a sample's Start), pitch (Freq and Mult when fixed), detune and envelope |
 | Filters | Filter 1 and 2; the filter links |
 | Shapers | Shaper 1 and 2 |
@@ -1957,6 +2004,8 @@ the main CPU costs.
 | Double-click a wire | Reset its bend |
 | Drag a label | Set the route's depth |
 | Double-click a label | Remove the route |
+| Click a bus | Show its page |
+| Double-click a bus | Show its effects in the FX view |
 
 ### Modulation
 

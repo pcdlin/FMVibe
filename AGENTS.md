@@ -81,7 +81,8 @@ the plain CMake commands and installing into a host are in the [README](README.m
   notes, checking:
   - hosts given the params they automate and see and the slots' depths and Amounts, and not the effects, the
     sources' own fields, the slots' wiring or the editor's drawn shapes (whose values still read back by id); no
-    effect getting a remote-control page, a page per source, and the pages pointing only at params hosts are given;
+    effect getting a remote-control page, a page per source, a page for each effects bus in use and for what goes into
+    it (FX 2's and FX 3's while in use) and straight out, and the pages pointing only at params hosts are given;
   - sound comes out and `NOTE_END` arrives after the release;
   - voice stealing and choke, and a reset ending the notes playing, their ends reported in the next block;
   - per-voice host modulation, and a mod-envelope slot driving its target, and running its release out after
@@ -579,6 +580,12 @@ the plain CMake commands and installing into a host are in the [README](README.m
     beside the input (a pad of nine paths), a shaper at 4x and at 8x beside the input, and a flanger through zero
     beside it at its shortest and longest Delay and switched off (as late each time), each flat within 0.05 dB from
     20 Hz to 18 kHz (the paths meeting in step) and as late as fxlag.h works out, and nothing oversampled on time;
+  - the effects buses: a send into FX 2, FX 3 or straight out heard as FX 1 is, FX 2 and FX 3 only while in use; a
+    filter's and a shaper's send into FX 2 and straight out playing as their Out into FX 1, swung by an operator at
+    audio rate too; a bus's effects hearing only what goes into the bus, and a bus switched off passing it on; a bus's
+    Level and Pan setting how it goes out, and FX 1 going on into FX 2; Direct and the buses meeting FX 1 in step
+    around an effect running oversampled; and a send stepped gliding as Out does, and a bus switched off and on
+    crossfading as an effect does;
   - the effects' newer controls: the reverb's Low Cut and High Cut taking its tail's ends away and Diffusion at 0
     leaving its first echoes spikier, its tail's echoes apart for longer (filling in as it rises, smooth and its sides
     unalike) and a click into it still ringing out; the delay's Duck taking its echoes away under a loud sine and
@@ -826,6 +833,26 @@ the plain CMake commands and installing into a host are in the [README](README.m
     (read off the rendered pixels);
   - the matrix's cells keeping their width-to-height ratio, the mouse finding a cell across its width and not in the
     gap after it, and the cells and legend staying inside the panel (read off the rendered pixels);
+  - the matrix's outputs and buses: the node grid's cells as large as before, the outputs' narrower after them, A's
+    FX 1 cell filled in FX 1's color and its empty FX 2 cell not (read off the rendered pixels); A's FX 2 cell
+    double-clicked sending A into FX 2 and taking FX 2 into use, one undo step; the staircase's FX 1 → FX 2 cell
+    sending FX 1 on into FX 2 and its FX 2 → OUT cell dragged setting FX 2's Out; FX 3's name showing its page and
+    taking it into use; and Ctrl+Click typing a send;
+  - a node's sends and the buses' wires: A's edge dragged onto FX 2's ghost, ringed while held there (read off the
+    rendered pixels), sending A into FX 2, which comes into use, out to OUT and placed clear of the nodes, one undo
+    step, the send drawn straight; its arrowhead onto FX 3's ghost moving it there, FX 2 docked again, and onto OUT
+    making it A's Direct send, FX 3 docked; FX 1's edge onto FX 2's ghost sending FX 1 into FX 2, and that wire's
+    arrowhead let go of in empty space taking it away, FX 2 docked again;
+  - a bus's page: a click on FX 1's node showing it, FX 1 lit on its title row (read off the rendered pixels); FX 2
+    picked there taking it into use and showing its page, undoably; its power switch, Level and Pan, each undoable;
+    A's send into it listed, its label setting it and its name showing A's page; + Effect opening the FX view on
+    FX 2 with its list of effects, the effect going on FX 2's line alone; that effect's row switching it off by its
+    power switch and showing it in the FX view by a click; OUT and the later buses in use listed, their labels
+    setting its sends; and its node double-clicked showing it in the FX view;
+  - the FX view's bus tabs: FX 1's shown to begin with, a line under it in its color (read off the rendered pixels);
+    FX 2's taking it into use and showing its empty line, one undo step; + EFFECT putting an effect on FX 2's line
+    alone; FX 1's tab showing its line again, the graph's inspector showing FX 1's effect; and the bin on FX 2
+    removing its effects alone with the modulation of their knobs, undoably, FX 1's staying;
   - the dot on a filter's and a shaper's tab while it is switched on, the output meter and its clip light, and the
     output scope beside it, empty with nothing captured and drawing a span at its peak (read off the rendered
     pixels), its height easing down to a quieter span, and its spans too small to draw painting nothing again;
@@ -1799,11 +1826,13 @@ itself.
   the operators' room, and past it the Rate/Level envelope's EnvRate1 to EnvRate4, EnvLevel1 to EnvLevel4 and
   EnvRateScale, then the DX7 level's EnvOut, a retired velocity sensitivity (EnvVel) and EnvAtten, 83000 + 20·op
   (EnvMode is 0 ADSR, 1 Curve, 2 Rates, `OpEnvMode`), then TablePos, Table, Sample, SampleStart, SampleRoot, LoopMode,
-  LoopStart, LoopEnd, LoopFade, SampleMode and SampleReverse, 38000 + 50·op (all as `ids::kSplitSections` has it); the
+  LoopStart, LoopEnd, LoopFade, SampleMode and SampleReverse, then BusSends (into FX 2 and FX 3) and Direct, 38000 +
+  50·op (all as `ids::kSplitSections` has it; its Out is its send into FX 1); the
   9th field, once Velocity, does nothing and is hidden, kept so the ids after it stay, as are the first two, once
   Coarse and Fine, since Ratio after Phase), matrix
   400 + 10·from + to, filter modulation
-  500 + 10·filter + to, shapers 600 + 50·shaper, filters 800 + 20·filter, filter links 900+, effect slots
+  500 + 10·filter + to, shapers 600 + 50·shaper (their BusSends and Direct 619 to 621 + 50·shaper), filters
+  800 + 20·filter (theirs 814 to 816 + 20·filter), filter links 900+, effect slots
   1400 + 80·slot (their fields past
   the 80th 12000 + 20·slot, past the 100th 25000 + 40·slot, past the 140th 36000 + 20·slot, and past the 160th
   36400 + 40·slot; the slots past the
@@ -1829,9 +1858,17 @@ itself.
   their room, so a source added later needs a range of its own), and every slot's curve 24000 + 20·source (by the
   sources' stored number likewise), and every slot's aux depth 49000 + 20·source (likewise); the effects graph's splits 34000 + 20·split, the wires into its
   slots and splits 34200 + 20·node (the slots, then the splits; a From and a Level an input) and the wires into its
-  output 35000+, its sums 35100 + 20·sum and the wires into them 35200 + 20·sum. A wire's From stores its port + 1
-  (0 = none): the input, then each slot's output, each split's bands, low to high, then each sum's output. The graph's
-  nodes are numbered the slots, the splits, the output, then the sums. The editor wires a line (see
+  output 35000+ (FX 1's end), its sums 35100 + 20·sum and the wires into them 35200 + 20·sum, the wires into FX 2's
+  and FX 3's ends 35300 + 100·(bus - 1), and the effects buses 37100 + 20·bus (`BusParam`: Used, hidden, which the
+  editor sets as FX 2 or FX 3 comes into use, then On, Level, Pan, a send into each bus, those into itself and the
+  buses before it hidden and doing nothing, and Out). A wire's From stores its port + 1
+  (0 = none): the input (what the voices send into FX 1), then each slot's output, each split's bands, low to high,
+  then each sum's output, then what the voices send into FX 2, into FX 3 and straight out (Direct), FX 2's and FX 3's
+  inputs (what the voices send into each, with what the buses before it send on) and the three buses' outputs (`fxVoicePort()`,
+  `fxBusInPort()`, `fxBusOutPort()`). The graph's
+  nodes are numbered the slots, the splits, the output (FX 1's end, `kFxOutNode`), then the sums, FX 2's and FX 3's
+  ends, their inputs and the master, which adds the buses' outputs and Direct and is the graph's root. The editor
+  wires a line on each bus (see
   `src/gui/fxgraphmodel.cpp`): a split's two bands are its low and high ones (Bands 2), and its join is the sum of its
   number, whose first two inputs take the high band and the low band. The effects always run as the graph: a chain
   is a line of it (the output's first wire comes from the input to begin with), and the FX view's row and graph are
@@ -1883,11 +1920,12 @@ itself.
   ("Mod 3 Rate"), since a name can't follow the type. A MIDI source takes CLAP MIDI events
   (controllers, channel and polyphonic aftertouch) and CLAP's pressure and brightness note expressions, as its Input
   picks.
-- Hosts are given 2,081 of the 52,610 params (`hostParamCount()`, `hostParamIndex()`, `hostListed()` in
-  `src/params.h`), 1,600 of them the slots' depths and Amounts. The editor's alone are those the table marks
+- Hosts are given 2,126 of the 52,696 params (`hostParamCount()`, `hostParamIndex()`, `hostListed()` in
+  `src/params.h`), 1,600 of them the slots' depths and Amounts, and the effects buses' On, Level, Pan and sends among
+  them. The editor's alone are those the table marks
   `CLAP_PARAM_IS_HIDDEN` (the drawn shapes and curves, the operators' drawn envelopes' fields, the patch's own tuning, the Custom waves' partials and counts, a Sample operator's
   root, loop, mode and reverse, the chain's retired order, the
-  feedback's route modes and the retired fields), the operators' Table and Sample (wiring, as a slot's target is), every slot's target, aux, curve and bypass, the effect slots'
+  feedback's route modes, a bus's Used and its sends into itself and the buses before it, and the retired fields), the operators' Table and Sample (wiring, as a slot's target is), every slot's target, aux, curve and bypass, the effect slots'
   fields, the effects graph (its splits, joins and wires), the source places' own fields (a place's slot
   depths are listed, whatever it holds) and the sequencer's root, scale, patterns' lengths and loops, notes, their bends and curves. Nothing hosts
   see changes with an effect's or a source's type: the CLAP and VST3 plugins hide none of their params. A macro's
@@ -1929,7 +1967,7 @@ itself.
   differently goes into the step already made since the last tag, if there is one (its comment in `src/state.cpp`
   and the checks that load a state from before it), rather than adding another. States saved by a build between two
   tags are not kept loading as they were: only released versions are.
-- The state blob holds `(id, value)` pairs with a version number (currently 19: version 1's Volume loads 12 dB
+- The state blob holds `(id, value)` pairs with a version number (currently 20: version 1's Volume loads 12 dB
   lower, since Volume now gives back the 12 dB the voices go into the effects with; before version 3, a state in
   poly loads Legato off, since it did nothing there then and acts there now; before version 4, a modulation's depth on an
   envelope's attack, decay or release loads scaled by `kMaxEnvNorm / (kMaxEnvNorm - kMinEnvNorm)`, since their
@@ -1972,7 +2010,11 @@ itself.
   full output level and no amp modulation, as it played but for a positive keyboard scaling on a Rate/Level envelope,
   which the chip's top now caps, and its operators' Unison Detune is stored 0 to 1 on a square curve, 50 cents at the
   middle and 25 to begin with (`unisonDetuneCents()`), an earlier state's, in cents, loading at the cents it held, 20
-  where it left it out, and a depth on it reaching as far from there),
+  where it left it out, and a depth on it reaching as far from there; version 20's effects run on three buses
+  (`kFxBuses`, `BusParam`), the graph as it was FX 1, and the operators, filters and shapers send into each and
+  straight out, their Out the send into FX 1, an earlier state sending into FX 1 alone, FX 1 going out whole, and
+  loading as saved, with no step: the version's rise has an earlier build refuse a state whose buses and sends it
+  would leave out),
   followed by the editor layout:
   node, filter and shaper positions, selected node, zoom, the routing view, a retired field (once whether the modulation panel was collapsed, which it no longer is),
   the order the sources show in, the routes kept at 0 %, the shape editor's grid, the macros' names, which
@@ -1988,8 +2030,11 @@ itself.
   the params (`readPresetInfo()`) and an older plugin, reading a longer layout than it knows, skips, then the
   source places past the first 16 (their order and folds), whether the SEQ view's roll bends notes (its Bend tool),
   and the names of the files the patch's own tuning came from (its scale's and its keyboard mapping's), undone with it,
-  then the nodes hidden from the routing graph while off (a bit each, which a dim node's Hide sets), and the wave each
-  operator's source list goes back to (`UiLayout::plainWave`).
+  then the nodes hidden from the routing graph while off (a bit each, which a dim node's Hide sets), the wave each
+  operator's source list goes back to (`UiLayout::plainWave`), and the effects buses' nodes in the routing graph
+  (`UiLayout::busX`, `busY`; below 0 not placed yet, which the editor places near `kBusHomeX`/`kBusHomeY` clear of the
+  nodes shown), the bus whose page the inspector shows (`selectedBus`, -1 for none) and the bus the FX view shows
+  (`fxBus`).
   The host's state goes on with
   the settings chunk (the oversampling, MPE, MPE's bend range, whether the synth follows the host's tempo and its
   own tempo, whether MTS-ESP is on and retunes held notes, `Settings` in `src/state.h`) and a preset chunk (whether the patch changed since its preset, then the preset file's path

@@ -7,7 +7,7 @@ other popular FM synths.
 - 6-operator FM with free routing
 - Operators that play wavetables or samples, imported from other synths' files too
 - Easy modulation with drag and drop, even at audio rate
-- 17 audio effects as a chain or a multiband graph
+- 17 audio effects on three buses, each a chain or a multiband graph
 - Step sequencer with macro automation and per-note bends
 - DX7 sysex import
 - MPE and microtuning (MTS-ESP, Scala)

@@ -129,8 +129,9 @@ What the plugin does and how its editor works, in full. Building and installing 
     each be bent from −100 % (starts slow, rushes at the end) through 0 (a straight line) to +100 % (starts fast and
     settles). Every segment arrives in its set time, whatever its curve. By default the attack is straight and
     decay and release sit at +50 %, an exponential fall of 60 dB over the segment's time.
-  - Out (level straight to the audio output) and sends into the two filters and the two shapers, set in the
-    routing graph and the matrix;
+  - Out (its send into the first effects bus, FX 1; **To FX 1** to hosts), its sends into FX 2 and FX 3 and **Direct**
+    (**To Out**, straight to the output past every effect; see Effects, below), and sends into the two filters and the
+    two shapers, set in the routing graph and the matrix;
   - **Keyboard scaling** (off to begin with), as the classic FM synths have it, so a modulator's index can fall away up
     the keyboard, or a carrier be louder low down: a **Key Break** (a note, C4 to begin with) and, for each side of it,
     a **Depth** (−24 to +24 dB, 0 to begin with) and a **Curve** (Linear, to begin with, or Exp). The operator's level
@@ -253,8 +254,9 @@ What the plugin does and how its editor works, in full. Building and installing 
   Mode`), stepped and automatable, and changes at once.
 - **Filters F1 and F2**, per voice, each switchable on and off (a new instance starts with both off). Any
   operator or shaper can be sent into either filter, and each filter can feed the other one (`F1 → F2` for a
-  series chain, `F2 → F1`) and itself (`F1 Feedback`), and either can feed the shapers (`F1 → S1`, see below); each filter has its own output level, its **Out**, which, like a shaper's or operators B–F's, is 0 to
-  begin with, so a filter is heard only once it is routed out (see the routing panel). A filter's
+  series chain, `F2 → F1`) and itself (`F1 Feedback`), and either can feed the shapers (`F1 → S1`, see below); each filter has its own output level, its **Out** (into FX 1), which, like a shaper's or operators B–F's, is 0 to
+  begin with, so a filter is heard only once it is routed out (see the routing panel), and sends into FX 2, FX 3 and
+  straight out, as an operator has. A filter's
   output can also modulate operators, the same way an operator does (`F1 → A` and so on, scaled by FM Amount):
   noise through a band-pass, for example, gives a carrier a narrow band of grit. Operators hear the filter's
   previous output sample. Filter 2 hears filter 1 as it is that sample; filter 1 hears filter 2, and each filter
@@ -359,8 +361,9 @@ What the plugin does and how its editor works, in full. Building and installing 
   Feedback`), and a shaper's output feeds the filters (`S1 → F1`), for
   distortion into a filter or a filter's sound distorted, and modulates operators the way an operator does
   (`S1 → A`, scaled by FM Amount), so a modulator can be folded or squared off before it reaches its carrier. Its
-  **To Out**, set by its line to OUT's label in the routing graph, sends it straight to the output, like an operator's Out (0 to begin with, so a new shaper is heard only
-  once it is routed out, or through what it feeds or modulates). Operators hear its previous output sample, and it
+  output goes into the effects buses and straight out as an operator's does: its Out (**To FX 1**), set by its wire's
+  label into FX 1 in the routing graph, its sends into FX 2 and FX 3 and its Direct (**To Out**), each 0 to begin
+  with, so a new shaper is heard only once it is routed out, or through what it feeds or modulates. Operators hear its previous output sample, and it
   hears a filter's previous one, so a filter and a shaper can feed each other round in a loop. S2 hears S1 as it is
   that sample, and S1 hears S2, and each shaper itself, a sample late, so shapers can feed each other and themselves
   round in a loop too. Once a released note's operators have faded, what the shapers get from the filters and the
@@ -601,13 +604,30 @@ What the plugin does and how its editor works, in full. Building and installing 
     full-size editor and along its widened card's plot) read as times whenever it is unsynced and moving, a looping
     one's along a cycle of its Rate; synced, in bars and beats (1.2.1: bar, beat, sixteenth, from the cycle's start);
     standing still at 0 Hz, as a share of the cycle.
-- **Effects**, after the voices: everything the operators and filters send to the output runs through up to 32
-  effects. A new instance starts with none. Any effect can be added more than once, switched on and off, reordered and
+- **Effects**, after the voices: everything the operators, filters and shapers send into the effects runs through up
+  to 32 effects, on three buses. A new instance starts with none. Any effect can be added more than once, switched on and off, reordered and
   removed. A patch saved while the chain held 16 loads its effects in the order they had. Once nothing goes in and
   every tail has rung out (a compressor's or a 3-band dynamics' release run out too), the effects rest, costing
   next to nothing, with the editor open too (the analyzers taking in the silence, so their spectra fall away and
   the graph's glow fades); a phaser's, flanger's or chorus's sweep goes round meanwhile, so a synced one keeps
   time.
+  - **Buses**: **FX 1**, **FX 2** and **FX 3**, each a line of effects of its own (with splits, as below), which the
+    32 effects are shared among. Every operator, filter and shaper sends into each bus (its Out is its send into
+    FX 1, as it was) and straight out past every effect (**Direct**), all but operator A's into FX 1 at 0 to begin
+    with. Each bus has a switch (**On**), a **Level** (100 % to begin with), a **Pan** (a balance: the middle leaves
+    both sides whole, a side turned toward nothing as Pan goes the other way) and sends into each later bus and out:
+    FX 1 into FX 2 and FX 3 and out, FX 2 into FX 3 and out, FX 3 out. So the buses run side by side, one into the
+    next, or both: say a dry pad into FX 1's chorus, its plucks into FX 2's delay, and FX 2 on into FX 3's reverb.
+    Each bus goes out whole to begin with and on into no later bus. FX 1 is the effects as they were, so a patch
+    saved before the buses (state version 19 and earlier) sends into FX 1 alone, FX 1 going out whole, and plays as
+    it did. FX 2 and FX 3 run only while in use: the editor takes one into use as something is sent into it or an
+    effect goes on its line, and a bus nothing goes into and holding no effects goes out of use again. Switched off,
+    a bus passes what goes into it on as it is, as late as its effects make it, its output crossfading to its input
+    over 5 ms and back; its effects stop once the fade is done. The sends and the buses' Level, Pan and sends glide as
+    they move, an operator swinging a send at audio rate too. Every path to the output (each bus, through the buses
+    it goes on into, and Direct) is put through the same filters up and down and the same waits as the latest one,
+    as where paths meet in a bus (below), so a sound sent straight out and through an oversampled effect at once
+    doesn't comb.
   - **A line with splits**: the effects run along a line from the voices to the output, a chain of them one after
     another, which up to four **splits** cut by frequency into two bands at their Crossover (250 Hz to
     begin with), at a Slope of 6, 12 or 24 dB per octave (12 to begin with, a second-order Linkwitz-Riley crossover; 24 the
@@ -1562,6 +1582,18 @@ what it started goes on.
       the bow it started with. A node's line to OUT runs straight to begin with, and bends the same way, its label
       and arrowhead going along; a double-click or Reset Bend straightens it again. How each wire bends is saved with the patch, like the node places, and each drag is
       an undo step; a wire that is removed or moved to another node starts bowing as a new one does.
+    - **Buses**: the effects buses are hexagons, each in a color of its own, its name on top and the icons of up to
+      four of its effects under it (and how many more, as +n), faint while it is switched off; FX 1 sits just left of
+      OUT to begin with, FX 2 below it and FX 3 above. A node's send into a bus is a wire into its hexagon, in the
+      node's color, and its Direct send its line to OUT; a bus's sends into a later bus and out are wires from it.
+      These run straight to begin with, and connect, move, bend, take labels and go as routes do, but have no mode. A
+      send dragged onto a bus that isn't in use takes it into use, sending it out (as FX 1 does to begin with), in the
+      same undo step, and a node moved through a filter or shaper takes its sends along, the box sending where it
+      did. FX 1 always shows; FX 2 and FX 3 show while in use, and otherwise wait docked under OUT as dashed, flattened
+      hexagons with the nodes that are off, a click on one taking it into use. A bus nothing goes into any more,
+      holding no effects, docks again. A bus glows as loud as what comes out of it. A click on a bus shows its page in
+      the inspector (see below), and a double-click shows it in the FX view. Its power symbol switches it off, passing
+      on what goes in.
     - Drag nodes to rearrange the graph (saved with the patch). Click one to edit it. The node the inspector shows
       is filled solid with its color, like its tab's plate, its letter, wave, ratio or type in the panel's color, and
       ringed in it at 80 % a little way out; a dotted line in its color, the lens's leader, runs level from its left
@@ -1575,11 +1607,17 @@ what it started goes on.
       let go of, also while the host has the keyboard (for a press, with the mouse over the editor while a window of
       the plugin's process is in front, so Ctrl held in another application shows nothing).
   - **Matrix** (grid): each row is a source (an operator, filter or shaper), and its cells say how much of it goes
-    to each column: the operators, F1 and F2, S1 and S2, and OUT. It always lists all ten nodes and fills the
-    panel's height, as far from its top as from its bottom, its cells one and a half times as wide as they are tall
-    and its legend beside them (with how to work it under the legend while no node feeds another, or while the mouse is over a cell or a name); every cell is a route, in the color of its row (what it comes from, as its wire in
-    the graph), OUT's column grey, which the legend names; the row and
-    column of a node that is off are greyed out, its routes kept as they are. The diagonal is each node's feedback,
+    to each column, in three parts. The **node grid**: the operators, F1 and F2, S1 and S2, every cell a route in the
+    color of its row (what it comes from, as its wire in the graph). After a hairline, the **outputs**: four narrower
+    columns, FX 1, FX 2, FX 3 and OUT, each row's sends into the buses and straight out, filled in the color of what
+    they go into (OUT's in the text's). At their right, the **buses**: a small staircase of the six routes a bus can
+    take, FX 1 into FX 2, FX 3 and OUT, FX 2 into FX 3 and OUT, and FX 3 into OUT, each named by its bus in its
+    color. It always lists all ten nodes and fills the panel's height, as far from its top as from its bottom, its
+    node cells one and a half times as wide as they are tall, and its legend under the staircase (with how to work it
+    under the legend while no node feeds another, or while the mouse is over a cell or a name, cut short at the
+    panel's foot), naming the colors; the row and column of a node that is off, or of a bus not in use, are greyed
+    out, its routes kept as they are. A send set into a bus not in use takes it into use, and a bus's name shows its
+    page, taking it into use. The diagonal is each node's feedback,
     outlined in its color; toggled on, it starts at 25 %. A route into an operator that isn't Phase shows its mode's
     glyph in its cell's top left corner, and the cell's right-click menu lists the modes. Drag cells
     vertically; double-click toggles a cell on or off; Ctrl+Click types an amount. Dragging a cell, or toggling it
@@ -1604,10 +1642,10 @@ what it started goes on.
       them);
     - keeps each route it has as it was (depth, mode and modulation), brings in its others at 50 % (its feedback at
       25 %), and disconnects the routes among its operators that it hasn't, their modulation with them;
-    - sends its carriers out: one going out already, straight or through a filter or shaper that goes out, as it was,
-      a new one at 100 % / √n for n carriers (71 % for two, 41 % for six); and takes the others off the output, a
-      modulator's send into a filter or shaper that goes out disconnected too (what it sends into one that only
-      modulates stays);
+    - sends its carriers out: one going out already, into a bus, straight or through a filter or shaper that goes
+      out, as it was, a new one into FX 1 at 100 % / √n for n carriers (71 % for two, 41 % for six); and takes the
+      others off the buses and the output, a modulator's send into a filter or shaper that goes out disconnected too
+      (what it sends into one that only modulates stays);
     - lays its operators out afresh, their wires bowing as new ones do: the carriers in the column where A and D start,
       clear of the shapers and filters nearer OUT, each operator two columns left of the furthest down the stack it
       modulates, the rows spread over the graph's height (past five, every other one a column further left); an
@@ -1738,7 +1776,7 @@ what it started goes on.
     the card like the title. Folded, the strip keeps the icon, a grip, the power switch and the ×. **+ Effect** (a
     drawn plus, the word and a chevron, neutral until the mouse is on it or its list is open, then in the theme's
     accent, as + Source is) at the panel's top left opens a list of the effect types (beside it, how many of the 32
-    places are taken, as in 3/32), and so does a dashed card with a plus after the last effect, at the mouse (moved
+    places the buses' effects take together, as in 3/32), and so does a dashed card with a plus after the last effect, at the mouse (moved
     back inside the editor where it would reach past an edge). The list groups the effects by kind in two columns,
     a little apart, each group under its name in capitals on a darker strip: DRIVE (Shaper, Amp, Lo-Fi), EQ & FILTER (DJ EQ, Param EQ, Filter) and DYNAMICS
     (Compressor, 3-Band Dynamics) down the left one, SPACE (Delay, Reverb), MODULATION (Phaser, Flanger, Chorus, Freq Shifter)
@@ -1828,8 +1866,17 @@ what it started goes on.
     band goes onto the main line. A copy of a card on a band goes at the end of that band. The band each split shows
     and which containers are folded are saved with the patch, but not undone.
 
-    Left of that switch, a bin removes every effect, in the chain and in the graph (with every split and join), as one
-    undo step: while there is any, it asks first ("Really remove all FX?"); with none, it is faint and does nothing.
+    Left of that switch, a bin removes every effect of the bus shown, in the chain and in the graph (with every split
+    and join, and the modulation of their knobs), as one undo step, the other buses' left as they are: while there is
+    any, it asks first ("Really remove all FX?"); with none, it is faint and does nothing.
+
+    **Buses**: the view shows one effects bus at a time, picked by its tab on the title row, after the effects' count:
+    **FX 1**, **FX 2** and **FX 3**, each with a dot in its color (hollow while the bus isn't in use) and how many
+    effects it holds, the bus shown marked as a view's tab is, by a line in its color along its foot. A click on a
+    bus's tab shows its line, taking it into use, as one undo step. + Effect, the dashed card, the arrows, the cards,
+    the graph and the bin work on the bus shown: its line runs from its input (IN) to its end (OUT), as FX 1's did
+    from the voices to the output. Which bus the view shows is saved with the patch. A bus's page in the inspector
+    and a double-click on its node in the routing graph show it here too.
 
     The switch at the panel's top right (cards in a row, or a node forking and meeting again) shows the effects as
     a **graph** instead: at the right the card of the node picked, as it would show in the row but without its ×
@@ -2336,7 +2383,8 @@ what it started goes on.
       depth. Under an
       OUTPUTS heading, a row per node the operator is routed into, likewise: an operator's with the route's mode
       buttons and name, a filter's or a shaper's with its title in their place (a route into one takes no mode);
-      then its line to OUT, a speaker in the modes' column, with its output's depth as the graph's OUT label. A section with no route has a line
+      then its sends into the effects buses, each bus's name in its color, and its line to OUT, a speaker in the
+      modes' column, each with its depth as the graph's label on that wire. A section with no route has a line
       saying so ("No inputs", "No outputs"), fainter than the headings. The rows sit 30 px apart,
       room for a modulated depth's dots under it; past what the tab holds, they scroll, by the wheel over them, by
       dragging with the middle button held, or by the scrollbar at their right.
@@ -2395,8 +2443,8 @@ what it started goes on.
     edit button opens the big curve editor over the routing panel, the shaper's page staying beside it, the button lit
     while it is open. Underneath, in a well of its own, its I/O list, as an operator's I/O tab has it (see below):
     under INPUTS the routes into it, each its node's name and title and its depth, its own route into itself last
-    ("S1 feedback"); under OUTPUTS the routes out of it, into an operator with that route's mode buttons and name, and
-    its line to OUT; a section with none a line saying so ("No inputs"). Past what the well
+    ("S1 feedback"); under OUTPUTS the routes out of it, into an operator with that route's mode buttons and name, its
+    sends into the effects buses and its line to OUT; a section with none a line saying so ("No inputs"). Past what the well
     holds, about three rows, the list scrolls as an operator's does.
   - Filters: the summary (its type and slope, then what feeds it, what it feeds and whether it goes out, and the
     operators it modulates, as a shaper's has), the type's list across the row under it (where a shaper's curve's
@@ -2424,6 +2472,16 @@ what it started goes on.
     (the Param EQ's analyzer: a 2048-point FFT in 96 bands, 0 dB at the top), while the editor is open; a filter
     that is off shows none. Underneath, in a well of its own, its I/O list, as a shaper's (and an operator's I/O tab)
     has it.
+  - Buses: a click on a bus's node in the graph, or its name in the matrix, shows its page in place of a node's (the
+    tabs above showing none picked; picking a tab shows that node again). Its title row holds **FX 1 | FX 2 | FX 3**,
+    each with a dot in its color (hollow while the bus isn't in use), the bus shown lit, a click showing another's
+    page (taking it into use), and at the row's right end a button that shows the bus in the FX view (**Show in the
+    FX view**) beside its power switch. Under them, its Level and Pan knobs and a meter, as loud as what it puts out.
+    Then, in a well, its I/O list: what goes into it (each node's send and each earlier bus's, a label setting its
+    amount as a wire's label does), then under **EFFECTS** its effects in their line's order, a row each with its
+    icon and name in its color (faint while off) and its power switch, a click on the row showing it in the FX view,
+    and **+ Effect**, which opens the FX view on the bus with its list of effects; then where it goes, the later
+    buses and OUT.
 - **Modulation**: the panel's title row has its title, **MODULATION** (the panel doesn't collapse; the Seq view
   covers it), then **+ Source**,
   shaped like + Effect (a drawn plus, the word and a chevron), which opens the list of source types under it to add
@@ -3129,7 +3187,8 @@ what it started goes on.
 
 | Section | Pages |
 | --- | --- |
-| Mix | Macros (the eight knobs, the page shown first), Global (Volume, FM Amount, Pitch, Pan), Play (Mono, Legato, Glide, Glide Always, Bend Range, Voices), Outputs (A–F, then S1 and S2 To Out) |
+| Mix | Macros (the eight knobs, the page shown first), Global (Volume, FM Amount, Pitch, Pan), Play (Mono, Legato, Glide, Glide Always, Bend Range, Voices), Outputs (A–F, then S1 and S2 To FX 1), "Into FX 2" and "Into FX 3" (while that bus is in use) and "Into OUT": A–F's and S1's and S2's sends into it, after the matrix's pages |
+| FX Buses | FX 1, and FX 2 and FX 3 while in use: On, Level, Pan, its sends into the later buses, and To Out |
 | Operators | Op A … Op F: Wave, Ratio (a Wavetable's Position, a Sample's Start), Pitch (Fixed Freq and Fixed Mult while the operator is fixed), Detune, Attack, Decay, Sustain, Release |
 | Filters | Filter 1 and 2: Type, Cutoff, Resonance, Key Track, Drive, Mix, On, Slope; Filter links: F1 Feedback, F1 → F2, F2 → F1, F2 Feedback |
 | Shapers | Shaper 1 and 2: On, Curve, Drive, Output, Mix, Link, then what it feeds into F1 and F2 |
@@ -3163,9 +3222,9 @@ switched off and on again, say) allocates the voices again and ends the notes pl
 next block. A VST3 host stopping processing ends them too, unless a restart was asked for: then they end only if
 processing starts again without it.
 
-Hosts are given 2,081 of FMVibe's 52,610 parameters: the globals, the operators (a Wavetable's Position and a
-Sample's Start among them), the matrix and the routes' modes,
-the filters, the shapers, the macros' knobs, the note source's, the mod wheel's, velocity's, the pitch bend's and the
+Hosts are given 2,126 of FMVibe's 52,696 parameters: the globals, the operators (a Wavetable's Position and a
+Sample's Start among them, and their sends into the buses and out), the matrix and the routes' modes,
+the filters, the shapers, the effects buses' On, Level, Pan and sends, the macros' knobs, the note source's, the mod wheel's, velocity's, the pitch bend's and the
 operators' own as sources, and every modulation's depth and Amount (16 slots for each of the 50 sources, used or not). The rest are set in the editor only:
 the effects, the LFOs', envelopes' and other sources' own knobs, what each modulation targets and its aux, curve and
 bypass, the Curve sources' drawn shapes and loop regions, the shaper curves and the note source's curve, the Custom
