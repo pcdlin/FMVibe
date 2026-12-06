@@ -5,6 +5,7 @@ A six-operator FM synthesizer as a [CLAP](https://github.com/free-audio/clap) an
 other popular FM synths.
 
 - 6-operator FM with free routing
+- Operators that play wavetables or samples, imported from other synths' files too
 - Easy modulation with drag and drop, even at audio rate
 - 17 audio effects as a chain or a multiband graph
 - Step sequencer with macro automation and per-note bends

@@ -169,6 +169,26 @@ enum class OpParam {
     RetiredEnvVel, // was the DX7's velocity sensitivity, which the velocity source's curve took over; kept so the ids
                    // after it stay. Hidden and doing nothing.
     EnvAtten,
+    // The Wavetable and Sample waves' (see OpWave). TablePos is where along a table's frames it plays, 0..1, smoothed
+    // per sample. Table and Sample are data keys: Table below kUserDataBase a factory table (FactoryTable), from it the
+    // patch's own data (its DATA chunk, see state.h); Sample 0 for none. They are kept apart, so switching between the
+    // two waves keeps both. SampleStart is where a note starts it, a share of its length; SampleRoot the note (MIDI
+    // numbering, fractions tuning it) it plays at its own speed. LoopMode (SampleLoop) runs it between LoopStart and
+    // LoopEnd (shares of its length, taken in order, read at each wrap), LoopFade crossfading up to half the loop;
+    // SampleMode (see SampleMode) says how a note's end and the sample's end end it. SampleReverse (a switch) plays it
+    // back to front, as though its file were reversed: Start, the loop and where it plays are shares of it played so.
+    // Ids from 38000 + 50·op (see kSplitSections), past main's Rate/Level fields.
+    TablePos,
+    Table,
+    Sample,
+    SampleStart,
+    SampleRoot,
+    LoopMode,
+    LoopStart,
+    LoopEnd,
+    LoopFade,
+    SampleMode,
+    SampleReverse,
     Count
 };
 // What an operator's envelope is (OpParam::EnvMode): its AHDSR, a drawn curve (DrawnEnvelope) or a Rate/Level envelope
@@ -401,8 +421,58 @@ enum class LfoShape { Sine, Triangle, Saw, Square, Random, Custom, Count };
 // Stored in projects by number: only append.
 // Custom is a wave drawn from partials: see partialLevelIndex(). Alt Sine is a sine at twice the rate for the first
 // half of the cycle and silence for the second, like the classic FM chips'; Organ a stack of drawbar harmonics; Vowel
-// a buzz through two formant peaks, an "ah".
-enum class OpWave { Sine, Triangle, Saw, Square, Pulse, HalfSine, AbsSine, Noise, Custom, AltSine, Organ, Vowel, Count };
+// a buzz through two formant peaks, an "ah". Wavetable scans a table of frames (OpParam::Table, at TablePos); Sample
+// plays recorded audio at the note's pitch (OpParam::Sample). The editor picks those two with its source list rather
+// than among the waves. An older build loads either as Vowel, the last wave it knows.
+enum class OpWave {
+    Sine,
+    Triangle,
+    Saw,
+    Square,
+    Pulse,
+    HalfSine,
+    AbsSine,
+    Noise,
+    Custom,
+    AltSine,
+    Organ,
+    Vowel,
+    Wavetable,
+    Sample,
+    Count
+};
+// Whether a wave reads the patch's data (a table or a sample) rather than a single cycle of its own.
+constexpr bool isDataWave(OpWave wave) { return wave == OpWave::Wavetable || wave == OpWave::Sample; }
+// The tables FMVibe generates itself (see tables.h), by number: a Table key below kUserDataBase. Stored by number: only
+// append, and a generator, once released, is never changed.
+enum class FactoryTable {
+    BasicShapes,
+    Pwm,
+    HarmonicBuild,
+    FmSweep,
+    SyncSweep,
+    ResonantSweep,
+    Vowels,
+    Fold,
+    OddEven,
+    PhaseDistortion,
+    CombSweep,
+    WindowSync,
+    BitCrush,
+    Count
+};
+constexpr uint32_t kFactoryTables = static_cast<uint32_t>(FactoryTable::Count);
+// Keys of the patch's own data start here: a 31-bit hash of its content (see opdata.h).
+constexpr uint32_t kUserDataBase = 1u << 16;
+// How a Sample operator loops (OpParam::LoopMode): not at all, from its loop's start to its end again and again, or
+// back and forth between them. Stored by number: only append.
+enum class SampleLoop { Off, Forward, PingPong, Count };
+// How a Sample operator plays a note (OpParam::SampleMode). Gate: as any operator, its envelope released with the key,
+// a loop playing on through the release. Sustain: as Gate, but once the key is let go it leaves its loop and plays on
+// to its end. OneShot: letting go of the key doesn't release its envelope; it plays on to its end (leaving a loop then,
+// as Sustain does). In each, a sample that plays to its end with no loop ends the operator, and a voice whose operators
+// that are heard have all ended ends. Stored by number: only append.
+enum class SampleMode { Gate, Sustain, OneShot, Count };
 // What an operator's Sync restarts its wave with: nothing, or the note's pitch. Stored by number: only append (an
 // operator to sync to could come after Note).
 enum class OpSync { Off, Note, Count };
@@ -1910,6 +1980,9 @@ struct IdRange {
 };
 constexpr int kMaxIdRanges = 5;
 constexpr int kRestFields = 1 << 20; // the last range's: every field left
+// The operators' fields from the Rate/Level envelope's first through EnvAtten, at 83000 + 20·op.
+constexpr int kOpRateFields = static_cast<int>(OpParam::EnvAtten) - static_cast<int>(OpParam::EnvRate1) + 1;
+static_assert(static_cast<int>(OpParam::EnvRate1) == 50 && kOpRateFields <= 20);
 struct SplitSection {
     int firstIndex;
     int blocks;
@@ -1918,8 +1991,9 @@ struct SplitSection {
 };
 
 constexpr SplitSection kSplitSections[] = {
-    // Operators: their first 50 fields from 100 + 50·op, the Rate/Level envelope's and those after from 83000 + 20·op.
-    {kOpBase, kOps, kOpParamCount, {{50, 100, 50}, {kRestFields, 83000, 20}}},
+    // Operators: their first 50 fields from 100 + 50·op, the Rate/Level envelope's and the DX7 level's from
+    // 83000 + 20·op, and those after from 38000 + 50·op.
+    {kOpBase, kOps, kOpParamCount, {{50, 100, 50}, {kOpRateFields, 83000, 20}, {kRestFields, 38000, 50}}},
     // Effect slots: the fields added once the 80 had run out, those added once the next 20 had too, those added once
     // the next 40 had, and those added once the next 20 had. The slots past the kFirstFxSlots the chain had at first
     // have every field in a range of their own.
@@ -2120,8 +2194,21 @@ static_assert(idOfIndex(paramIndex(0, OpParam::RetiredCoarse)) == 100 && idOfInd
                   idOfIndex(paramIndex(kOps - 1, OpParam::EnvRateScale)) == 83108 &&
                   idOfIndex(paramIndex(0, OpParam::EnvOut)) == 83009 &&
                   idOfIndex(paramIndex(0, OpParam::RetiredEnvVel)) == 83010 &&
-                  idOfIndex(paramIndex(kOps - 1, OpParam::EnvAtten)) == 83111 && kOpParamCount - 50 <= 20,
+                  idOfIndex(paramIndex(kOps - 1, OpParam::EnvAtten)) == 83111 &&
+
+                  idOfIndex(paramIndex(0, OpParam::TablePos)) == 38000 &&
+                  idOfIndex(paramIndex(kOps - 1, OpParam::TablePos)) == 38250 &&
+                  idOfIndex(paramIndex(0, OpParam::SampleMode)) == 38009 &&
+                  idOfIndex(paramIndex(kOps - 1, OpParam::SampleReverse)) == 38260 &&
+                  kOpParamCount - 50 - ids::kOpRateFields <= 50,
               "operator param ids moved");
+// The operators' fields past the Rate/Level envelope's and the DX7 level's go on from 38000, 50 an operator: free
+// ids, between the effect slots' (37000 and a little) and the sequencer's (40000).
+static_assert(ids::kSplitSections[0].firstIndex == kOpBase && ids::kSplitSections[0].ranges[0].fields == 50 &&
+                  ids::kSplitSections[0].ranges[0].base == 100 && ids::kSplitSections[0].ranges[0].stride == 50 &&
+                  ids::kSplitSections[0].ranges[1].base == 83000 && ids::kSplitSections[0].ranges[1].stride == 20 &&
+                  ids::kSplitSections[0].ranges[2].base == 38000 && ids::kSplitSections[0].ranges[2].stride == 50,
+              "the operators' id ranges moved");
 static_assert(idOfIndex(matrixIndex(0, 0)) == 400 && idOfIndex(matrixIndex(kOps - 1, kOps - 1)) == 455,
               "matrix param ids moved");
 static_assert(idOfIndex(filterModIndex(0, 0)) == 500 && idOfIndex(filterModIndex(kFilters - 1, kOps - 1)) == 515,
@@ -2331,8 +2418,18 @@ constexpr bool numberedInOrder(std::initializer_list<E> members) { // each membe
 }
 static_assert(numberedInOrder({OpWave::Sine, OpWave::Triangle, OpWave::Saw, OpWave::Square, OpWave::Pulse,
                                OpWave::HalfSine, OpWave::AbsSine, OpWave::Noise, OpWave::Custom, OpWave::AltSine,
-                               OpWave::Organ, OpWave::Vowel, OpWave::Count}),
+                               OpWave::Organ, OpWave::Vowel, OpWave::Wavetable, OpWave::Sample, OpWave::Count}),
               "OpWave is stored by number: only append");
+static_assert(numberedInOrder({FactoryTable::BasicShapes, FactoryTable::Pwm, FactoryTable::HarmonicBuild,
+                               FactoryTable::FmSweep, FactoryTable::SyncSweep, FactoryTable::ResonantSweep,
+                               FactoryTable::Vowels, FactoryTable::Fold, FactoryTable::OddEven,
+                               FactoryTable::PhaseDistortion, FactoryTable::CombSweep, FactoryTable::WindowSync,
+                               FactoryTable::BitCrush, FactoryTable::Count}),
+              "FactoryTable is stored by number: only append");
+static_assert(numberedInOrder({SampleLoop::Off, SampleLoop::Forward, SampleLoop::PingPong, SampleLoop::Count}),
+              "SampleLoop is stored by number: only append");
+static_assert(numberedInOrder({SampleMode::Gate, SampleMode::Sustain, SampleMode::OneShot, SampleMode::Count}),
+              "SampleMode is stored by number: only append");
 static_assert(numberedInOrder({OpSync::Off, OpSync::Note, OpSync::Count}), "OpSync is stored by number: only append");
 static_assert(numberedInOrder({OpWarp::Off, OpWarp::Bend, OpWarp::Squeeze, OpWarp::Pulse, OpWarp::Steps,
                                OpWarp::Sync, OpWarp::Count}),
@@ -3128,6 +3225,9 @@ enum class ParamKind {
     OpEnvMode,    // stepped: what an operator's envelope is (see OpEnvMode)
     Dx7Value,     // a Rate/Level envelope's rate, level or Rate Scaling, shown as a whole number
     Dx7Level,     // the DX7's scaled output level (0-127), shown as its output level (0-99)
+    DataKey,      // stepped: a Wavetable or Sample operator's data (see OpParam::Table), set in the editor, hidden
+    SampleLoop,   // stepped: how a Sample operator loops (see SampleLoop)
+    SampleMode,   // stepped: how a Sample operator plays a note (see SampleMode)
 };
 // The name of a feedback's mode (see FeedbackMode).
 std::string feedbackModeName(FeedbackMode mode);
@@ -3388,12 +3488,15 @@ void forEachMacroMod(const Get &get, const MacroKnobs &knobs, const Add &add) {
     }
 }
 
+inline OpWave opWave(double value) {
+    return static_cast<OpWave>(std::clamp(std::lround(value), 0L, static_cast<long>(OpWave::Count) - 1L));
+}
 // Whether param `index` does anything with the current settings: an effect
 // slot's fields only count while the slot holds their type, and a source's
 // likewise; an operator's envelope fields only while its envelope mode plays them
 // (the AHDSR's, the drawn envelope's or the Rate/Level envelope's, its Output
-// Level and Amp Mod with it), and a voice filter's Vowel and Morph while it is of
-// their type. The MODS view's target menu leaves the others out. `get(index)` returns a param value.
+// Level and Amp Mod with it), a Wavetable's and a Sample's fields while it plays that wave, and a voice filter's
+// Vowel and Morph while it is of their type. The MODS view's target menu leaves the others out. `get(index)` returns a param value.
 template <class Get>
 bool fieldInUse(const Get &get, int index) {
     if (index >= kOpBase && index < kMatrixBase) {
@@ -3422,6 +3525,15 @@ bool fieldInUse(const Get &get, int index) {
         case OpParam::EnvRateScale:
         case OpParam::EnvOut:
         case OpParam::EnvAtten: return mode == OpEnvMode::Rates;
+        // A Wavetable or a Sample plays at the note's pitch, with no Ratio of its own.
+        case OpParam::Ratio: return !isDataWave(opWave(get(paramIndex(op, OpParam::Wave))));
+        // A Wavetable's Position, and a Sample's Start, Root and loop, while it plays that wave.
+        case OpParam::TablePos: return opWave(get(paramIndex(op, OpParam::Wave))) == OpWave::Wavetable;
+        case OpParam::SampleStart:
+        case OpParam::SampleRoot:
+        case OpParam::LoopStart:
+        case OpParam::LoopEnd:
+        case OpParam::LoopFade: return opWave(get(paramIndex(op, OpParam::Wave))) == OpWave::Sample;
         default: return true;
         }
     }
@@ -3461,6 +3573,35 @@ bool parseParam(int index, const char *text, double *out);
 const char *lfoShapeName(LfoShape shape);
 const char *waveName(OpWave wave);
 const char *warpName(OpWarp warp);
+const char *factoryTableName(int table);
+const char *sampleLoopName(SampleLoop loop);
+const char *sampleModeName(SampleMode mode);
+// A Table or Sample param's value as the key it holds (see OpParam::Table): whole, from 0 up.
+inline uint32_t dataKey(double value) {
+    return std::isfinite(value) && value > 0.0 ? static_cast<uint32_t>(std::min(std::round(value), 4294967295.0)) : 0u;
+}
+// The most a data key param holds.
+constexpr double kMaxDataKey = 4294967295.0;
+inline SampleLoop sampleLoop(double value) {
+    return static_cast<SampleLoop>(std::clamp(std::lround(value), 0L, static_cast<long>(SampleLoop::Count) - 1L));
+}
+inline SampleMode sampleMode(double value) {
+    return static_cast<SampleMode>(std::clamp(std::lround(value), 0L, static_cast<long>(SampleMode::Count) - 1L));
+}
+// Whether param `index` is an operator's Table or Sample: a data key (see OpParam::Table).
+constexpr bool isDataKeyParam(int index) {
+    if (index < kOpBase || index >= kOpBase + kOps * kOpParamCount)
+        return false;
+    const int field = (index - kOpBase) % kOpParamCount;
+    return field == static_cast<int>(OpParam::Table) || field == static_cast<int>(OpParam::Sample);
+}
+// The operator whose Wave param `index` is, or -1.
+constexpr int waveParamOp(int index) {
+    return index >= kOpBase && index < kOpBase + kOps * kOpParamCount &&
+                   (index - kOpBase) % kOpParamCount == static_cast<int>(OpParam::Wave)
+               ? (index - kOpBase) / kOpParamCount
+               : -1;
+}
 const char *uniCurveName(UniCurve curve);
 const char *uniPanName(UniPan pan);
 const char *filterTypeName(FilterType type);
